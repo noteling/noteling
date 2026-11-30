@@ -152,6 +152,14 @@ struct SuggestionRowTests {
     }
 
     @Test(arguments: roles)
+    func case2_theSameValueAgainIsLookedForAsRecorded(role: String) {
+        // Typed as when it was shown: the step as recorded, by its name and where it was, as before this rule. Two rows
+        // of the name are told apart by the recorded spot, where only-the-one would give up.
+        let found = Self.ring(Self.step(role: role), today: "4471", on: [("Search for “4471”", role), ("Search for “4471”", role)])
+        #expect(found?.frame?.minY == Self.y(0), "\(role)")
+    }
+
+    @Test(arguments: roles)
     func case3_theSameShapeAmongRowsThatHoldTheValue(role: String) {
         let found = Self.ring(Self.step(role: role), today: "5520",
                               on: [("5520 – Acme Corp", role), ("5520 – Acme Ltd", role), ("Search for “5520”", role)])
