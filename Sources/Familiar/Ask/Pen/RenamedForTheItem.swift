@@ -11,6 +11,14 @@ extension NoteAnchor {
     /// item's own name: "Filter by brand • Google" and "Sort by price / low to high" are followed by a value.
     static let itemBullets: Set<Character> = ["•", "·", "/"]
 
+    /// The first ten characters of a name, as `norm` has them, are those of `hint` (already as `norm` has it). Read from
+    /// the start of the name only, unless that much of it is mostly spaces.
+    static func startsAlike(_ label: String, _ hint: String) -> Bool {
+        guard let head = norm(String(label.prefix(40))) else { return false }
+        if head.count < 10 { return norm(label).map { $0.prefix(10) == hint.prefix(10) } ?? false }
+        return head.prefix(10) == hint.prefix(10)
+    }
+
     /// What a hint's name is checked against, worked out once for a page: its name, its words, and both addresses' words.
     struct Renaming {
         let hint: String, words: [String], own: Bool
@@ -31,7 +39,9 @@ extension NoteAnchor {
         /// The other name is the hint's but for the item's own name: on its own page, added or dropped; on another
         /// page of the kind, after a bullet or a slash in both, each the item's of its own page.
         func fits(_ label: String?) -> Bool {
-            // The shared words are ten characters or more, so the names start alike: what costs least first.
+            // The shared words are ten characters or more, so the names start alike: what costs least first, the start
+            // of the name alone, then all of it.
+            guard let label, label.utf8.count >= 10, NoteAnchor.startsAlike(label, hint) else { return false }
             guard let there = NoteAnchor.norm(label), there != hint, there.prefix(10) == hint.prefix(10) else { return false }
             let other = Renaming.words(there)
             var shared = 0
