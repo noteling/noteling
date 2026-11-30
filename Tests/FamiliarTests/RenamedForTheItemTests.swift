@@ -127,6 +127,8 @@ struct RenamedForTheItemTests {
         let tenth = Self.u("Lamp-Velvet-Green-Table")
         #expect(V.landing(Self.hint("Add a lamp", on: tenth), on: Self.on(tenth, [Self.control("Add a lamp Velvet Green Table")])) == .on(Self.elsewhere))
         #expect(V.landing(Self.hint("Add a lam", on: tenth), on: Self.on(tenth, [Self.control("Add a lam Lamp Velvet Green Table")])) == .missing)
+        // Nine characters of whole words, though both names start with the same ten.
+        #expect(V.landing(Self.hint("Add a lam Lamp", on: tenth), on: Self.on(tenth, [Self.control("Add a lam Velvet Green Table Lamp")])) == .missing)
     }
 
     /// An address that is itself an action: the words that differ would make the control one that commits.
@@ -174,6 +176,8 @@ struct RenamedForTheItemTests {
                       ("Add to cart • \(lampName)", "Add to cart • Oak Chair", lamp, chair),
                       ("Add to cart • lamp", "Add to cart • \(chairName)", lamp, chair),
                       ("Add to cart \(lampName)", "Add to cart \(chairName)", lamp, chair),
+                      ("Add to cart \(lampName)", "Add to cart • \(chairName)", lamp, chair),
+                      ("Add to cart • \(lampName)", "Add to cart \(chairName)", lamp, chair),
                       ("Add to cart • lamp", "Add to cart • chair", walmartA, walmartB)])
     func otherBulletsStayMissing(_ c: (String, String, String, String)) {
         let landing = V.landing(Self.hint(c.0, on: c.2, kind: true), on: Self.on(c.3, [Self.control(c.1)]))
