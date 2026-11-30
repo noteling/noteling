@@ -111,7 +111,12 @@ the trip there (a Google search, the address bar, a sign-in page) is left out. A
 browser's own buttons, such as its downloads, and go on in another app. A step in Finder on the file the way
 downloaded rings today's download, the file the browser's **Show in Finder** named a step earlier. It never rings an
 older file left over from when the way was recorded. If nothing ties the step to today's file (you passed the browser's
-step with **Next**, or Finder was opened another way), it can't be seen, and you open the file yourself. It can also
+step with **Next**, or Finder was opened another way), it can't be seen, and you open the file yourself. When the way
+types something into a field and then clicks the suggestion for it, such as **Search for “4471”**, it rings the same
+suggestion for what you typed, **Search for “5520”**, and nothing else that happens to hold it, like **5520 – Acme
+Corp**. If there isn't exactly one such row, it can't be seen and you click the one you mean. Noteling reads what you
+typed once, as you leave the field, keeps it only until the way ends, and never reads a password or secret-looking
+field. It can also
 ring a single control that's on your screen now. If no one has shown it the way, it says so and gives its best steps in words.
 
 ## Sticky notes

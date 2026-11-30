@@ -76,6 +76,10 @@ struct ShowStep: Codable, Equatable {
     var rect: [Double]?
     /// What to do when the control is greyed out, from the write-up: "Press Enter so the item number becomes a chip".
     var blocked: String?
+    /// For a click on what the way's field step suggested ("Search for “4471”"): what was typed in that field when it
+    /// was shown, as it stands in the label (lower case, spaces collapsed). Next time the step is the row of the same
+    /// shape with what is typed then (ShowFinder.suggestion). Nothing new: the label already says it.
+    var typed: String?
 
     /// The name to look for and to say: the label, else the instruction.
     var name: String { label ?? say }
@@ -111,7 +115,7 @@ extension ShowPath {
         // left out, and the log says so, since a thin way is otherwise a mystery once the recording is gone.
         let dropped = steps.filter { $0.step.label == nil && $0.step.domID == nil && $0.step.rect == nil }.map(\.event)
         if !dropped.isEmpty { Log.info("watch: path picks \(dropped) left out: no name, id or place to find them by") }
-        let kept = steps.filter { !dropped.contains($0.event) }.map(\.step)
+        let kept = suggestions(steps.filter { !dropped.contains($0.event) }, in: recording).map(\.step)
         guard !kept.isEmpty else { return nil }
         var path = ShowPath(title: title, recorded: recorded, steps: kept).withoutTheWayThere
         path.steps = Array(path.steps.prefix(Self.maxSteps))
@@ -119,6 +123,23 @@ extension ShowPath {
     }
 
     static let maxSteps = 12
+
+    /// The steps with `typed` set on each click whose label holds, once and as whole words, what was typed into the
+    /// field of the nearest field step before it: the last text typed between that step's click and this one.
+    static func suggestions(_ steps: [(event: Int, step: ShowStep)], in recording: Recording) -> [(event: Int, step: ShowStep)] {
+        var out = steps
+        var field: Int?
+        for i in out.indices {
+            if out[i].step.isField { field = out[i].event; continue }
+            guard let field, let label = out[i].step.label else { continue }
+            let typed = recording.events.last {
+                $0.kind == "typed" && $0.index > field && $0.index < out[i].event && $0.value != WatchEvent.notRecorded && $0.text != nil
+            }?.text
+            guard let value = NoteAnchor.norm(typed), ShowFinder.around(value, in: label) != nil else { continue }
+            out[i].step.typed = value
+        }
+        return out
+    }
 
     /// The write-up's picks with the clicks it names in its steps but left out of its path put back, in event order.
     /// A click that opens a menu or reveals the next control is part of the way although the page didn't change, and
