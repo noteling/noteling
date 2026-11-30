@@ -105,8 +105,11 @@ the folded note hops once; open it and the chat is where you left it.
 It teaches the ways someone showed it with Watch Me: whoever knows the way records it once, and from then on anyone
 asking can be taught. Start recording wherever you are: the way begins at your first click on the tool itself, and
 the trip there (a Google search, the address bar, a sign-in page) is left out. A way can leave the page for the
-browser's own buttons, such as its downloads, and go on in another app. It can also ring a single control that's on
-your screen now. If no one has shown it the way, it says so and gives its best steps in words.
+browser's own buttons, such as its downloads, and go on in another app. A step in Finder on the file the way
+downloaded rings today's download, the file the browser's **Show in Finder** named a step earlier. It never rings an
+older file left over from when the way was recorded. If nothing ties the step to today's file (you passed the browser's
+step with **Next**, or Finder was opened another way), it can't be seen, and you open the file yourself. It can also
+ring a single control that's on your screen now. If no one has shown it the way, it says so and gives its best steps in words.
 
 ## Sticky notes
 
