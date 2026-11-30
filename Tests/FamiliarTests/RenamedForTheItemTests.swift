@@ -43,6 +43,22 @@ struct RenamedForTheItemTests {
 
     // MARK: on the hint's own page
 
+    /// The first-character check only saves reading: with or without it, the same names start alike.
+    @Test func lookingAtTheFirstCharacterChangesNothing() {
+        func without(_ label: String, _ hint: String) -> Bool {
+            guard let head = NoteAnchor.norm(String(label.prefix(40))) else { return false }
+            if head.count < 10 { return NoteAnchor.norm(label).map { $0.prefix(10) == hint.prefix(10) } ?? false }
+            return head.prefix(10) == hint.prefix(10)
+        }
+        let labels = ["Add to cart", "add to cart - lamp", "  Add to cart", "\tAdd\nto  cart", "\u{00A0}Add to cart", "ADD TO CART",
+                      "Add", "", "   ", String(repeating: " ", count: 45) + "Add to cart", "İstanbul tours today", "Σave for later",
+                      "Éclairs and more", "e\u{0301}clairs and more", "• Add to cart", "Save for later", "Add to cartography"]
+        let hints = ["add to cart", "add", "save for later", "i̇stanbul tours", "σave for later", "éclairs and more", "• add to cart", "x"]
+        for label in labels { for hint in hints {
+            #expect(NoteAnchor.startsAlike(label, hint) == without(label, hint), "\(label.debugDescription) / \(hint)")
+        } }
+    }
+
     @Test(arguments: ["AXButton", "AXLink"], [("Add to cart", "Add to cart - \(lampName)"), ("Add to cart", "Add to cart • \(lampName)"),
                                              ("Add to cart", "Add to cart \(lampName)"), ("Add to cart - \(lampName)", "Add to cart"),
                                              ("Add to list", "Add to list: \(lampName)")])

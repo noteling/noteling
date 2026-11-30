@@ -14,6 +14,10 @@ extension NoteAnchor {
     /// The first ten characters of a name, as `norm` has them, are those of `hint` (already as `norm` has it). Read from
     /// the start of the name only, unless that much of it is mostly spaces.
     static func startsAlike(_ label: String, _ hint: String) -> Bool {
+        // A shortcut that can't change the answer: `norm` drops the spaces `isWhitespace` finds and lowers the case of
+        // each character on its own, so the first character of `norm(label)` is the first other character of `label`
+        // in lower case. If `hint` doesn't start with that, its first ten characters can't be the name's.
+        guard let first = label.first(where: { !$0.isWhitespace }), hint.hasPrefix(String(first).lowercased()) else { return false }
         guard let head = norm(String(label.prefix(40))) else { return false }
         if head.count < 10 { return norm(label).map { $0.prefix(10) == hint.prefix(10) } ?? false }
         return head.prefix(10) == hint.prefix(10)
