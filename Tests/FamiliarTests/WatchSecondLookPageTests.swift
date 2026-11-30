@@ -59,11 +59,15 @@ struct WatchSecondLookPageTests {
     @Test func anotherPageIsAnotherAddressAnotherTitleOrAnotherApp() {
         let sameAddressNewTitle = Self.page("https://portal.example.com/accounts", "Account 4471 – Portal")
         #expect(Self.changed(Self.look(first: nil, finds: Self.reportsLink, now: sameAddressNewTitle)))
+        // A portal whose every page has the same title: the address tells them apart.
+        let sameTitleNewAddress = Self.page("https://portal.example.com/reports", "Accounts – Portal")
+        #expect(Self.changed(Self.look(first: nil, finds: Self.reportsLink, now: sameTitleNewAddress)))
         let otherApp = Self.page("https://portal.example.com/accounts", "Accounts – Portal", app: "com.apple.Safari")
         #expect(Self.changed(Self.look(first: nil, finds: Self.reportsLink, now: otherApp)))
         // A page that can't be told, then or now, is not taken for the clicked one.
         #expect(Self.changed(Self.look(first: nil, finds: Self.reportsLink, now: nil)))
         #expect(Self.changed(Self.look(first: nil, finds: Self.reportsLink, now: Self.accountsNow, clicked: nil)))
+        #expect(Self.changed(Self.look(first: nil, finds: Self.reportsLink, now: nil, clicked: nil)))
     }
 
     @Test func aViewOfThePageFromBeforeTheClickCantSayWhereTheClickWent() {
