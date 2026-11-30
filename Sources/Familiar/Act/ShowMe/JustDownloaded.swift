@@ -12,14 +12,14 @@ extension ShowFinder {
         guard step.app == "Finder", let label = step.label?.trimmingCharacters(in: .whitespacesAndNewlines),
               let file = fileName(label) else { return step }
         let naming = earlier.indices.reversed().filter { earlier[$0].label.map { $0.contains(label) } ?? false }
-        let inDownloads = NoteAnchor.norm(step.title) == "downloads"
+        let inDownloads = step.title?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "downloads"
         guard !naming.isEmpty || (inDownloads && changes(file.base)) else { return step }
         // The nearest earlier step that names the file and was found today: what it says now in the file's place.
         for index in naming {
             guard let recorded = earlier[index].label, let now = seen[index],
                   let range = recorded.range(of: label) else { continue }
             let before = String(recorded[..<range.lowerBound]), after = String(recorded[range.upperBound...])
-            guard now.count > before.count + after.count, now.hasPrefix(before), now.hasSuffix(after) else { continue }
+            guard now.hasPrefix(before), now.hasSuffix(after) else { continue }
             let today = String(now.dropFirst(before.count).dropLast(after.count))
             guard let todays = fileName(today), todays.ext?.lowercased() == file.ext?.lowercased() else { continue }
             var mine = step

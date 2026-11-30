@@ -43,6 +43,9 @@ struct DownloadedFileStepTests {
         // Last week's file, the one the way was recorded on, sits below today's.
         #expect(Self.ringed(in: [Self.fileNow, Self.fileThen], shown: "Show \(Self.fileNow) in Finder") == 100)
         #expect(Self.ringed(in: [Self.fileThen, Self.fileNow], shown: "Show \(Self.fileNow) in Finder") == 124)
+        // The same kind of file, whatever the case of its extension.
+        let upper = String(Self.fileNow.dropLast(4)) + "XLSX"
+        #expect(Self.ringed(in: [upper, Self.fileThen], shown: "Show \(upper) in Finder") == 100)
         // Today's file alone in Downloads is found too, where by its recorded name it never was.
         #expect(Self.ringed(in: [Self.fileNow], shown: "Show \(Self.fileNow) in Finder") == 100)
     }
@@ -63,6 +66,8 @@ struct DownloadedFileStepTests {
         #expect(ShowFinder.forThisRun(step, earlier: [Self.download], seen: [0: "Download"]) == nil)
         // A slug with digits is one too.
         #expect(ShowFinder.forThisRun(Self.open("invoice-7f3a2b.pdf"), earlier: [], seen: [:]) == nil)
+        // A long number alone is one too.
+        #expect(ShowFinder.forThisRun(Self.open("statement 20261130.pdf"), earlier: [], seen: [:]) == nil)
     }
 
     @Test func aFileThatIsntADownloadIsLookedForByItsNameAsBefore() {
@@ -110,7 +115,7 @@ struct DownloadedFileStepTests {
         #expect(parts?.base == base && parts?.ext == ext)
     }
 
-    @Test(arguments: ["Applications", "Q3 2026", ".xlsx", "Version 1.2", "Download"])
+    @Test(arguments: ["Applications", "Q3 2026", ".xlsx", "Version 1.2", "Version 1.25", "Download"])
     func notAFilesName(_ name: String) {
         #expect(ShowFinder.fileName(name) == nil)
     }
