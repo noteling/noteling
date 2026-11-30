@@ -406,19 +406,18 @@ final class WandController {
     /// each by its own page's address. Nil when the hint's own name is anywhere on the page (or a like one, for a hint on
     /// pages of a kind), when two or more such controls are listed, or when the page may have more than was read of it.
     static func renamed(_ anchor: NoteAnchor, in page: PageSnapshot) -> PageElement? {
-        guard anchor.label != nil, !page.truncated, !page.loading else { return nil }
-        let own = anchor.page == page.key
-        guard own || anchor.pattern != nil else { return nil }
+        // This is run on the main thread for every hint that would be missing: the names are read once, most controls
+        // are left at their role or their first characters, and the page is looked through again only for one found.
+        guard !page.truncated, !page.loading, anchor.page == page.key || anchor.pattern != nil,
+              let renaming = NoteAnchor.Renaming(anchor.label, on: anchor.page, page: page.key, own: anchor.page == page.key)
+        else { return nil }
         var found: PageElement?
-        for element in page.elements {
-            if anchor.matchesElement(role: element.role, label: element.label)
-                || (anchor.pattern != nil && anchor.isLikeElement(role: element.role, label: element.label)) { return nil }
-            guard element.role == anchor.role, own
-                ? NoteAnchor.renamedForTheItem(anchor.label, element.label, page: page.key)
-                : NoteAnchor.bulletedForTheItem(anchor.label, on: anchor.page, element.label, on: page.key) else { continue }
+        for element in page.elements where element.role == anchor.role && renaming.fits(element.label) {
             guard found == nil else { return nil }
             found = element
         }
+        guard let found, !page.elements.contains(where: { anchor.matchesElement(role: $0.role, label: $0.label)
+            || (anchor.pattern != nil && anchor.isLikeElement(role: $0.role, label: $0.label)) }) else { return nil }
         return found
     }
 

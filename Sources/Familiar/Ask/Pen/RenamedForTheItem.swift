@@ -11,43 +11,50 @@ extension NoteAnchor {
     /// item's own name: "Filter by brand • Google" and "Sort by price / low to high" are followed by a value.
     static let itemBullets: Set<Character> = ["•", "·", "/"]
 
-    /// The words both names start with (at least ten characters of them) and the words after them in each, by whole
-    /// words, lowercased; nil when the names are the same or share less.
-    static func differingWords(_ a: String?, _ b: String?) -> (stem: String, a: [String], b: [String])? {
-        guard let a = norm(a), let b = norm(b), a != b else { return nil }
-        func words(_ s: String) -> [String] { s.split { !$0.isLetter && !$0.isNumber }.map(String.init) }
-        let wa = words(a), wb = words(b)
-        var shared = 0
-        while shared < wa.count, shared < wb.count, wa[shared] == wb[shared] { shared += 1 }
-        let stem = wa.prefix(shared).joined(separator: " ")
-        guard stem.count >= 10, shared < wa.count || shared < wb.count else { return nil }
-        return (stem, Array(wa.dropFirst(shared)), Array(wb.dropFirst(shared)))
-    }
+    /// What a hint's name is checked against, worked out once for a page: its name, its words, and both addresses' words.
+    struct Renaming {
+        let hint: String, words: [String], own: Bool
+        let hintAddress: Set<String>, address: Set<String>
 
-    /// The words are the item's name by this address: all of them in it, and at least 60% of its words of three
-    /// letters or more among them. None of them may make the control one that can't be undone.
-    static func areTheItemsName(_ words: [String], page: PageKey?) -> Bool {
-        let address = addressWords(page)
-        guard !words.isEmpty, Set(words).isSubset(of: address) else { return false }
-        let long = address.filter { $0.count > 2 }
-        guard !long.isEmpty, Double(Set(words.filter { $0.count > 2 }).intersection(long).count) / Double(long.count) >= 0.6
-        else { return false }
-        return !ConfirmWords.contains(words.joined(separator: " "))
-    }
-
-    /// On the hint's own page: the two names differ only by the item's name, added or dropped.
-    static func renamedForTheItem(_ hint: String?, _ there: String?, page: PageKey?) -> Bool {
-        guard let d = differingWords(hint, there) else { return false }
-        return areTheItemsName(d.a + d.b, page: page)
-    }
-
-    /// On another page of the kind: both names go on after the shared words with a bullet or a slash and their own
-    /// page's item name, the hint's by its address and this one's by this page's.
-    static func bulletedForTheItem(_ hint: String?, on hintPage: PageKey?, _ there: String?, on page: PageKey?) -> Bool {
-        guard let d = differingWords(hint, there), !d.a.isEmpty, !d.b.isEmpty, let a = norm(hint), let b = norm(there) else { return false }
-        func bulleted(_ s: String) -> Bool {
-            s.hasPrefix(d.stem) && s.dropFirst(d.stem.count).first { $0 != " " }.map(itemBullets.contains) == true
+        /// On the hint's own page (`own`), or on another page of the kind; nil for a hint with no name.
+        init?(_ hint: String?, on hintPage: PageKey?, page: PageKey?, own: Bool) {
+            guard let hint = NoteAnchor.norm(hint) else { return nil }
+            self.hint = hint
+            words = Renaming.words(hint)
+            self.own = own
+            address = NoteAnchor.addressWords(page)
+            hintAddress = own ? address : NoteAnchor.addressWords(hintPage)
         }
-        return bulleted(a) && bulleted(b) && areTheItemsName(d.a, page: hintPage) && areTheItemsName(d.b, page: page)
+
+        static func words(_ s: String) -> [String] { s.split { !$0.isLetter && !$0.isNumber }.map(String.init) }
+
+        /// The other name is the hint's but for the item's own name: on its own page, added or dropped; on another
+        /// page of the kind, after a bullet or a slash in both, each the item's of its own page.
+        func fits(_ label: String?) -> Bool {
+            // The shared words are ten characters or more, so the names start alike: what costs least first.
+            guard let there = NoteAnchor.norm(label), there != hint, there.prefix(10) == hint.prefix(10) else { return false }
+            let other = Renaming.words(there)
+            var shared = 0
+            while shared < words.count, shared < other.count, words[shared] == other[shared] { shared += 1 }
+            let stem = words.prefix(shared).joined(separator: " ")
+            guard stem.count >= 10 else { return false }
+            let a = Array(words.dropFirst(shared)), b = Array(other.dropFirst(shared))
+            if own { return Renaming.areTheItemsName(a + b, address: address) }
+            func bulleted(_ s: String) -> Bool {
+                s.hasPrefix(stem) && s.dropFirst(stem.count).first { $0 != " " }.map(NoteAnchor.itemBullets.contains) == true
+            }
+            return !a.isEmpty && !b.isEmpty && bulleted(hint) && bulleted(there)
+                && Renaming.areTheItemsName(a, address: hintAddress) && Renaming.areTheItemsName(b, address: address)
+        }
+
+        /// The words are the item's name by this address: all of them in it, and at least 60% of its words of three
+        /// letters or more among them. None of them may make the control one that can't be undone.
+        static func areTheItemsName(_ words: [String], address: Set<String>) -> Bool {
+            guard !words.isEmpty, Set(words).isSubset(of: address) else { return false }
+            let long = address.filter { $0.count > 2 }
+            guard !long.isEmpty, Double(Set(words.filter { $0.count > 2 }).intersection(long).count) / Double(long.count) >= 0.6
+            else { return false }
+            return !ConfirmWords.contains(words.joined(separator: " "))
+        }
     }
 }
