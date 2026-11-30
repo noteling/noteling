@@ -1,5 +1,15 @@
 # Hints: a sign when a hint can't find its control
 
+> **Rejected, 2026-11-30.** David turned this sign down (03:53Z 2026-11-30): "what's the point telling user
+> “2 of 3 find”" … "you show whatever … is there, and user see whatever is there, user is not your debugging
+> machine" (as relayed by Quill). Recorded as Noteling intent pm-69ce9581, "No “2 of 3 found” /
+> expected-hint-count sign for ordinary users", in the team's project log.
+>
+> Nothing here is to be built: not option A's "2 of 3" badge, not B's edge tag, not C's lamp, and no renamed
+> replacement (found/expected counts, "not found" badges or other match-status UI in ordinary use). Miss counts stay
+> in the log and the debug tools. A hint that should appear and doesn't, or lands on the wrong control, is still a
+> placement bug to fix with a fail-first test. The rest of this note is kept as history, unchanged.
+
 Written 2026-11-21 at `main` bd6b8fe. Design note only: nothing is built. User-visible, so it waits for R03's live
 check and a KT with David before any code merges.
 
