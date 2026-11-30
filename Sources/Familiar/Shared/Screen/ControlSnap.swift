@@ -22,7 +22,7 @@ enum ControlSnap {
 
     static func frame(bundleID: String, at point: CGPoint, role: String, classes: [String]?, like size: CGSize? = nil) -> CGRect? {
         guard Permissions.accessibilityGranted,
-              let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { return nil }
+              let app = RunningApp.named(bundleID) else { return nil }
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(axApp, 0.2)
         var hit: AXUIElement?

@@ -80,8 +80,8 @@ struct RunningAppTests {
         #expect(direct.sorted() == [])
         for file in ["Ask/Pen/Hints.swift", "Shared/Screen/ControlSnap.swift", "Shared/Screen/PageReader.swift",
                      "App/Commands/ReadPageCommand.swift", "Act/ShowMe/ShowFinder.swift"] {
-            let text = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
-            #expect(text.contains("RunningApp.named("), "\(file)")
+            let usesIt = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8).contains("RunningApp.named(")
+            #expect(usesIt, "\(file)")
         }
     }
 }

@@ -333,7 +333,7 @@ final class HintsController {
     /// The scene's front window's frame and the element with the focus, by a few attributes rather than a walk of
     /// the page: enough to notice the window moved, or that another document came.
     nonisolated static func front(bundleID: String) -> (frame: NSRect?, focus: AXUIElement?) {
-        guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { return (nil, nil) }
+        guard let app = RunningApp.named(bundleID) else { return (nil, nil) }
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(axApp, 0.2)
         let window = AX.element(axApp, kAXFocusedWindowAttribute) ?? AX.element(axApp, kAXMainWindowAttribute)

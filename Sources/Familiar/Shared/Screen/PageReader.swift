@@ -418,7 +418,7 @@ enum PageReader {
     /// chat pad itself may be in front while someone types.
     static func read(bundleID: String, budget: PageWalk.Budget = PageWalk.Budget()) -> PageSnapshot? {
         guard ContextWatcher.browserBundles.contains(bundleID),
-              let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first else { return nil }
+              let app = RunningApp.named(bundleID) else { return nil }
         return read(app, budget: budget)
     }
 
