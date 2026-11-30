@@ -38,6 +38,9 @@ struct RunningAppTests {
 
     @Test func aHeadlessCopyOwningAWindowIsStillSkipped() {
         #expect(RunningApp.choose([Self.headless, Self.person], frontWindowOwners: { [777, 501] }) == 501)
+        // With a choice left to make, its window in front is passed over too.
+        let other = C(pid: 900, policy: .regular)
+        #expect(RunningApp.choose([Self.person, Self.headless, other], frontWindowOwners: { [777, 900, 501] }) == 900)
     }
 
     /// An accessory app (no Dock icon, may have windows) is kept: menu-bar apps are like that.
