@@ -70,12 +70,15 @@ final class WandController {
         let found: Bool
         /// On its control by a name that differs from the hint's only in a count, the only such control on the page.
         let recounted: Bool
-        init(note: StickyNote, frame: NSRect, predicted: Bool = false, found: Bool? = nil, recounted: Bool = false) {
+        /// On its control by a name that differs from the hint's only by the item's own name, the only such control.
+        let renamed: Bool
+        init(note: StickyNote, frame: NSRect, predicted: Bool = false, found: Bool? = nil, recounted: Bool = false, renamed: Bool = false) {
             self.note = note
             self.frame = frame
             self.predicted = predicted
             self.found = found ?? !predicted
             self.recounted = recounted
+            self.renamed = renamed
         }
     }
 
@@ -291,8 +294,8 @@ final class WandController {
 
     /// Notes placed on a page's controls: by the page's own id, then by role and label, then beside the named control
     /// a nameless one sat next to, then by the spot kept for it. Of several controls by one name, the one nearest
-    /// where the note's control was in the window. Last, on the one control whose name differs from the hint's only in
-    /// a count. A note whose control isn't on the page is left out rather than stuck somewhere wrong.
+    /// where the note's control was in the window. With its name nowhere, on the one control named as the hint's but
+    /// for the item's own name. Last, on the one control whose name differs from the hint's only in a count. A note whose control isn't on the page is left out rather than stuck somewhere wrong.
     static func place(_ notes: [StickyNote], page: PageSnapshot, primaryMaxY: CGFloat)
         -> (placed: [PlacedNote], missing: [StickyNote], below: [StickyNote]) {
         func appKit(_ frame: CGRect) -> NSRect { NSRect(x: frame.minX, y: primaryMaxY - frame.maxY, width: frame.width, height: frame.height) }
@@ -317,6 +320,14 @@ final class WandController {
                 if found == nil, anchor.pattern != nil {
                     found = Self.nearest(page.elements.filter { $0.visible && anchor.isLikeElement(role: $0.role, label: $0.label) }, to: spot)?.frame
                 }
+            }
+            // With its name nowhere on the page: on the one control of its role named as the hint's but for the item's
+            // own name, "Add to cart" and "Add to cart - <this item>" (scrolled away, further down).
+            var renamed = false
+            if found == nil, let control = Self.renamed(anchor, in: page) {
+                guard control.visible else { below.append(note); continue }
+                found = control.frame
+                renamed = true
             }
             // On the hint's own page its own control is scrolled away, and it acts (an older pen kept such a hint as
             // the text of the words inside): further down, before the steps that look for a title. On another page
@@ -353,7 +364,7 @@ final class WandController {
                 found = spot
                 predicted = true
             }
-            if let found, found.width > 0 || found.height > 0 { placed.append(PlacedNote(note: note, frame: appKit(found), predicted: predicted)) }
+            if let found, found.width > 0 || found.height > 0 { placed.append(PlacedNote(note: note, frame: appKit(found), predicted: predicted, renamed: renamed)) }
             else if page.elements.contains(where: { !$0.visible && (anchor.matchesElement(role: $0.role, label: $0.label)
                                                                       || (anchor.pattern != nil && anchor.isLikeElement(role: $0.role, label: $0.label))
                                                                       || (anchor.domID != nil && $0.domID == anchor.domID)) }) {
@@ -388,6 +399,26 @@ final class WandController {
         guard let like = found, !page.elements.contains(where: { anchor.matchesElement(role: $0.role, label: $0.label)
                                                                  || (anchor.domID != nil && $0.domID == anchor.domID) }) else { return nil }
         return anchor.isRecounted(role: like.role, label: like.label, domID: like.domID) ? like : nil
+    }
+
+    /// The one control on a page, of the hint's role, whose name differs from the hint's only by the item's own name: on
+    /// the hint's own page, that name added or dropped; on another page of the kind, after a bullet or a slash in both,
+    /// each by its own page's address. Nil when the hint's own name is anywhere on the page (or a like one, for a hint on
+    /// pages of a kind), when two or more such controls are listed, or when the page may have more than was read of it.
+    static func renamed(_ anchor: NoteAnchor, in page: PageSnapshot) -> PageElement? {
+        // This is run on the main thread for every hint that would be missing: the names are read once, most controls
+        // are left at their role or their first characters, and the page is looked through again only for one found.
+        guard !page.truncated, !page.loading, anchor.page == page.key || anchor.pattern != nil,
+              let renaming = NoteAnchor.Renaming(anchor.label, on: anchor.page, page: page.key, own: anchor.page == page.key)
+        else { return nil }
+        var found: PageElement?
+        for element in page.elements where element.role == anchor.role && renaming.fits(element.label) {
+            guard found == nil else { return nil }
+            found = element
+        }
+        guard let found, !page.elements.contains(where: { anchor.matchesElement(role: $0.role, label: $0.label)
+            || (anchor.pattern != nil && anchor.isLikeElement(role: $0.role, label: $0.label)) }) else { return nil }
+        return found
     }
 
     /// Of the controls a note may be on, the one nearest where the note's control was in the window, when the note
@@ -575,14 +606,16 @@ final class WandController {
 
     /// The note this control has of its own, for editing: only by the page's id or its role and label, never by
     /// overlap, so right-clicking near or around a noted control starts a new note instead of moving someone's. With
-    /// none, the note the page's reading put on this very control by all of its name but a count: only the reading can
-    /// say there is no other such control, so before it is back there is none.
+    /// none, the note the page's reading put on this very control by all of its name but a count, or but the item's own
+    /// name: only the reading can say there is no other such control, so before it is back there is none.
     func ownNote(on target: WandTarget) -> StickyNote? {
         guard target.region == nil, let e = target.element else { return nil }
         if let own = sceneNotes.first(where: { Self.belongs($0, to: e) }) { return own }
         guard let f = e.frame else { return nil }
         return placed.first { p in
-            p.recounted && Self.sameFrame(p.frame, f) && p.note.anchor.isRecounted(role: e.role, label: e.anchorLabel, domID: e.domID)
+            Self.sameFrame(p.frame, f)
+                && (p.recounted && p.note.anchor.isRecounted(role: e.role, label: e.anchorLabel, domID: e.domID)
+                    || p.renamed && p.note.anchor.role == e.role)
         }?.note
     }
 

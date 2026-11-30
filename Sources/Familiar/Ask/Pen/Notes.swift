@@ -134,9 +134,14 @@ struct NoteAnchor: Codable, Equatable {
     static func itemWords(_ label: String?, page: PageKey?, short: Bool = false) -> (inAddress: Int, all: Int) {
         guard let label = norm(label), let page else { return (0, 0) }
         let words = Set(label.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { ($0.count <= 2) == short })
-        let slugWords = Set(PagePattern.segments(of: page.path).filter(PagePattern.looksLikeASlug)
+        return (words.intersection(addressWords(page)).count, words.count)
+    }
+
+    /// The words of the parts of a page's address that name its item (the slug `green-velvet-table-lamp`), lowercased.
+    static func addressWords(_ page: PageKey?) -> Set<String> {
+        guard let page else { return [] }
+        return Set(PagePattern.segments(of: page.path).filter(PagePattern.looksLikeASlug)
             .flatMap { $0.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init) })
-        return (words.intersection(slugWords).count, words.count)
     }
 
     /// The roles of what is there to be read. Anything else (a button, a link, a role not listed here, none at all) is
