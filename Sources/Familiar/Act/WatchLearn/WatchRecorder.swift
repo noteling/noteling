@@ -435,11 +435,14 @@ final class WatchRecorder {
         let wantFull = lastFullScene.map { l in ctx.map { !$0.sameScene(as: l) } ?? false } ?? true || n % 8 == 0
         if wantFull { lastFullScene = ctx }
         let s = session
-        let page = (url: ctx?.url, title: ctx?.windowTitle)
+        // The page clicked on, read now rather than taken from the watcher's last sample, which can be up to a second
+        // old: a second look is kept only on this page (see `secondLook(first:clicked:at:control:pageNow:hasWindow:)`).
+        let clickedAt = Date()
+        let page = sure ? nil : watcher.sample()
         enqueue { [weak self] in
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard let self, self.session == s else { return }
-            if !sure { self.lookAgain(at: p, for: index, first: control, hit: target, bundle: bundle, page: page) }
+            if !sure { self.lookAgain(at: p, for: index, first: control, hit: target, bundle: bundle, page: page, clickedAt: clickedAt) }
             await self.captureCrop(session: s, eventIndex: index, at: p, alsoFull: wantFull)
         }
     }
@@ -478,22 +481,54 @@ final class WatchRecorder {
     /// `secondLook(_:betterThan:)`). If there is still nothing, the spot is kept (a rect without a size), so the step
     /// can be found by the control there next time, and the log says so. A picked click is never dropped in silence.
     private func lookAgain(at p: NSPoint, for index: Int, first: ShowFinder.Control?, hit: ScreenHit, bundle: String?,
-                           page: (url: String?, title: String?)) {
+                           page: ScreenContext?, clickedAt: Date) {
         guard isRecording else { return }
         var final = first
-        let ctx = currentContext()
-        if ctx?.url == page.url, ctx?.windowTitle == page.title {
-            let second = ShowFinder.control(at: p)
-            if Self.secondLook(second, betterThan: first), let second {
-                update(session: session, index) { Self.keep(second, in: &$0, hit: hit.element, bundle: bundle, window: hit.windowFrame) }
-                Log.info("watch: click \(index) resolved on a second look: \(Self.prettyRole(second.role)) “\(second.name ?? "")”")
-                final = second
-            } else if first == nil, let window = hit.windowFrame {
-                update(session: session, index) { $0.rect = Self.spot(p, in: window) }
-                Log.info("watch: click \(index) resolved to nothing at (\(Int(p.x)), \(Int(p.y))); kept the spot")
-            }
+        switch Self.secondLook(first: first, clicked: page, at: clickedAt, control: { ShowFinder.control(at: p) },
+                               pageNow: { [watcher] in watcher.sample() }, hasWindow: hit.windowFrame != nil) {
+        case .keep(let second):
+            update(session: session, index) { Self.keep(second, in: &$0, hit: hit.element, bundle: bundle, window: hit.windowFrame) }
+            Log.info("watch: click \(index) resolved on a second look: \(Self.prettyRole(second.role)) “\(second.name ?? "")”")
+            final = second
+        case .spot:
+            if let window = hit.windowFrame { update(session: session, index) { $0.rect = Self.spot(p, in: window) } }
+            Log.info("watch: click \(index) resolved to nothing at (\(Int(p.x)), \(Int(p.y))); kept the spot")
+        case .asFirst:
+            break
+        case .pageChanged:
+            Log.info("watch: click \(index) went to another page before a second look; kept what the click found")
         }
         settled(index, control: final, at: p)
+    }
+
+    /// What a second look at a click does to its step.
+    enum SecondLookOutcome {
+        case keep(ShowFinder.Control)   // what the second look found says better what was clicked
+        case spot                       // still nothing: the spot is kept
+        case asFirst                    // the first look stands
+        case pageChanged                // the click went somewhere: the first look stands, and nothing from there is kept
+    }
+
+    /// A second look at a click that found no control at once, or none with a name. The control under the click is
+    /// asked for again, and then the page: what it found is kept only if the page is still the one clicked on, read
+    /// after the click, since a menu item that goes to another page leaves that page's control under the spot, and a
+    /// control from another page was never clicked. When the page is another, or can't be told, what the first look
+    /// found stands (its name or its place, if it had one; else the step is missed, for the pen to fix).
+    nonisolated static func secondLook(first: ShowFinder.Control?, clicked: ScreenContext?, at clickedAt: Date,
+                                       control: () -> ShowFinder.Control?, pageNow: () -> ScreenContext?,
+                                       hasWindow: Bool) -> SecondLookOutcome {
+        let second = control()
+        guard onClickedPage(clicked, now: pageNow(), since: clickedAt) else { return .pageChanged }
+        if secondLook(second, betterThan: first), let second { return .keep(second) }
+        if first == nil, hasWindow { return .spot }
+        return .asFirst
+    }
+
+    /// Whether a view of the screen shows the page a click was on: the same app, window title and address, in a view
+    /// taken after the click (an older one can't say where the click went).
+    nonisolated static func onClickedPage(_ clicked: ScreenContext?, now: ScreenContext?, since clickedAt: Date) -> Bool {
+        guard let clicked, let now, now.timestamp >= clickedAt else { return false }
+        return now.sameScene(as: clicked)
     }
 
     /// Whether a second look at a click, once the page has caught up, says better what was clicked than the first:
