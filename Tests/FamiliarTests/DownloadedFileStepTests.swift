@@ -60,6 +60,22 @@ struct DownloadedFileStepTests {
         #expect(Self.ringed(in: [Self.fileThen], shown: "Show  in Finder") == nil)
     }
 
+    @Test func theButtonTodaySaysWhatItSaidAroundTheFileAndOnlyTheFileChanged() {
+        let earlier = [Self.download, Self.showInFinder]
+        func today(_ shown: [Int: String], _ step: ShowStep = Self.open()) -> String?? {
+            ShowFinder.forThisRun(step, earlier: earlier, seen: shown).map(\.label)
+        }
+        #expect(today([1: "Show \(Self.fileNow) in Finder"]) == .some(Self.fileNow))
+        // Other words before or after the file, or a file of another kind: not the step's file.
+        #expect(today([1: "Remove \(Self.fileNow) in Finder"]) == .none)
+        #expect(today([1: "Show \(Self.fileNow) elsewhere"]) == .none)
+        #expect(today([1: "Show Price-Changes-9b1c-1793125191953.csv in Finder"]) == .none)
+        // Only the step that names the file counts: another step's name is not the file's.
+        #expect(today([0: "Show \(Self.fileNow) in Finder"]) == .none)
+        // A label recorded with space around it is the file all the same.
+        #expect(today([1: "Show \(Self.fileNow) in Finder"], Self.open(" \(Self.fileThen) ")) == .some(Self.fileNow))
+    }
+
     @Test func inDownloadsAFileNameWithAnIdIsADownloadEvenWithNoStepNamingIt() {
         // Finder opened from the Dock: no earlier step names the file, but its name carries a timestamp.
         let step = Self.open()
@@ -115,7 +131,7 @@ struct DownloadedFileStepTests {
         #expect(parts?.base == base && parts?.ext == ext)
     }
 
-    @Test(arguments: ["Applications", "Q3 2026", ".xlsx", "Version 1.2", "Version 1.25", "Download"])
+    @Test(arguments: ["Applications", "Q3 2026", ".xlsx", "Version 1.2", "Version 1.25", "Download", "Scan 20261130"])
     func notAFilesName(_ name: String) {
         #expect(ShowFinder.fileName(name) == nil)
     }
