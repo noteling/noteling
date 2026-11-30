@@ -401,7 +401,7 @@ enum ShowFinder {
         let own = Bundle.main.bundleIdentifier
         var app = NSWorkspace.shared.frontmostApplication
         if app == nil || app?.bundleIdentifier == own || app?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
-            app = bundleID.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }
+            app = bundleID.flatMap { RunningApp.named($0) }
         }
         guard let app, Permissions.accessibilityGranted else { return nil }
         let axApp = AXUIElementCreateApplication(app.processIdentifier)

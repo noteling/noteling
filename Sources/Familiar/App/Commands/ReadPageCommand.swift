@@ -30,7 +30,7 @@ enum ReadPageCommand {
             trusted: { Permissions.accessibilityGranted },
             app: { bundle in
                 guard let bundle else { return PageReader.frontBrowser() }
-                return NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first
+                return RunningApp.named(bundle)
             },
             hold: { app in onMain { BrowserAccessibility.hold(app) } },
             nudge: { app in onMain { BrowserAccessibility.nudge(app) } },
