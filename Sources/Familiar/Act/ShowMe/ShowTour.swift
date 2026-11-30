@@ -88,6 +88,9 @@ final class ShowTour {
     private var inField = false
     private var fieldFocused = false
     private var lastPoll = Date.distantPast
+    /// What each step's control was called when the tour found it, by index: a later Finder step on the file the way
+    /// downloaded is on the file an earlier step named today (ShowFinder.forThisRun).
+    private var names: [Int: String] = [:]
 
     /// `bundleID` is the app the person asked from, looked in while Noteling's own pad is in front.
     init(path: ShowPath, bundleID: String?, hideFromScreenShare: Bool) {
@@ -277,8 +280,10 @@ final class ShowTour {
     private func look() {
         let index = progress.current
         guard path.steps.indices.contains(index) else { return }
-        let step = path.steps[index]
-        let after = path.steps.indices.contains(index + 1) ? path.steps[index + 1] : nil
+        // A Finder step on the file the way downloaded is on today's download, and missing when nothing ties it to it.
+        let step = ShowFinder.forThisRun(path.steps[index], earlier: Array(path.steps[..<index]), seen: names)
+        let hasAfter = path.steps.indices.contains(index + 1)
+        let after = hasAfter ? ShowFinder.forThisRun(path.steps[index + 1], earlier: Array(path.steps[...index]), seen: names) : nil
         let seen = nextSeen
         let acted = self.acted
         guard let (app, window) = ShowFinder.window(fallback: bundleID) else { nextLook = Date().addingTimeInterval(0.3); return }
@@ -287,12 +292,12 @@ final class ShowTour {
         let target = UncheckedWindow(app: app, window: window)
         finding = Task.detached(priority: .userInitiated) { [weak self] in
             var found: (offset: Int, found: ShowFinder.Found<AXPageNode>)?
-            if let f = ShowFinder.findOnScreen(step, app: target.app, window: target.window) {
+            if let step, let f = ShowFinder.findOnScreen(step, app: target.app, window: target.window) {
                 let onPage = f.how < .kindAndName ? ShowFinder.onPage(step, window: target.window, app: target.app) : false
                 if ShowTour.accepts(f.how, offset: 0, onPage: onPage, atItsPlace: false) { found = (0, f) }
             }
             var next: Next?
-            let lookedAhead = after != nil
+            let lookedAhead = hasAfter
             if let after, let f = ShowFinder.findOnScreen(after, app: target.app, window: target.window) {
                 let atItsPlace = f.how >= .kindAndName ? ShowFinder.samePlace(after, app: target.app, window: target.window) : false
                 if ShowTour.accepts(f.how, offset: 1, onPage: false, atItsPlace: atItsPlace) {
@@ -302,7 +307,8 @@ final class ShowTour {
             }
             let result = found.map { Looked(offset: $0.offset, element: $0.found.node.element, frame: $0.found.frame,
                                             visible: $0.found.visible, enabled: $0.found.enabled, area: $0.found.area,
-                                            unsure: $0.found.unsure) }
+                                            unsure: $0.found.unsure,
+                                            name: ShowFinder.name($0.found.node, role: $0.found.node.string(kAXRoleAttribute) ?? "")) }
             let readable = found != nil || ShowFinder.readable(app: target.app, window: target.window)
             let place = found == nil ? ShowTour.place(of: target.app, window: target.window) : nil
             await self?.looked(result, next: lookedAhead ? next : nil, lookedAhead: lookedAhead, for: index, readable: readable, place: place, app: target.app)
@@ -423,6 +429,7 @@ final class ShowTour {
         let enabled: Bool
         let area: CGRect?
         let unsure: Bool
+        let name: String?
     }
 
     private struct Next {
@@ -474,6 +481,7 @@ final class ShowTour {
         // Each tick reads where it is on the main thread: a page that stops answering costs a quarter second, not six.
         AXUIElementSetMessagingTimeout(result.element, 0.25)
         element = result.element
+        if let name = result.name { names[index] = name }
         if index != progress.current { next = nil; nextSeen = nil; acted = false }   // gone ahead: the next step's slate is clean
         progress.current = index
         stepPatience = Self.patience

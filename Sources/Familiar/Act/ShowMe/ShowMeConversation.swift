@@ -161,7 +161,10 @@ final class ShowMeConversation {
             if attempt > 0 { try? await Task.sleep(nanoseconds: 400_000_000) }
             let (found, canRead) = await Task.detached(priority: .userInitiated) { () -> (Int?, Bool) in
                 for index in steps.indices.reversed() {
-                    guard let f = ShowFinder.findOnScreen(steps[index], app: target.app, window: target.window) else { continue }
+                    // A Finder step on the file the way downloaded is never last week's file of that name: with no
+                    // earlier step found yet, nothing ties it to today's, so it doesn't say where the person is.
+                    guard let step = ShowFinder.forThisRun(steps[index], earlier: Array(steps[..<index]), seen: [:]),
+                          let f = ShowFinder.findOnScreen(step, app: target.app, window: target.window) else { continue }
                     // A later step proves the person is partway only as itself, on the page it was recorded on: the
                     // first page may well have a "Create" or "Next" of its own. The first step, by name alone, only on
                     // its own page too.
