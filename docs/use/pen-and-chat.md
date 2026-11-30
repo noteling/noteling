@@ -71,6 +71,9 @@ Show Noteling how you do something once, and it keeps the steps:
 1. Choose **Watch Me** in the menu bar, or the eye on the chat pad. Do the task, then choose **Stop Watching**
    (or press ⌃⌥Space). Each click flashes as it is kept, ringed with the name Noteling will look for next time. One it
    couldn't name shows in amber at the top of the screen: click there, then point at what you meant with the pen.
+   A menu item that takes you straight to another page is named only from the page you clicked it on, never from
+   what the next page has in that spot; if it couldn't be named in time it shows in amber, so say which item it was
+   when you look over the steps.
 2. Name it in a few words, such as "Submit an expense", with anything to skip or watch out for.
 3. Look over the steps it wrote. To change something, just type it. **Try it** walks you through the way once on your
    screen, the way it will be kept, so you know it works. Then choose **Keep it**.
