@@ -411,23 +411,27 @@ enum ShowFinder {
     }
 
     /// Looks for a step in the window in front. Call it off the main thread: a page's tree is read one call at a time.
-    static func findOnScreen(_ step: ShowStep, app: NSRunningApplication, window: AXUIElement) -> Found<AXPageNode>? {
+    static func findOnScreen(_ step: ShowStep, app: NSRunningApplication, window: AXUIElement, theOne: Bool = false) -> Found<AXPageNode>? {
         let root = AXPageNode(element: window)
         // A browser's page: what shows is the page's own area, not the window with its toolbars.
         let page = PageWalk.page(among: PageWalk.webAreas(under: root, limit: 800).areas)
-        return findInWindow(step, window: root, page: page, inBrowser: ContextWatcher.browserBundles.contains(app.bundleIdentifier ?? ""))
+        return findInWindow(step, window: root, page: page, inBrowser: ContextWatcher.browserBundles.contains(app.bundleIdentifier ?? ""),
+                            theOne: theOne)
     }
 
     /// Looks for a step where `scopes` says, and says what shows of that: the page's own area for a control on the page,
     /// the window for one in the browser's own part of it (its toolbar, its bubbles) or in any other app. The window
-    /// pass in a browser leaves the page out: it is the rest of the window.
-    static func findInWindow<N: PageNode>(_ step: ShowStep, window: N, page: N?, inBrowser: Bool) -> Found<N>? {
+    /// pass in a browser leaves the page out: it is the rest of the window. `theOne`: only the one control of the step's
+    /// kind and name will do (`findTheOne`).
+    static func findInWindow<N: PageNode>(_ step: ShowStep, window: N, page: N?, inBrowser: Bool, theOne: Bool = false) -> Found<N>? {
         let frame = window.frame
         let pageArea = page?.frame.flatMap { area in frame.map { $0.intersection(area) } ?? area }
         for scope in scopes(for: step, window: window, page: page, inBrowser: inBrowser) {
             let area = scope.isPage ? pageArea ?? frame : frame
             let skipping: Set<String> = inBrowser && !scope.isPage ? ["AXWebArea"] : []
-            guard var found = find(step, in: scope.node, visibleArea: area, windowFrame: frame, skipping: skipping) else { continue }
+            let looked = theOne ? findTheOne(step, in: scope.node, visibleArea: area, skipping: skipping)
+                                : find(step, in: scope.node, visibleArea: area, windowFrame: frame, skipping: skipping)
+            guard var found = looked else { continue }
             found.area = area
             return found
         }
@@ -508,5 +512,85 @@ enum ShowFinder {
             index += 1
         }
         return queue.count >= atLeast
+    }
+}
+
+// MARK: - The suggestion for what was typed
+
+extension ShowFinder {
+    /// What a suggestion step is this run, from what the person has just typed into the way's field step (`today`, nil
+    /// when it couldn't be read). The step as recorded when it isn't one, when nothing was read, or when the same was
+    /// typed again. Otherwise the row of the same kind whose text is the recorded label with today's value in the
+    /// recorded one's place, and only that row (`theOne`): "Search for “5520”" for "Search for “4471”", never
+    /// "5520 – Acme Corp", which opens an account rather than searching. Nil, the step is missing, when the label was
+    /// the value alone and today's is too short to tell a suggestion from a page number.
+    static func suggestion(_ step: ShowStep, today: String?) -> (step: ShowStep, theOne: Bool)? {
+        guard let recorded = step.typed, let label = step.label, let today = NoteAnchor.norm(today), today != recorded,
+              let (before, after) = around(recorded, in: label) else { return (step, false) }
+        if before.isEmpty, after.isEmpty, today.count < 3 { return nil }
+        var mine = step
+        mine.label = before + today + after
+        mine.domID = nil
+        mine.rect = nil
+        return (mine, true)
+    }
+
+    /// The label's words before and after `value`, in their compared form (lower case, spaces collapsed): nil unless the
+    /// value is in it exactly once, as whole words.
+    static func around(_ value: String, in label: String) -> (before: String, after: String)? {
+        guard let value = NoteAnchor.norm(value), let label = NoteAnchor.norm(label) else { return nil }
+        let isWord: (Character) -> Bool = { $0.isLetter || $0.isNumber }
+        var found: Range<String.Index>?
+        var from = label.startIndex
+        while let r = label.range(of: value, range: from..<label.endIndex) {
+            let startsWord = r.lowerBound == label.startIndex || !isWord(label[label.index(before: r.lowerBound)])
+            let endsWord = r.upperBound == label.endIndex || !isWord(label[r.upperBound])
+            if startsWord, endsWord {
+                guard found == nil else { return nil }
+                found = r
+            }
+            from = label.index(after: r.lowerBound)
+        }
+        guard let found else { return nil }
+        return (String(label[..<found.lowerBound]), String(label[found.upperBound...]))
+    }
+
+    /// The one control of the step's kind whose name is the step's label, as compared: the text inside a control or a
+    /// group of the step's kind stands for it. Nil when there are none, two or more, or the page is too big to tell in
+    /// the time given.
+    static func findTheOne<N: PageNode>(_ step: ShowStep, in window: N, visibleArea: CGRect?, skipping: Set<String> = [],
+                                        budget: Int = 8_000, seconds: TimeInterval = 1.5, now: () -> Date = Date.init) -> Found<N>? {
+        guard let want = NoteAnchor.norm(step.label), let wantRole = step.role else { return nil }
+        let deadline = now().addingTimeInterval(seconds)
+        let groupRole = !controls.contains(wantRole) && wantRole != "AXStaticText"
+        var seen: [(node: N, parent: Int?)] = []
+        var targets: [Int] = []
+        var stack: [(node: N, owner: Int?, parent: Int?)] = [(window, nil, nil)]
+        while let (node, owner, parent) = stack.popLast() {
+            if seen.count >= budget || (seen.count % 64 == 63 && now() > deadline) { return nil }
+            let role = node.string(kAXRoleAttribute) ?? ""
+            if skipping.contains(role) { continue }
+            let me = seen.count
+            seen.append((node, parent))
+            let isControl = controls.contains(role)
+            if NoteAnchor.norm(name(node, role: role)) == want {
+                var at: Int?
+                if role == wantRole {
+                    at = me
+                } else if !isControl, let owner, seen[owner].node.string(kAXRoleAttribute) == wantRole {
+                    at = owner
+                } else if groupRole, role == "AXStaticText" {
+                    at = holder(of: me, in: seen, role: wantRole, was: nil)
+                }
+                if let at, !targets.contains(at) { targets.append(at) }
+            }
+            let next = isControl ? me : owner
+            stack.append(contentsOf: node.children.reversed().map { ($0, next, me) })
+        }
+        guard targets.count == 1, let at = targets.first else { return nil }
+        let target = seen[at].node
+        let frame = target.frame.flatMap { $0.width >= 2 && $0.height >= 2 ? $0 : nil }
+        let visible = frame.map { frame in visibleArea.map { $0.intersects(frame) } ?? true } ?? false
+        return Found(node: target, frame: frame, how: .kindAndName, visible: visible, enabled: target.flag("AXEnabled") ?? true)
     }
 }

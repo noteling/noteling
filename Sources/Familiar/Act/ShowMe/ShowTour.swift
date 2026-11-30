@@ -91,6 +91,10 @@ final class ShowTour {
     /// What each step's control was called when the tour found it, by index: a later Finder step on the file the way
     /// downloaded is on the file an earlier step named today (ShowFinder.forThisRun).
     private var names: [Int: String] = [:]
+    /// What was in each field step's field when the person left it, by index, read once then: a later click on the
+    /// field's suggestion is on the suggestion for that (ShowFinder.suggestion). Kept for this run only, never logged,
+    /// saved or said; dropped when the tour ends.
+    private var typed: [Int: String] = [:]
 
     /// `bundleID` is the app the person asked from, looked in while Noteling's own pad is in front.
     init(path: ShowPath, bundleID: String?, hideFromScreenShare: Bool) {
@@ -281,9 +285,14 @@ final class ShowTour {
         let index = progress.current
         guard path.steps.indices.contains(index) else { return }
         // A Finder step on the file the way downloaded is on today's download, and missing when nothing ties it to it.
-        let step = ShowFinder.forThisRun(path.steps[index], earlier: Array(path.steps[..<index]), seen: names)
+        // A click on what the field suggested is on the suggestion for what was typed there this time.
+        let this = ShowFinder.forThisRun(path.steps[index], earlier: Array(path.steps[..<index]), seen: names)
+            .flatMap { ShowFinder.suggestion($0, today: typedBefore(index)) }
+        let step = this?.step, theOne = this?.theOne ?? false
         let hasAfter = path.steps.indices.contains(index + 1)
-        let after = hasAfter ? ShowFinder.forThisRun(path.steps[index + 1], earlier: Array(path.steps[...index]), seen: names) : nil
+        let later = hasAfter ? ShowFinder.forThisRun(path.steps[index + 1], earlier: Array(path.steps[...index]), seen: names)
+            .flatMap { ShowFinder.suggestion($0, today: typedBefore(index + 1)) } : nil
+        let after = later?.step, afterTheOne = later?.theOne ?? false
         let seen = nextSeen
         let acted = self.acted
         guard let (app, window) = ShowFinder.window(fallback: bundleID) else { nextLook = Date().addingTimeInterval(0.3); return }
@@ -292,13 +301,13 @@ final class ShowTour {
         let target = UncheckedWindow(app: app, window: window)
         finding = Task.detached(priority: .userInitiated) { [weak self] in
             var found: (offset: Int, found: ShowFinder.Found<AXPageNode>)?
-            if let step, let f = ShowFinder.findOnScreen(step, app: target.app, window: target.window) {
+            if let step, let f = ShowFinder.findOnScreen(step, app: target.app, window: target.window, theOne: theOne) {
                 let onPage = f.how < .kindAndName ? ShowFinder.onPage(step, window: target.window, app: target.app) : false
                 if ShowTour.accepts(f.how, offset: 0, onPage: onPage, atItsPlace: false) { found = (0, f) }
             }
             var next: Next?
             let lookedAhead = hasAfter
-            if let after, let f = ShowFinder.findOnScreen(after, app: target.app, window: target.window) {
+            if let after, let f = ShowFinder.findOnScreen(after, app: target.app, window: target.window, theOne: afterTheOne) {
                 let atItsPlace = f.how >= .kindAndName ? ShowFinder.samePlace(after, app: target.app, window: target.window) : false
                 if ShowTour.accepts(f.how, offset: 1, onPage: false, atItsPlace: atItsPlace) {
                     next = Next(element: f.node.element, enabled: f.enabled)
@@ -547,9 +556,27 @@ final class ShowTour {
         advance()
     }
 
+    /// What was typed in the field of the nearest field step before `index`, as read when the person left it.
+    private func typedBefore(_ index: Int) -> String? {
+        guard let field = path.steps[..<index].lastIndex(where: \.isField) else { return nil }
+        return typed[field]
+    }
+
     /// The step is done: on to the next, or the end.
     private func advance() {
         overlay.stepDone()
+        // A field step's field is read once, as the person leaves it, for a suggestion step after it.
+        if path.steps.indices.contains(progress.current), path.steps[progress.current].isField, let element {
+            var pid: pid_t = 0
+            AXUIElementGetPid(element, &pid)
+            let app = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
+            typed[progress.current] = Self.typedValue(bundle: app, role: AX.string(element, kAXRoleAttribute) ?? "",
+                                                      subrole: AX.string(element, kAXSubroleAttribute),
+                                                      title: AX.string(element, kAXTitleAttribute),
+                                                      description: AX.string(element, kAXDescriptionAttribute),
+                                                      placeholder: AX.string(element, kAXPlaceholderValueAttribute),
+                                                      value: AX.string(element, kAXValueAttribute))
+        }
         element = nil
         frame = nil
         next = nil
@@ -585,6 +612,7 @@ final class ShowTour {
 
     private func end(after delay: TimeInterval) {
         ended = true
+        typed = [:]
         timer?.invalidate()
         timer = nil
         finding?.cancel()
@@ -596,6 +624,18 @@ final class ShowTour {
         overlay.dismiss(after: delay)
         Log.info("show: \(progress.state == .done ? "done" : "stopped") at step \(min(progress.current + 1, path.steps.count))/\(path.steps.count)")
         onEnd?(progress)
+    }
+
+    /// What a field holds, when it may be read: what Watch Me would write down for it (a text field, not a password
+    /// field, a terminal or one named for a secret), not empty, and nothing that looks like a key or a card number.
+    static func typedValue(bundle: String, role: String, subrole: String?, title: String?, description: String?,
+                            placeholder: String?, value: String?) -> String? {
+        guard PageWalk.editable.contains(role),
+              case .text = WatchRecorder.field(bundle: bundle, role: role, subrole: subrole, title: title, description: description,
+                                               placeholder: placeholder, parentTitle: nil),
+              let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty,
+              !PageWalk.looksLikeSecretValue(value) else { return nil }
+        return value
     }
 
     // MARK: - Geometry
