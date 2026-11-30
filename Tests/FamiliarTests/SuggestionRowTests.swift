@@ -83,6 +83,25 @@ struct SuggestionRowTests {
     }
 
     @Test
+    func textTypedAfterTheClickIsNotWhatTheSuggestionWasFor() throws {
+        let p = try #require(Self.path([Self.click(0, "Account", role: "AXTextField"), Self.typed(1, "9999"),
+                                        Self.click(2, "Search for “4471”", role: "AXMenuItem"), Self.typed(3, "4471")]))
+        #expect(p.steps[1].typed == nil)
+    }
+
+    @Test
+    func aPageTooBigToReadInFullHasNoOneSuggestion() {
+        // Two rows of the shape, the second past the budget: what was read can't say it is the only one.
+        let tree = Self.page([("Search for “5520”", "AXMenuItem"), ("Search for “5520”", "AXMenuItem")])
+        let step = Self.step(role: "AXMenuItem", label: "Search for “5520”", typed: nil)
+        #expect(ShowFinder.findTheOne(step, in: tree.window, visibleArea: Self.window, budget: 7) == nil)
+        #expect(ShowFinder.findTheOne(step, in: tree.window, visibleArea: Self.window, budget: 8_000) == nil)
+        let one = Self.page([("Search for “5520”", "AXMenuItem"), ("5520 – Acme Corp", "AXMenuItem")])
+        #expect(ShowFinder.findTheOne(step, in: one.window, visibleArea: Self.window, budget: 6) == nil)
+        #expect(ShowFinder.findTheOne(step, in: one.window, visibleArea: Self.window)?.frame?.minY == Self.y(0))
+    }
+
+    @Test
     func aPathKeptBeforeThisReadsBackWithoutIt() throws {
         let json = #"{"title":"t","steps":[{"say":"Click","role":"AXMenuItem","label":"Search for “4471”"}]}"#
         let p = try JSONDecoder().decode(ShowPath.self, from: Data(json.utf8))
@@ -219,11 +238,12 @@ struct SuggestionRowTests {
 
     @Test
     func theValueIsFoundOnceAsWholeWords() {
-        #expect(ShowFinder.around("4471", in: "Search for “4471”")! == ("search for “", "”"))
-        #expect(ShowFinder.around("12", in: "Invoice 4412") == nil)
-        #expect(ShowFinder.around("12", in: "12 of 12") == nil)
-        #expect(ShowFinder.around("acme corp", in: "Open Acme  Corp now")! == ("open ", " now"))
-        #expect(ShowFinder.around("4471", in: "4471")! == ("", ""))
+        let parts = { (value: String, label: String) in ShowFinder.around(value, in: label).map { [$0.before, $0.after] } }
+        #expect(parts("4471", "Search for “4471”") == ["search for “", "”"])
+        #expect(parts("12", "Invoice 4412") == nil)
+        #expect(parts("12", "12 of 12") == nil)
+        #expect(parts("acme corp", "Open Acme  Corp now") == ["open ", " now"])
+        #expect(parts("4471", "4471") == ["", ""])
     }
 
     @Test
