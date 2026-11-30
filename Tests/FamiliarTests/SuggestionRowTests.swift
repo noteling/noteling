@@ -223,6 +223,19 @@ struct SuggestionRowTests {
         #expect(Self.ring(Self.step(role: role), today: "5520", on: [("Search for “5520”", role), ("Search for “5520”", role)]) == nil, "\(role)")
     }
 
+    @Test(arguments: ["AXMenuItem", "AXButton"])
+    func theTextInsideAControlStandsForIt(role: String) {
+        // A suggestion that also shows a key to press: the control's words run on ("… ↵"), its first text is the shape.
+        let frame = CGRect(x: 300, y: 200, width: 500, height: 36)
+        let item = FakeNode(role, [:], frame: frame, [FakeNode("AXStaticText", ["AXValue": "Search for “5520”"], frame: CGRect(x: 312, y: 209, width: 300, height: 18)),
+                                                      FakeNode("AXStaticText", ["AXValue": "Enter"], frame: CGRect(x: 740, y: 209, width: 40, height: 18))])
+        let page = FakeNode("AXWebArea", ["AXURL": Self.byID], frame: Self.window, [FakeNode("AXList", [:], frame: frame, [item])])
+        let tree = FakeNode("AXWindow", [:], frame: Self.window, [page])
+        let this = ShowFinder.suggestion(Self.step(role: role), today: "5520")
+        let found = this.flatMap { ShowFinder.findInWindow($0.step, window: tree, page: page, inBrowser: true, theOne: $0.theOne) }
+        #expect(found?.frame == frame, "\(role)")
+    }
+
     @Test(arguments: ["AXMenuItem", "AXRow"])
     func aRowThatSaysMoreThanTheShapeIsNotIt(role: String) {
         // Part of a name would take it for a control; a suggestion step takes its shape only.

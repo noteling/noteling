@@ -630,9 +630,8 @@ final class ShowTour {
     /// field, a terminal or one named for a secret), not empty, and nothing that looks like a key or a card number.
     static func typedValue(bundle: String, role: String, subrole: String?, title: String?, description: String?,
                             placeholder: String?, value: String?) -> String? {
-        guard PageWalk.editable.contains(role),
-              case .text = WatchRecorder.field(bundle: bundle, role: role, subrole: subrole, title: title, description: description,
-                                               placeholder: placeholder, parentTitle: nil),
+        guard case .text = WatchRecorder.field(bundle: bundle, role: role, subrole: subrole, title: title, description: description,
+                                             placeholder: placeholder, parentTitle: nil),
               let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty,
               !PageWalk.looksLikeSecretValue(value) else { return nil }
         return value
