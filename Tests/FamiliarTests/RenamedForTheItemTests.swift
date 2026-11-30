@@ -114,11 +114,27 @@ struct RenamedForTheItemTests {
         #expect(V.landing(Self.hint(names.0), on: Self.on(Self.lamp, [Self.control(names.1)])) == .missing, "\(names)")
     }
 
+    /// Most of the item's name is 60% of the address's words of three letters or more: six of the lamp's ten are, five
+    /// aren't. A word of three letters counts ("Big Red Toy" is three of five), one of two letters doesn't.
+    @Test func mostOfTheItemsNameIsSixOfTen() {
+        let six = "Add to cart - Green Velvet Pleated Shade Portable Lamp", five = "Add to cart - Green Velvet Pleated Shade Lamp"
+        #expect(V.landing(Self.hint("Add to cart", on: Self.walmartA), on: Self.on(Self.walmartA, [Self.control(six)])) == .on(Self.elsewhere))
+        #expect(V.landing(Self.hint("Add to cart", on: Self.walmartA), on: Self.on(Self.walmartA, [Self.control(five)])) == .missing)
+        let toy = Self.u("Big-Red-Toy-Box-Wagon")
+        #expect(V.landing(Self.hint("Add to cart", on: toy), on: Self.on(toy, [Self.control("Add to cart - Big Red Toy")])) == .on(Self.elsewhere))
+        #expect(V.landing(Self.hint("Add to cart", on: toy), on: Self.on(toy, [Self.control("Add to cart - Big Red")])) == .missing)
+        // Ten characters shared before the change, nine not.
+        let tenth = Self.u("Lamp-Velvet-Green-Table")
+        #expect(V.landing(Self.hint("Add a lamp", on: tenth), on: Self.on(tenth, [Self.control("Add a lamp Velvet Green Table")])) == .on(Self.elsewhere))
+        #expect(V.landing(Self.hint("Add a lam", on: tenth), on: Self.on(tenth, [Self.control("Add a lam Lamp Velvet Green Table")])) == .missing)
+    }
+
     /// An address that is itself an action: the words that differ would make the control one that commits.
     @Test func wordsThatCommitAreNeverTheItemsName() {
         let account = Self.u("how-to-delete-your-account-forever")
         for there in ["Account settings - how to delete your account forever", "Account settings - delete your account forever"] {
             #expect(V.landing(Self.hint("Account settings", on: account), on: Self.on(account, [Self.control(there)])) == .missing, "\(there)")
+            #expect(V.landing(Self.hint(there, on: account), on: Self.on(account, [Self.control("Account settings")])) == .missing, "\(there) gone")
         }
         // The same shape with a word that doesn't commit is found: it is the word that rules it out.
         let change = Self.u("how-to-change-your-account-forever")
@@ -138,6 +154,9 @@ struct RenamedForTheItemTests {
         #expect(Self.renamed(note, on: page))
         // Scrolled away: further down.
         #expect(V.landing(note, on: Self.on(Self.chair, [Self.control("Add to cart \(mark) \(Self.chairName)", Self.away, role: role, visible: false)])) == .below)
+        // One like the hint's further down: further down, not on the bulleted one.
+        let like = Self.control("Add to cart \(mark) \(Self.lampName) - Large", Self.away, role: role, visible: false)
+        #expect(V.landing(note, on: Self.on(Self.chair, [like, Self.control("Add to cart \(mark) \(Self.chairName)", role: role)])) == .below)
         // Only on pages of the kind: a hint for its own page alone is on its own control or none.
         #expect(V.landing(Self.hint("Add to cart \(mark) \(Self.lampName)", role: role), on: page) == .missing)
     }
@@ -152,6 +171,8 @@ struct RenamedForTheItemTests {
                       ("Add to cart • \(lampName)", "Add to cart • \(lampName)", lamp, chair),
                       ("Add to cart • \(lampName)", "Remove from cart • \(chairName)", lamp, chair),
                       ("Add to cart • \(lampName)", "Add to cart - \(chairName)", lamp, chair),
+                      ("Add to cart • \(lampName)", "Add to cart • Oak Chair", lamp, chair),
+                      ("Add to cart • lamp", "Add to cart • \(chairName)", lamp, chair),
                       ("Add to cart \(lampName)", "Add to cart \(chairName)", lamp, chair),
                       ("Add to cart • lamp", "Add to cart • chair", walmartA, walmartB)])
     func otherBulletsStayMissing(_ c: (String, String, String, String)) {
