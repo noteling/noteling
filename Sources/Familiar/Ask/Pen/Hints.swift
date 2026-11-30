@@ -23,6 +23,8 @@ final class HintsController {
         var notFound: [StickyNote] = []
         /// The page said it was still loading: its controls may not all be there yet, or where they will be.
         var loading = false
+        /// The hints a click on the page would show (`WandController.showing`); nil, the marks' own.
+        var shown: [StickyNote]? = nil
     }
 
     /// Hints show by themselves (Settings, and Noteling's menu).
@@ -36,6 +38,9 @@ final class HintsController {
     var reader: (ScreenContext, [StickyNote]) async -> Reading? = HintsController.readFront
     /// Told how many marks were placed of how many hints, each time the page is read.
     var onPlaced: ((_ placed: Int, _ of: Int) -> Void)?
+    /// Told, after each read of the page, the hints a click on it would show, for the bubble's glance; with hints
+    /// off, after one look of its own when a page with hints comes.
+    var onShown: ((_ shown: [StickyNote]) -> Void)?
 
     private(set) var scene: ScreenContext?
     private(set) var notes: [StickyNote] = []
@@ -86,7 +91,8 @@ final class HintsController {
             return
         }
         leave()
-        guard enabled, !notes.isEmpty else { return }
+        guard !notes.isEmpty else { return }
+        guard enabled else { look(scene, notes: notes); return }
         self.scene = scene
         self.notes = notes
         retries = 0
@@ -148,7 +154,21 @@ final class HintsController {
     /// Hints turned on or off, in Settings or Noteling's menu.
     func setEnabled(_ on: Bool, scene: ScreenContext?, notes: [StickyNote]) {
         enabled = on
-        if !on { leave() } else if let scene { arrive(scene, notes: notes) }
+        leave()
+        if let scene { arrive(scene, notes: notes) }   // off: one look, for the glance
+    }
+
+    /// Hints off: one read of the page, nothing marked on it, so the bubble's glance still counts what a click would
+    /// show. A page left meanwhile drops it.
+    private func look(_ scene: ScreenContext, notes: [StickyNote]) {
+        let generation = generation
+        current = Task { [weak self] in
+            guard let self else { return }
+            let reading = await self.reader(scene, notes)
+            guard !Task.isCancelled, generation == self.generation else { return }
+            self.current = nil
+            self.onShown?(reading.map { $0.shown ?? $0.marks.map(\.note) } ?? [])
+        }
     }
 
     // MARK: reading the page
@@ -184,6 +204,7 @@ final class HintsController {
         }
         let marks = reading?.marks ?? []
         let loading = reading?.loading == true
+        onShown?(reading?.shown ?? marks.map(\.note))
         if reported != marks.count {
             onPlaced?(marks.count, notes.count)
             let place = scene.url.flatMap(PageKey.of)?.description ?? scene.appName
@@ -377,20 +398,36 @@ final class HintsController {
         let bundle = scene.bundleID
         if ContextWatcher.browserBundles.contains(bundle) {
             guard let page = await Task.detached(priority: .utility, operation: { PageReader.read(bundleID: bundle) }).value else { return nil }
-            let placed = WandController.place(notes, page: page, primaryMaxY: primaryMaxY)
-            var marks = placed.placed
+            var (reading, marks) = Self.reading(notes, page: page, primaryMaxY: primaryMaxY)
             if marks.contains(where: \.predicted) {
                 // A hint on a control with no name, placed by where the control should be: the live page says what is there.
                 marks = await Task.detached(priority: .utility, operation: { WandController.snapped(marks, bundleID: bundle, primaryMaxY: primaryMaxY) }).value
+                reading.marks = marks.map { Mark(note: $0.note, frame: $0.frame) }
             }
-            return Reading(marks: marks.map { Mark(note: $0.note, frame: $0.frame) }, pageURL: page.url, missing: placed.missing.count,
-                           notFound: placed.missing, loading: page.loading)
+            return reading
         }
         let scan = await Task.detached(priority: .utility, operation: { AXScan.frontmostWindow() }).value
         guard scan.bundleID == bundle else { return nil }
+        return Self.reading(notes, scan: scan)
+    }
+
+    /// A browser's page as read, with the hints placed on it as the pen places them, before a mark placed by where
+    /// its control should be is checked on the live page; and the pen's marks, to check.
+    static func reading(_ notes: [StickyNote], page: PageSnapshot, primaryMaxY: CGFloat) -> (Reading, [WandController.PlacedNote]) {
+        let placed = WandController.place(notes, page: page, primaryMaxY: primaryMaxY)
+        let window = page.windowFrame.map { NSRect(x: $0.minX, y: primaryMaxY - $0.maxY, width: $0.width, height: $0.height) }
+        let shown = WandController.showing(placed: placed.placed.map(\.note), unplaced: placed.missing + placed.below,
+                                           below: Set(placed.below.map(\.id)), window: window)
+        return (Reading(marks: placed.placed.map { Mark(note: $0.note, frame: $0.frame) }, pageURL: page.url, missing: placed.missing.count,
+                        notFound: placed.missing, loading: page.loading, shown: shown), placed.placed)
+    }
+
+    /// Another app's window from its Accessibility tree, with the hints placed on it as the pen places them.
+    static func reading(_ notes: [StickyNote], scan: AXScan.Result) -> Reading {
         let placed = WandController.place(notes, scan: scan)
         let notFound = notes.filter { note in !placed.contains { $0.note.id == note.id } }
-        return Reading(marks: placed.map { Mark(note: $0.note, frame: $0.frame) }, pageURL: nil, missing: notFound.count, notFound: notFound)
+        let shown = WandController.showing(placed: placed.map(\.note), unplaced: notFound, window: scan.windowFrame)
+        return Reading(marks: placed.map { Mark(note: $0.note, frame: $0.frame) }, pageURL: nil, missing: notFound.count, notFound: notFound, shown: shown)
     }
 }
 

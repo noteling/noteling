@@ -42,8 +42,11 @@ final class Assistant: ObservableObject {
     var watching: Bool { learning.watching }
     var pendingDraft: PackDraft? { learning.pendingDraft }
     @Published var backgroundControl = true   // mirror of config.controlInBackground for the pad's hand button
-    /// The notes on the page or window in front, for the bubble's badge. Set by the app on every scene change.
+    /// The notes on the page or window in front. Set by the app on every scene change.
     @Published var notesHere: [StickyNote] = []
+    /// Of those, the ones a click on the page shows, for the bubble's glance: set by the app once the page is read,
+    /// so the glance never counts a hint the page then doesn't show.
+    @Published var hintsShown: [StickyNote] = []
 
     var config: Config
     let watcher: ContextWatcher

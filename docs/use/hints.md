@@ -42,8 +42,8 @@ when you leave a hint, and nothing goes anywhere but your own Mac until you shar
   screen (a button you don't have, a field further down) shows down the window's right edge, saying what it is for.
 - **Option twice.** Press **⌥ Option** twice to show every hint on the page open, and again to put them away. A click
   or a scroll puts them away too.
-- **Noteling's glance.** Arriving where there are hints, Noteling holds up a small badge for a moment with their
-  count. Click it to show them.
+- **Noteling's glance.** Arriving where there are hints, Noteling holds up a small badge for a moment, once it has
+  read the page, with how many a click shows. Click it to show them.
 - **A control's own name.** A hint on a control with a name goes on the control of that kind with the same name, capitals
   and spaces aside; of several, the one nearest where the hint was left. When the page gives the control a lasting id,
   the id finds it even if its name has changed. For **This page** and **Whole site**, a changed count (below) is the only

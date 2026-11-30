@@ -107,12 +107,12 @@ struct BubbleView: View {
         // A glance, not a badge: arriving where there are notes, the bubble holds up a sticky for a moment, then puts
         // it away, so nothing stays on screen. ⌥ Option twice shows them.
         .overlay(alignment: .topTrailing) {
-            if glancing, !state.notesHere.isEmpty {
-                NotesBadge(notes: state.notesHere) { state.onShowNotes?() }.padding(.top, 2).padding(.trailing, 2)
+            if glancing, !state.hintsShown.isEmpty {
+                NotesBadge(notes: state.hintsShown) { state.onShowNotes?() }.padding(.top, 2).padding(.trailing, 2)
                     .transition(.scale(scale: 0.4, anchor: .bottomLeading).combined(with: .opacity))
             }
         }
-        .onChange(of: state.notesHere.map(\.id)) { _, ids in glance(ids.isEmpty) }
+        .onChange(of: state.hintsShown.map(\.id)) { _, ids in glance(ids.isEmpty) }
     }
 
     @State private var lastClick: Date?
