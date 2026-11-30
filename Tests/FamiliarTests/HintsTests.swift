@@ -336,7 +336,6 @@ struct HintsTests {
     @Test func thePenSaysHint() {
         #expect(WandView.caption.contains("right-click to leave a hint"))
         #expect(WandController.noNotes.hasPrefix("No hints on this page yet"))
-        #expect(WandController.notice(unplaced: 2)?.contains("2 more hints") == true)
         #expect(NotesBadge.summary([note("a")]).hasPrefix("1 hint here:"))
     }
 

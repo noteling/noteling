@@ -226,9 +226,6 @@ final class WandController {
                 let window = page.flatMap(\.windowFrame).map { NSRect(x: $0.minX, y: primaryMaxY - $0.maxY, width: $0.width, height: $0.height) }
                 self.edges = window.map { Self.atEdge(self.unplaced, of: $0, below: self.below) } ?? []
                 self.refreshStickers()
-                if self.isShowingNotes, let notice = Self.notice(unplaced: self.unplaced.count - self.edges.count) {
-                    self.shown.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }?.wandView?.showNotice(notice)
-                }
                 Log.info("notes: placed \(result.placed.count) of \(notes.count) on the page")
                 if let line = Self.shortfall(result.missing, of: notes.count, on: page?.key?.description ?? "the page") { Log.info(line) }
                 self.onPlaced?(self.placed.count, self.unplaced.count, self.isShowingNotes)
@@ -285,11 +282,11 @@ final class WandController {
         return "hints: \(missing.count) of \(count) not found on \(place): " + wanted.joined(separator: ", ") + (missing.count > 5 ? ", …" : "")
     }
 
-    /// What the overlay says when some notes have nothing on screen to stick to.
-    static func notice(unplaced count: Int) -> String? {
-        guard count > 0 else { return nil }
-        return count == 1 ? "1 more hint here is for something not on screen. Point the pen at the page to hear it."
-            : "\(count) more hints here are for things not on screen. Point the pen at the page to hear them."
+    /// The hints a click on the page shows, in the order it shows them: those on their controls, then as many of the
+    /// rest as `atEdge` fits down the window's right edge. What the bubble's glance counts and lists, so the glance
+    /// never names a hint the page then doesn't show. Hints past those say nothing in ordinary use; the log has them.
+    static func showing(placed: [StickyNote], unplaced: [StickyNote], below: Set<String> = [], window: NSRect?) -> [StickyNote] {
+        placed + unplaced.prefix(window.map { atEdge(unplaced, of: $0, below: below).count } ?? 0)
     }
 
     /// Notes placed on a page's controls: by the page's own id, then by role and label, then beside the named control

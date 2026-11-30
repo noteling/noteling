@@ -241,6 +241,7 @@ extension AppDelegate {
             self.briefs.prefetch(ctx)   // a page whose pack briefs it: read it now, so the pen answers without waiting
             let here = self.registry.notes(for: ctx)
             self.assistant.notesHere = here
+            if here.isEmpty { self.assistant.hintsShown = [] }   // else the glance waits for the page's read
             if !here.isEmpty {
                 self.notesUsage.record("arrive", counts: ["notes": here.count, "warnings": here.filter(\.isWarning).count], notes: here.map(\.id))
             }
@@ -303,6 +304,7 @@ extension AppDelegate {
         hints.enabled = config.autoHints
         hints.suppressed = { [weak self] in (self?.wand.isActive ?? false) || (self?.wand.isShowingNotes ?? false) }
         hints.onPlaced = { [weak self] placed, of in self?.notesUsage.record("hints", counts: ["placed": placed, "of": of]) }
+        hints.onShown = { [weak self] shown in self?.assistant.hintsShown = shown }
         shell.hintsOn = config.autoHints
         shell.onToggleHints = { [weak self] on in self?.setHints(on) }
     }
@@ -311,6 +313,7 @@ extension AppDelegate {
     func hintsChanged() {
         let here = registry.notes(for: watcher.current)
         assistant.notesHere = here
+        if here.isEmpty { assistant.hintsShown = [] }
         hints.sync(watcher.current, notes: here)
     }
 
