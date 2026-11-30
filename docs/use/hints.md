@@ -46,8 +46,8 @@ when you leave a hint, and nothing goes anywhere but your own Mac until you shar
   read the page, with how many a click shows. Click it to show them.
 - **A control's own name.** A hint on a control with a name goes on the control of that kind with the same name, capitals
   and spaces aside; of several, the one nearest where the hint was left. When the page gives the control a lasting id,
-  the id finds it even if its name has changed. For **This page** and **Whole site**, a changed count (below) is the only
-  other way: a name like the hint's is not enough.
+  the id finds it even if its name has changed. For **This page** and **Whole site**, a changed count or the item's
+  name coming or going (both below) are the only other ways: a name like the hint's is not enough.
 - **A name that carries the item's.** A button whose name ends with the item's own ("Add to cart - Bananas") is
   called something else on the next item's page ("Add to cart - Great Value Milk"). When no control in view there has the
   hint's name exactly, a hint for **Pages like this** goes on the control of the same kind whose name starts with the
@@ -57,6 +57,21 @@ when you leave a hint, and nothing goes anywhere but your own Mac until you shar
   are never taken for each other; nor are names that part at a plain word, as "Sign in with Google" and "Sign in with
   Apple" do. So a hint on "Write a review for lamp" isn't found at "Write a review for chair", nor one on "Add to
   cart - Great Value Milk" at "Add to cart - Great Value Eggs", also when the pages' addresses have those words.
+  A bullet (`•` or `·`) or a slash counts too, but only when what follows it in each name is that page's own item's
+  name, most of it, by the page's address: "Add to cart • Green Velvet Table Lamp" is found at "Add to cart • Solid Oak
+  Dining Chair" on the chair's page. "Filter by brand • Google" and "• Apple", "Sort by price / low to high" and "/ high
+  to low", and "Add to cart • lamp" and "• chair" (one word of the item) stay apart.
+- **The item's name, come or gone.** On the page a hint was left on, a control may gain or lose the item's own name:
+  "Add to cart" then, "Add to cart - Green Velvet Table Lamp" now, or the other way. When nothing on the page has the
+  hint's name, its hint goes on the one control of the same kind whose name differs from it only by the item's name, as
+  the page's address gives it: all of the words that differ are in the address, and they are most of the item's name
+  there, never one word of it. With two or more such controls, on none. The words that differ may not be ones that
+  commit, as "delete", "buy" or "send" do (Noteling's list for asking before a press): on a help page whose address is
+  `how-to-delete-your-account-forever`, a hint on "Account settings" is not put on "Account settings - delete your
+  account forever".
+  So an item whose own name has such a word, a "Recipe Book" or a "Post Office Scale", has its hint left out when the
+  control takes its name. "View all orders" and "View all orders today", "Write a review for lamp" and "… for chair",
+  "Remove" and "Remove Green Velvet Table Lamp" (shorter than ten characters before the change) stay apart.
 - **A name with a count.** "Notifications (3)" or "Shopping cart 1 item" is called something else when the count
   changes. When nothing on the page has the hint's name, its hint goes on the one control of the same kind whose name
   differs only in the count; with two or more of them, on none. A number is a count in brackets, or before a word such as
