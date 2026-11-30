@@ -116,7 +116,8 @@ types something into a field and then clicks the suggestion for it, such as **Se
 suggestion for what you typed, **Search for “5520”**, and nothing else that happens to hold it, like **5520 – Acme
 Corp**. If there isn't exactly one such row, it can't be seen and you click the one you mean. Noteling reads what you
 typed once, as you leave the field, keeps it only until the way ends, and never reads a password or secret-looking
-field. It can also
+field. A row whose date changes, such as a table row with today's date, is looked for as it was recorded, so it may not
+be found. It can also
 ring a single control that's on your screen now. If no one has shown it the way, it says so and gives its best steps in words.
 
 ## Sticky notes
