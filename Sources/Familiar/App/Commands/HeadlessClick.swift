@@ -73,11 +73,11 @@ enum HeadlessClick {
 
     // MARK: - Deciding (pure)
 
-    /// The controls with exactly `name` (and `role`, when given). Never "alike".
+    /// The controls with exactly `name` (and `role`, when given: an Accessibility role or a kind word, as
+    /// `HeadlessRead.roleFits` takes it). Never "alike".
     static func exact(_ name: String, role: String?, in page: PageSnapshot) -> [PageElement] {
-        let anchor = NoteAnchor(role: role, label: name)
         guard let want = NoteAnchor.norm(name) else { return [] }
-        return page.elements.filter { (role == nil || anchor.roleAgrees($0.role)) && NoteAnchor.norm($0.label) == want }
+        return page.elements.filter { HeadlessRead.roleFits(role, $0) && NoteAnchor.norm($0.label) == want }
     }
 
     static func guardWord(_ e: PageElement, inSheet: Bool) -> (word: String, about: String?) {
