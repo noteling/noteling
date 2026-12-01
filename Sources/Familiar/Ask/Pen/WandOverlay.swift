@@ -243,7 +243,7 @@ final class WandController {
             let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? 0
             let reference = pageReference?()
             Task { [weak self] in
-                let page = await Task.detached(priority: .userInitiated) { PageReader.read(bundleID: bundle) }.value
+                let page = await self?.pageForStickers(bundle) ?? nil
                 guard let self, self.isActive || self.isShowingNotes else { return }
                 var result: (placed: [PlacedNote], missing: [StickyNote], below: [StickyNote]) =
                     page.map { Self.place(notes, page: $0, primaryMaxY: primaryMaxY, since: reference) } ?? ([], notes, [])
@@ -268,6 +268,34 @@ final class WandController {
             refreshStickers()
             onPlaced?(placed.count, unplaced.count, isShowingNotes)
         }
+    }
+
+    /// How long the pen waits for a browser it has just told to listen to build the page's tree, and how often it
+    /// looks again meanwhile. Chrome took about 2 s on an untouched page (12-01, l20r4).
+    var treeWait: TimeInterval = 3
+    var treeRetry: TimeInterval = 0.25
+
+    /// The page for the stickers, read off the main thread with `readPage`. A browser that builds its page's tree only
+    /// once told someone listens may still have none just after the pen held it: then the pen reads again on the same
+    /// hold until the page has a tree or `treeWait` is up, and places what it has once. Other browsers are read once.
+    func pageForStickers(_ bundle: String) async -> PageSnapshot? {
+        let read = readPage, every = treeRetry
+        let wait = PageReader.treeWhenListened.contains(bundle) ? treeWait : 0
+        return await Task.detached(priority: .userInitiated) { Self.untilTree(wait: wait, every: every) { read(bundle) } }.value
+    }
+
+    /// Reads until the page has a tree (a read with any element), looking again every `every` while that fits in
+    /// `wait`; the last read either way. Nil, no window or no permission, counts as no tree yet.
+    nonisolated static func untilTree(wait: TimeInterval, every: TimeInterval, now: () -> Date = Date.init,
+                                      sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+                                      read: () -> PageSnapshot?) -> PageSnapshot? {
+        let start = now()
+        var page = read()
+        while page?.elements.isEmpty != false, now().timeIntervalSince(start) + every <= wait {
+            sleep(every)
+            page = read()
+        }
+        return page
     }
 
     /// Where a read of the page put the scene's notes. Notes saved while the page was read keep where they were put;
