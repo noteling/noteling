@@ -16,7 +16,9 @@ struct PageReference: Equatable {
 
     /// The page's reference as this read has it; nil for a page with no key or too few things named once.
     static func of(_ page: PageSnapshot) -> PageReference? {
-        nil
+        guard let key = page.key else { return nil }
+        let tops = tops(of: page)
+        return tops.count >= fewest ? PageReference(key: key, tops: tops) : nil
     }
 
     /// How a thing of the page is known again: its role and its name.
@@ -24,17 +26,28 @@ struct PageReference: Equatable {
 
     /// The things of the page's document named once on it, by role and name, with their tops.
     static func tops(of page: PageSnapshot) -> [String: CGFloat] {
-        [:]
+        var tops: [String: CGFloat] = [:], twice: Set<String> = []
+        for element in page.elements where element.document == 0 {
+            guard let label = element.label, !label.isEmpty, let frame = element.frame else { continue }
+            let name = name(element.role, label)
+            if tops[name] != nil || twice.contains(name) { tops[name] = nil; twice.insert(name); continue }
+            tops[name] = frame.minY
+        }
+        return tops
     }
 
     /// How far the page scrolled down since the reference (up is negative): the middle of how far each thing found
     /// again moved, so a header that stays put doesn't count. Nil when fewer than `fewest` are found again.
     static func shift(from reference: PageReference, to page: PageSnapshot) -> CGFloat? {
-        0
+        let now = tops(of: page)
+        let moves = reference.tops.compactMap { name, then in now[name].map { then - $0 } }.sorted()
+        guard moves.count >= fewest else { return nil }
+        return moves[moves.count / 2]
     }
 
     /// The page moved since the reference, or how far is unknown.
     static func moved(from reference: PageReference, to page: PageSnapshot) -> Bool {
-        false
+        guard let shift = shift(from: reference, to: page) else { return true }
+        return abs(shift) > movedBy
     }
 }

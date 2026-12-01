@@ -126,6 +126,7 @@ final class HintsController {
         windowFrame = nil
         focus = nil
         settling = nil
+        reference = nil
         loading = false
         for panel in panels { panel.orderOut(nil) }
         panels = []
@@ -187,7 +188,7 @@ final class HintsController {
         touched = false
         current = Task { [weak self] in
             guard let self, let scene = self.scene else { return }
-            let reading = await self.reader(scene, self.notes, self.reference)
+            let reading = await self.reader(scene, self.notes, self.settling == nil ? self.reference : nil)
             guard !Task.isCancelled, generation == self.generation else { return }
             self.current = nil
             self.took(reading)
@@ -219,8 +220,11 @@ final class HintsController {
         }
         // A page loading again where it had finished is a new document, a reload or another page at the address:
         // its marks are held like a fresh page's.
-        if settling == nil, loading, !self.loading { settling = [] }
+        if settling == nil, loading, !self.loading { settling = []; reference = nil }
         self.loading = loading
+        // While the page settles its marks aren't steady yet: each look's page is the reference, the one the marks
+        // show steady on is kept.
+        if settling != nil || reference == nil, let taken = reading?.reference { reference = taken }
         let before = settling ?? self.marks   // the last look: the one held while the page settles, else the one shown
         let moved = marks != before
         if let previous = settling {

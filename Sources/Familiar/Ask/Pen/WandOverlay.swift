@@ -307,6 +307,8 @@ final class WandController {
         -> (placed: [PlacedNote], missing: [StickyNote], below: [StickyNote]) {
         func appKit(_ frame: CGRect) -> NSRect { NSRect(x: frame.minX, y: primaryMaxY - frame.maxY, width: frame.width, height: frame.height) }
         var placed: [PlacedNote] = [], missing: [StickyNote] = [], below: [StickyNote] = []
+        // Worked out only for a hint that would be guessed at its spot.
+        lazy var moved = reference.map { $0.key == page.key && PageReference.moved(from: $0, to: page) } ?? false
         for note in notes {
             let anchor = note.anchor
             let spot = anchor.spot(in: page.windowFrame)
@@ -368,6 +370,9 @@ final class WandController {
             // checked as any predicted mark is. On text only with a neighbour kept: without one it may be an older
             // pen's, on the words inside a button.
             if found == nil, anchor.label == nil || (anchor.isOnTheItemsName && (anchor.role != "AXStaticText" || anchor.near != nil)), let spot {
+                // The spot is a place in the window, not on the page: once the page moved since its hints showed
+                // steady, whatever sits there now is not the hint's control (#179).
+                if moved { missing.append(note); continue }
                 found = spot
                 predicted = true
             }
