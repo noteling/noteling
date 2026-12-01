@@ -32,15 +32,17 @@ struct PageReference: Equatable {
     static func tops(of page: PageSnapshot) -> [String: CGFloat] {
         guard let window = page.windowFrame else { return [:] }
         let area = page.documents.first?.frame.map { window.intersection($0) }.flatMap { $0.isNull || $0.isEmpty ? nil : $0 }
-        var tops: [String: CGFloat] = [:], twice: Set<String> = []
+        // Every copy of a name counts toward its being named twice, on an edge or not; only then are the ones on an
+        // edge left out, so a name whose one copy is on an edge isn't counted either.
+        var tops: [String: CGFloat] = [:], twice: Set<String> = [], edged: Set<String> = []
         for element in page.elements where element.document == 0 {
             guard let label = element.label, !label.isEmpty, let frame = element.frame else { continue }
             let name = name(element.role, label)
             if tops[name] != nil || twice.contains(name) { tops[name] = nil; twice.insert(name); continue }
-            if let area, onEdge(frame.minY, of: area) { continue }
             tops[name] = frame.minY - window.minY
+            if let area, onEdge(frame.minY, of: area) { edged.insert(name) }
         }
-        return tops
+        return tops.filter { !edged.contains($0.key) }
     }
 
     /// How near a top must be to an edge of the part of the page in view to count as on it.
