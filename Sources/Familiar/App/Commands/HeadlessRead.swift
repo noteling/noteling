@@ -59,7 +59,18 @@ enum HeadlessRead {
         var find: Found?
         /// The page's text, only with `--full`.
         var text: String?
+        /// Exit 3 only: "no_browser_window" (no on-screen browser window was found, or `--app`'s browser isn't
+        /// running) or "page_not_read" (a browser was found, but no window answered Accessibility in time or no page
+        /// was built under it).
+        var reason: String?
+        /// With "page_not_read": the browser's bundle id, and whether this call turned its page tree on (false: it was
+        /// already on, so the page was read once with no time to build).
+        var bundle: String?
+        var heldNow: Bool?
     }
+
+    /// The browser a call found and held, when it found one.
+    struct Seen: Equatable { var bundle: String?; var heldNow: Bool }
 
     static func counts(_ page: PageSnapshot, contains: String? = nil) -> Counts {
         let words = NoteAnchor.norm(contains)
@@ -101,13 +112,17 @@ enum HeadlessRead {
 
     /// The report for a page read (or not), and the exit code a caller acts on.
     static func report(_ page: PageSnapshot?, trusted: Bool, full: Bool = false, contains: String? = nil,
-                       find name: String? = nil, role: String? = nil) -> Report {
+                       find name: String? = nil, role: String? = nil, seen: Seen? = nil) -> Report {
         guard trusted else {
             return Report(ok: false, exit: Exit.noPermission.rawValue,
                           error: "Accessibility permission isn't granted to the app running this.")
         }
         guard let page else {
-            return Report(ok: false, exit: Exit.noWindow.rawValue, error: "No browser window with a page was found.")
+            var report = Report(ok: false, exit: Exit.noWindow.rawValue, error: "No browser window with a page was found.",
+                                reason: seen == nil ? "no_browser_window" : "page_not_read")
+            report.bundle = seen?.bundle
+            report.heldNow = seen?.heldNow
+            return report
         }
         var report = Report(ok: true, exit: Exit.ok.rawValue, page: counts(page, contains: contains))
         if full { report.text = page.text(limit: 60_000) }
@@ -157,9 +172,14 @@ enum HeadlessRead {
             return Exit.usage.rawValue
         }
         let trusted = browser.trusted()
-        let page = trusted ? browser.app(app ?? nil).flatMap { ReadPageCommand.read($0, with: browser) } : nil
+        var page: PageSnapshot?, seen: Seen?
+        if trusted, let running = browser.app(app ?? nil) {
+            let held = ReadPageCommand.readHeld(running, with: browser)
+            page = held.page
+            seen = Seen(bundle: running.bundleIdentifier, heldNow: held.fresh)
+        }
         let report = report(page, trusted: trusted, full: args.contains("--full"), contains: contains ?? nil,
-                            find: find ?? nil, role: role ?? nil)
+                            find: find ?? nil, role: role ?? nil, seen: seen)
         say(json(report))
         return report.exit
     }
