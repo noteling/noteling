@@ -62,6 +62,11 @@ final class HintsController {
     private(set) var current: Task<Void, Never>?
     /// The browser held for the page hints are on, to let go of as they leave.
     private(set) var heldBrowser: pid_t?
+    /// Whether any hint is kept for a page (not an app's window): a browser come to the front without its page's
+    /// address is held only then. Firefox gives the address only once told someone listens.
+    var hasPageNotes: () -> Bool = { false }
+    /// The address-less browser window held for, until its address comes or it goes.
+    private(set) var waitingForAddress: ScreenContext?
     private var again = false
     private var generation = 0
     private var touched = false
@@ -103,12 +108,31 @@ final class HintsController {
             update(notes: notes)
             return
         }
+        // A browser held while it had no address yet: the same browser's next scene takes over that hold.
+        var carried: pid_t?? = nil
+        if let waiting = waitingForAddress, waiting.bundleID == scene.bundleID {
+            carried = .some(heldBrowser)
+            heldBrowser = nil
+        }
         leave()
-        guard !notes.isEmpty else { return }
-        guard enabled else { look(scene, notes: notes); return }
+        guard !notes.isEmpty else {
+            if enabled, scene.url?.isEmpty != false, ContextWatcher.browserBundles.contains(scene.bundleID), carried != nil || hasPageNotes() {
+                // No address yet: held, once for the visit, so the browser builds the page's tree and says where it is.
+                heldBrowser = carried ?? browserHold.hold(scene.bundleID)
+                waitingForAddress = scene
+            } else if let held = carried ?? nil {
+                browserHold.release(held)
+            }
+            return
+        }
+        guard enabled else {
+            if let held = carried ?? nil { browserHold.release(held) }
+            look(scene, notes: notes)
+            return
+        }
         self.scene = scene
         self.notes = notes
-        heldBrowser = browserHold.hold(scene.bundleID)   // once for the page, before its first read
+        heldBrowser = carried ?? browserHold.hold(scene.bundleID)   // once for the page, before its first read
         retries = 0
         reported = nil
         settling = []   // nothing shown until two looks agree
@@ -128,6 +152,7 @@ final class HintsController {
         for observer in observers { NSWorkspace.shared.notificationCenter.removeObserver(observer); NotificationCenter.default.removeObserver(observer) }
         observers = []
         scene = nil
+        waitingForAddress = nil
         notes = []
         marks = []
         hovered = nil
