@@ -92,6 +92,16 @@ struct ReadPageCommandTests {
         #expect(told.reads == 8 && told.waits == 7 && told.nudges == 0)
     }
 
+    /// A page that never builds is waited for five seconds in all, not less: a slow page gets the whole time.
+    @Test func aPageThatNeverBuildsIsWaitedForFiveSeconds() {
+        let told = Told()
+        var waited: TimeInterval = 0
+        var browser = Self.browser(told, pages: [Self.empty])
+        browser.wait = { waited += $0 }
+        _ = ReadPageCommand.readHeld(NSRunningApplication.current, with: browser)
+        #expect(abs(waited - 5) < 0.001)
+    }
+
     @Test func aBrowserAlreadyOnIsReadOnce() {
         let told = Told()
         _ = ReadPageCommand.run(["--read-page"], browser: Self.browser(told, fresh: false, pages: [Self.empty]), print: { _ in })
