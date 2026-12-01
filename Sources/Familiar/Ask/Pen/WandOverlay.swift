@@ -289,7 +289,13 @@ final class WandController {
     nonisolated static func untilTree(wait: TimeInterval, every: TimeInterval, now: () -> Date = Date.init,
                                       sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
                                       read: () -> PageSnapshot?) -> PageSnapshot? {
-        read()
+        let start = now()
+        var page = read()
+        while page?.elements.isEmpty != false, now().timeIntervalSince(start) + every <= wait {
+            sleep(every)
+            page = read()
+        }
+        return page
     }
 
     /// Where a read of the page put the scene's notes. Notes saved while the page was read keep where they were put;
