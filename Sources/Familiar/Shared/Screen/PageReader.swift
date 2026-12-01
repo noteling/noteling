@@ -54,6 +54,9 @@ struct PageSnapshot {
     /// there yet, or where they will be, so whoever placed something by this read may want to read again.
     var loading = false
     var elapsed: TimeInterval
+    /// The window moved while the page was read, and again while it was read once more: where the page's things are
+    /// against the window isn't known from this read, so nothing should be placed or measured by it.
+    var windowMoved = false
 
     var url: String? { documents.first?.url }
     var key: PageKey? { PageKey.of(documents) }
@@ -157,6 +160,28 @@ enum PageWalk {
         guard let words = value?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty, words.count <= 120,
               isAName(words), !looksLikeSecretValue(words) else { return nil }
         return words
+    }
+
+    /// A walk of a window that held still: what the walk found, the window's frame, and whether the window moved.
+    struct Held {
+        var result: Result?
+        var windowFrame: CGRect?
+        var windowMoved: Bool
+    }
+
+    /// Walks the page with the window's frame read just before and just after the walk. Each element's frame is read
+    /// during the walk, so a window that moves meanwhile leaves elements where it was and the window where it is: if
+    /// it moved, the page is walked once more, and flagged if it moved again.
+    static func whileStill(frame: () -> CGRect?, walk: (CGRect?) -> Result?) -> Held {
+        var before = frame()
+        var result = walk(before)
+        var after = frame()
+        if after != before {
+            before = after
+            result = walk(before)
+            after = frame()
+        }
+        return Held(result: result, windowFrame: after, windowMoved: after != before)
     }
 
     /// The page under a browser window, or nil when the window shows none. `viewport` is the window's frame; what is
@@ -440,20 +465,23 @@ enum PageReader {
         AXUIElementSetMessagingTimeout(axApp, 0.5)
         guard let window = AX.element(axApp, kAXFocusedWindowAttribute) ?? AX.element(axApp, kAXMainWindowAttribute) else { return nil }
         let node = AXPageNode(element: window)
-        var result = PageWalk.read(window: node, viewport: node.frame, budget: budget)
-        if chromium.contains(bundle) {
-            for _ in 0..<10 where result?.elements.isEmpty != false {
-                Thread.sleep(forTimeInterval: 0.1)
-                result = PageWalk.read(window: node, viewport: node.frame, budget: budget)
+        let held = PageWalk.whileStill(frame: { node.frame }) { viewport in
+            var result = PageWalk.read(window: node, viewport: viewport, budget: budget)
+            if chromium.contains(bundle) {
+                for _ in 0..<10 where result?.elements.isEmpty != false {
+                    Thread.sleep(forTimeInterval: 0.1)
+                    result = PageWalk.read(window: node, viewport: viewport, budget: budget)
+                }
             }
+            return result
         }
-        guard let result else { return nil }
+        guard let result = held.result else { return nil }
         let sheet = AX.children(window).first { AX.string($0, kAXRoleAttribute) == "AXSheet" }
             .map { ScreenText.dumpWindow($0, appName: app.localizedName ?? bundle, maxNodes: 400, maxChars: 3_000) }
         return PageSnapshot(appName: app.localizedName ?? bundle, bundleID: bundle, windowTitle: AX.string(window, kAXTitleAttribute) ?? "",
                             documents: result.documents, elements: result.elements, selectedText: selectedText(axApp),
-                            tabs: result.tabs, sheet: sheet, windowFrame: node.frame, truncated: result.truncated, loading: result.loading,
-                            elapsed: Date().timeIntervalSince(started))
+                            tabs: result.tabs, sheet: sheet, windowFrame: held.windowFrame, truncated: result.truncated, loading: result.loading,
+                            elapsed: Date().timeIntervalSince(started), windowMoved: held.windowMoved)
     }
 
     /// The text selected in the focused element, unless that element could hold a secret or the text looks like one.

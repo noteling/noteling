@@ -27,6 +27,8 @@ final class HintsController {
         var shown: [StickyNote]? = nil
         /// Where this read found the page's things, to tell later reads how far the page moved.
         var reference: PageReference? = nil
+        /// The window moved while the page was read (`PageSnapshot.windowMoved`).
+        var windowMoved = false
     }
 
     /// Hints show by themselves (Settings, and Noteling's menu).
@@ -207,6 +209,17 @@ final class HintsController {
         if let url = reading?.pageURL, let here = scene.url, let a = PageKey.of(url), let b = PageKey.of(here), a != b {
             Log.info("hints: the page moved on to \(a); the marks for \(b) go")
             leave()
+            return
+        }
+        // The window moved while the page was read: where its things are against the window isn't known, so this
+        // read changes nothing, not the marks, the log or the reference. Read again soon while the retries last; the
+        // heartbeat reads once the window holds still.
+        if reading?.windowMoved == true {
+            touched = true
+            if retries < retryDelays.count {
+                retries += 1
+                schedule(after: Self.settle)
+            }
             return
         }
         let marks = reading?.marks ?? []
@@ -430,7 +443,8 @@ final class HintsController {
         let shown = WandController.showing(placed: placed.placed.map(\.note), unplaced: placed.missing + placed.below,
                                            below: Set(placed.below.map(\.id)), window: window)
         return (Reading(marks: placed.placed.map { Mark(note: $0.note, frame: $0.frame) }, pageURL: page.url, missing: placed.missing.count,
-                        notFound: placed.missing, loading: page.loading, shown: shown, reference: PageReference.of(page)), placed.placed)
+                        notFound: placed.missing, loading: page.loading, shown: shown, reference: PageReference.of(page),
+                        windowMoved: page.windowMoved), placed.placed)
     }
 
     /// Another app's window from its Accessibility tree, with the hints placed on it as the pen places them.
