@@ -215,7 +215,7 @@ struct HeadlessReadTests {
         let told = Told()
         let code = HeadlessRead.run(["--find", "Add to cart"], browser: Self.browser(told, pages: [Self.empty, Self.empty, Self.shop])) { _ in }
         #expect(code == 0)
-        #expect(told.reads == 3 && told.nudges == 2 && told.waits == 2)
+        #expect(told.reads == 3 && told.nudges == 0 && told.waits == 2)
         #expect(told.settles == 1)
     }
 
@@ -224,6 +224,15 @@ struct HeadlessReadTests {
         let code = HeadlessRead.run(["--find", "Add to cart"], browser: Self.browser(told, fresh: false, pages: [Self.empty, Self.shop])) { _ in }
         #expect(code == HeadlessRead.Exit.notFound.rawValue)
         #expect(told.reads == 1 && told.waits == 0 && told.settles == 1)
+    }
+
+    /// `--find` on a browser held just now finds a control whose page took eight reads to build, never telling it again.
+    @Test func aSlowPageIsFoundWithoutTellingTheBrowserAgain() {
+        let told = Told()
+        let pages: [PageSnapshot?] = Array(repeating: Self.empty, count: 7) + [Self.shop]
+        let code = HeadlessRead.run(["--find", "Add to cart", "--role", "button"], browser: Self.browser(told, pages: pages)) { _ in }
+        #expect(code == HeadlessRead.Exit.ok.rawValue)
+        #expect(told.nudges == 0 && told.reads == 8 && told.settles == 1)
     }
 
     @Test func anEmptyPageIsGivenUpOnInTime() {
