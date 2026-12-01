@@ -12,7 +12,8 @@ enum MascotCadence {
 
     /// Seconds between clock ticks; nil = no repeating tick.
     static func interval(mood: MascotMood, charge: CGFloat, reduceMotion: Bool) -> TimeInterval? {
-        active   // stub: today's single 30 Hz cadence
+        if reduceMotion { return nil }
+        return mood == .idle && charge <= 0 ? rest : active
     }
 
     /// The charge the view actually draws: clamped to 0…1, and 0 when the extras around the note are off.
@@ -26,20 +27,20 @@ enum MascotCadence {
     static let twitchPeriod = 5.3
 
     static func breath(at t: Double, reduceMotion: Bool) -> CGFloat {
-        1 + 0.015 * sin(t * 2 * .pi / breathPeriod)
+        reduceMotion ? 1 : 1 + 0.015 * sin(t * 2 * .pi / breathPeriod)
     }
 
     static func bob(at t: Double, mood: MascotMood, size: CGFloat, reduceMotion: Bool) -> CGFloat {
-        mood == .thinking ? 0.02 * size * sin(t * 2 * .pi / 1.6) : 0
+        !reduceMotion && mood == .thinking ? 0.02 * size * sin(t * 2 * .pi / 1.6) : 0
     }
 
     /// Tremble while bracing: degrees of extra lean.
     static func wobble(at t: Double, charge: CGFloat, reduceMotion: Bool) -> CGFloat {
-        charge > 0.15 ? CGFloat(sin(t * 2 * .pi * 11)) * 2.2 * charge : 0
+        !reduceMotion && charge > 0.15 ? CGFloat(sin(t * 2 * .pi * 11)) * 2.2 * charge : 0
     }
 
     /// A tiny brow flick every ~5 s while idle: how far the left brow lifts, in points.
     static func browTwitch(at t: Double, mood: MascotMood, size: CGFloat, reduceMotion: Bool) -> CGFloat {
-        mood == .idle && sin(t * 2 * .pi / twitchPeriod + 1.2) > 0.985 ? 0.008 * size : 0
+        !reduceMotion && mood == .idle && sin(t * 2 * .pi / twitchPeriod + 1.2) > 0.985 ? 0.008 * size : 0
     }
 }
