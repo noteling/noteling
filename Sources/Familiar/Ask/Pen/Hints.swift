@@ -41,6 +41,9 @@ final class HintsController {
     /// showed steady (nil while it settles). The app reads the browser's page, or the window's Accessibility tree,
     /// off the main thread; tests hand in a page of their own.
     var reader: (ScreenContext, [StickyNote], PageReference?) async -> Reading? = HintsController.readFront
+    /// Holds the browser's page trees on while hints are on its page: once as they arrive, let go as they leave. The app
+    /// wires the browsers; nothing is held by default.
+    var browserHold = BrowserHold.none
     /// Told how many marks were placed of how many hints, each time the page is read.
     var onPlaced: ((_ placed: Int, _ of: Int) -> Void)?
     /// Told, after each read of the page, the hints a click on it would show, for the bubble's glance; with hints
@@ -57,6 +60,8 @@ final class HintsController {
     private var heartbeat: Timer?
     private var pending: DispatchWorkItem?
     private(set) var current: Task<Void, Never>?
+    /// The browser held for the page hints are on, to let go of as they leave.
+    private(set) var heldBrowser: pid_t?
     private var again = false
     private var generation = 0
     private var touched = false
@@ -103,6 +108,7 @@ final class HintsController {
         guard enabled else { look(scene, notes: notes); return }
         self.scene = scene
         self.notes = notes
+        heldBrowser = browserHold.hold(scene.bundleID)   // once for the page, before its first read
         retries = 0
         reported = nil
         settling = []   // nothing shown until two looks agree
@@ -132,6 +138,7 @@ final class HintsController {
         loading = false
         for panel in panels { panel.orderOut(nil) }
         panels = []
+        if let pid = heldBrowser { heldBrowser = nil; browserHold.release(pid) }
     }
 
     /// The scene in front and its hints, whatever changed: the page, a hint kept or removed, the team's tools updated.
@@ -171,9 +178,12 @@ final class HintsController {
     /// show. A page left meanwhile drops it.
     private func look(_ scene: ScreenContext, notes: [StickyNote]) {
         let generation = generation
+        let held = browserHold.hold(scene.bundleID)   // for this one read only; let go even if the page is left meanwhile
+        let hold = browserHold
         current = Task { [weak self] in
+            let reading = await self?.reader(scene, notes, nil)
+            if let held { hold.release(held) }
             guard let self else { return }
-            let reading = await self.reader(scene, notes, nil)
             guard !Task.isCancelled, generation == self.generation else { return }
             self.current = nil
             self.onShown?(reading.map { $0.shown ?? $0.marks.map(\.note) } ?? [])

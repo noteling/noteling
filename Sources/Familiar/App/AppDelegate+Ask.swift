@@ -303,6 +303,8 @@ extension AppDelegate {
         wand.onShare = { [weak self] note in self?.shareHint(note) }
         hints.enabled = config.autoHints
         wand.pageReference = { [weak self] in self?.hints.reference }
+        hints.browserHold = .browsers   // hints and the pen tell a browser someone listens while they are on its page
+        wand.browserHold = .browsers
         hints.suppressed = { [weak self] in (self?.wand.isActive ?? false) || (self?.wand.isShowingNotes ?? false) }
         hints.onPlaced = { [weak self] placed, of in self?.notesUsage.record("hints", counts: ["placed": placed, "of": of]) }
         hints.onShown = { [weak self] shown in self?.assistant.hintsShown = shown }
@@ -376,4 +378,12 @@ extension AppDelegate {
             wand.showNotes()
         }
     }
+}
+
+extension BrowserHold {
+    /// The browsers on this Mac, through BrowserAccessibility: what hints and the pen hold.
+    static let browsers = BrowserHold(
+        name: "browsers",
+        hold: { bundleID in RunningApp.named(bundleID).flatMap { BrowserAccessibility.hold($0) ? $0.processIdentifier : nil } },
+        release: { BrowserAccessibility.release($0) })
 }

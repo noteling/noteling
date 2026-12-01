@@ -47,6 +47,11 @@ final class WandController {
     var pageReference: (() -> PageReference?)?
     /// Reads the page in a browser, by its bundle id, for a hint being written; called off the main thread.
     var readPage: @Sendable (_ bundleID: String) -> PageSnapshot? = { PageReader.read(bundleID: $0) }
+    /// Holds the browser's page trees on while the pen is up or shows notes on its page, so the pen can find, place
+    /// and read the page's controls. The app wires the browsers; nothing is held by default.
+    var browserHold = BrowserHold.none
+    /// The browser held while the pen is up or shows notes, to let go of when both are gone.
+    private(set) var heldBrowser: pid_t?
     var author: () -> String = { NSFullUserName() }
     var onNoteSave: ((StickyNote) -> Void)?
     var onNoteDelete: ((String) -> Void)?
@@ -137,6 +142,20 @@ final class WandController {
     }
 
     /// The scene in front and the hints on it, as the pen and Show My Notes start from: nothing placed yet.
+    /// Holds the scene's browser, once, for the pen or the notes shown: a browser builds its page's tree only while
+    /// told someone listens, and the pen finds, places and reads the page's controls.
+    func holdBrowser() {
+        guard heldBrowser == nil, let bundle = scene?.bundleID, ContextWatcher.browserBundles.contains(bundle) else { return }
+        heldBrowser = browserHold.hold(bundle)
+    }
+
+    /// Lets go of the browser once neither the pen nor the notes shown are up.
+    func letGoOfBrowser() {
+        guard !isActive, !isShowingNotes, let pid = heldBrowser else { return }
+        heldBrowser = nil
+        browserHold.release(pid)
+    }
+
     func takeScene() {
         scene = sceneProvider?()
         sceneNotes = notesProvider?(scene) ?? []
@@ -151,6 +170,7 @@ final class WandController {
         guard !isActive else { return }
         hideNotes()
         takeScene()
+        holdBrowser()
         for screen in NSScreen.screens {
             let p = WandPanel(screen: screen, controller: self)
             if hideFromScreenShare { p.sharingType = .none }
@@ -168,6 +188,7 @@ final class WandController {
         NSCursor.pop()
         for p in panels { p.orderOut(nil) }
         panels.removeAll()
+        letGoOfBrowser()
         onDeactivate?()
     }
 
@@ -176,6 +197,7 @@ final class WandController {
     func showNotes() {
         guard !isActive, !isShowingNotes else { return }
         takeScene()
+        holdBrowser()
         for screen in NSScreen.screens {
             let p = WandPanel(screen: screen, controller: self, passive: true)
             p.sharingType = .none   // notes, colleagues' names and checks: never in a screen share, whatever the bubble's setting
@@ -208,6 +230,7 @@ final class WandController {
         localDismissal = nil
         for p in shown { p.orderOut(nil) }
         shown.removeAll()
+        letGoOfBrowser()
         onNotesHidden?()
     }
 

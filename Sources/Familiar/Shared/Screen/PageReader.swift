@@ -424,13 +424,16 @@ struct AXPageNode: PageNode {
 }
 
 /// Reads the page in a browser window. Call it off the main thread: a page's tree is read one Accessibility call at a
-/// time. Noteling changes nothing in the browser to read it: Chromium browsers build a page's tree as soon as an app
-/// asks about it, so a first read that finds the page empty waits up to a second and looks again.
+/// time. The reader changes nothing in the browser: Chromium browsers and Firefox build a page's tree only while an
+/// assistive app is said to listen (BrowserAccessibility, held by whoever reads), and may take a moment after being
+/// told, so a first read that finds the page empty waits up to a second and looks again.
 enum PageReader {
     static let chromium: Set<String> = [
         "com.google.Chrome", "com.google.Chrome.canary", "com.microsoft.edgemac", "com.brave.Browser",
         "company.thebrowser.Browser", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
     ]
+    /// The browsers whose page trees are built only while an assistive app is said to listen: Chromium's and Firefox.
+    static let treeWhenListened: Set<String> = chromium.union(["org.mozilla.firefox"])
 
     /// The page in front: the frontmost app's window, when that app is a browser.
     static func readFrontmost(budget: PageWalk.Budget = PageWalk.Budget()) -> PageSnapshot? {
@@ -467,7 +470,7 @@ enum PageReader {
         let node = AXPageNode(element: window)
         let held = PageWalk.whileStill(frame: { node.frame }) { viewport in
             var result = PageWalk.read(window: node, viewport: viewport, budget: budget)
-            if chromium.contains(bundle) {
+            if treeWhenListened.contains(bundle) {
                 for _ in 0..<10 where result?.elements.isEmpty != false {
                     Thread.sleep(forTimeInterval: 0.1)
                     result = PageWalk.read(window: node, viewport: viewport, budget: budget)
