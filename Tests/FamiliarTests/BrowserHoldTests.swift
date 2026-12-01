@@ -186,3 +186,59 @@ struct BrowserHoldTests {
         #expect(log.events.isEmpty)
     }
 }
+
+/// Release only what we set (Quill's ruling 12-01): a browser already on as Noteling arrives — VoiceOver or another
+/// assistive app said so — is never turned off by Noteling, however its holds come and go. A fake flag, by process;
+/// nothing here reaches a real browser.
+@Suite @MainActor
+struct BrowserHoldsTests {
+    final class Fake {
+        var on: Set<pid_t> = []
+        var sets: [String] = []
+        var flag: BrowserHolds.Flag {
+            BrowserHolds.Flag(isOn: { self.on.contains($0) },
+                              set: { pid, v in self.sets.append("\(pid) \(v)"); if v { self.on.insert(pid) } else { self.on.remove(pid) } })
+        }
+    }
+
+    static let pid: pid_t = 4243
+
+    private func settled() async { try? await Task.sleep(nanoseconds: 100_000_000) }   // past offDelay 0
+
+    @Test func aBrowserAlreadyOnIsNotHeldAndStaysOnAfter() async {
+        let fake = Fake(); fake.on = [Self.pid]
+        let book = BrowserHolds(flag: fake.flag, offDelay: 0)
+        #expect(book.hold(Self.pid, name: "test") == false)
+        book.release(Self.pid)
+        await settled()
+        book.settle()
+        #expect(fake.on.contains(Self.pid))
+        #expect(fake.sets.isEmpty)
+    }
+
+    @Test func aBrowserWeTurnedOnGoesOffAfterTheLastRelease() async {
+        let fake = Fake()
+        let book = BrowserHolds(flag: fake.flag, offDelay: 0)
+        #expect(book.hold(Self.pid, name: "test"))
+        #expect(book.hold(Self.pid, name: "test"))   // a second holder: counted, not told again
+        #expect(fake.sets == ["\(Self.pid) true"])
+        book.release(Self.pid)
+        await settled()
+        #expect(fake.on.contains(Self.pid))
+        book.release(Self.pid)
+        await settled()
+        #expect(!fake.on.contains(Self.pid))
+        #expect(fake.sets == ["\(Self.pid) true", "\(Self.pid) false"])
+    }
+
+    @Test func holdingAgainWhileGoingOffKeepsItOnUntold() async {
+        let fake = Fake()
+        let book = BrowserHolds(flag: fake.flag, offDelay: 0.3)
+        #expect(book.hold(Self.pid, name: "test"))
+        book.release(Self.pid)
+        #expect(book.hold(Self.pid, name: "test"))   // another page within offDelay
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        #expect(fake.on.contains(Self.pid))
+        #expect(fake.sets == ["\(Self.pid) true"])   // never re-sent
+    }
+}
