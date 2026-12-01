@@ -95,4 +95,18 @@ struct ClampedFramesTests {
         page.documents = []
         #expect(PageReference.tops(of: page).count == 41)
     }
+
+    @Test func aNameUsedTwiceIsLeftOutEvenWhenOneCopyIsOnAnEdge() throws {
+        // Quill's #191 review probe: "Add to cart" at the bottom edge and in view is named twice, so it isn't counted,
+        // whichever copy comes first; the edge doesn't hide the second copy from the named-once rule.
+        for order in [[0, 1], [1, 0]] {
+            let copies: [(String, CGFloat)] = [("Add to cart", Self.pageArea.maxY), ("Add to cart", 300)]
+            let things = order.map { copies[$0] } + [("A", 200), ("B", 400), ("C", 500)]
+            var page = Lamp.page(Lamp.urlB, things.map { Lamp.element("AXButton", $0.0, CGRect(x: 500, y: $0.1, width: 200, height: 10)) })
+            page.documents = [PageDocument(url: Lamp.urlB, frame: Self.pageArea)]
+            let tops = PageReference.tops(of: page)
+            #expect(tops[PageReference.name("AXButton", "Add to cart")] == nil)
+            #expect(tops.count == 3)
+        }
+    }
 }
