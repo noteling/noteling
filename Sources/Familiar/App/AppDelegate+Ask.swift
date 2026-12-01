@@ -377,3 +377,11 @@ extension AppDelegate {
         }
     }
 }
+
+extension BrowserHold {
+    /// The browsers on this Mac, through BrowserAccessibility: what hints and the pen hold.
+    static let browsers = BrowserHold(
+        name: "browsers",
+        hold: { bundleID in RunningApp.named(bundleID).flatMap { BrowserAccessibility.hold($0) ? $0.processIdentifier : nil } },
+        release: { BrowserAccessibility.release($0) })
+}

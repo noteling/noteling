@@ -47,6 +47,11 @@ final class WandController {
     var pageReference: (() -> PageReference?)?
     /// Reads the page in a browser, by its bundle id, for a hint being written; called off the main thread.
     var readPage: @Sendable (_ bundleID: String) -> PageSnapshot? = { PageReader.read(bundleID: $0) }
+    /// Holds the browser's page trees on while the pen is up or shows notes on its page, so the pen can find, place
+    /// and read the page's controls. The app wires the browsers; nothing is held by default.
+    var browserHold = BrowserHold.none
+    /// The browser held while the pen is up or shows notes, to let go of when both are gone.
+    private(set) var heldBrowser: pid_t?
     var author: () -> String = { NSFullUserName() }
     var onNoteSave: ((StickyNote) -> Void)?
     var onNoteDelete: ((String) -> Void)?
@@ -137,6 +142,13 @@ final class WandController {
     }
 
     /// The scene in front and the hints on it, as the pen and Show My Notes start from: nothing placed yet.
+    /// Holds the scene's browser, once, for the pen or the notes shown: a browser builds its page's tree only while
+    /// told someone listens, and the pen finds, places and reads the page's controls.
+    func holdBrowser() {}   // STUB
+
+    /// Lets go of the browser once neither the pen nor the notes shown are up.
+    func letGoOfBrowser() {}   // STUB
+
     func takeScene() {
         scene = sceneProvider?()
         sceneNotes = notesProvider?(scene) ?? []

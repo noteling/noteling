@@ -41,6 +41,9 @@ final class HintsController {
     /// showed steady (nil while it settles). The app reads the browser's page, or the window's Accessibility tree,
     /// off the main thread; tests hand in a page of their own.
     var reader: (ScreenContext, [StickyNote], PageReference?) async -> Reading? = HintsController.readFront
+    /// Holds the browser's page trees on while hints are on its page: once as they arrive, let go as they leave. The app
+    /// wires the browsers; nothing is held by default.
+    var browserHold = BrowserHold.none
     /// Told how many marks were placed of how many hints, each time the page is read.
     var onPlaced: ((_ placed: Int, _ of: Int) -> Void)?
     /// Told, after each read of the page, the hints a click on it would show, for the bubble's glance; with hints
@@ -57,6 +60,8 @@ final class HintsController {
     private var heartbeat: Timer?
     private var pending: DispatchWorkItem?
     private(set) var current: Task<Void, Never>?
+    /// The browser held for the page hints are on, to let go of as they leave.
+    private(set) var heldBrowser: pid_t?
     private var again = false
     private var generation = 0
     private var touched = false

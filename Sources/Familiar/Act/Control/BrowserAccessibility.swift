@@ -1,10 +1,11 @@
 import AppKit
 import ApplicationServices
 
-/// Chromium browsers build a page's Accessibility tree only once an assistive app says one is listening, the way
-/// VoiceOver does: by setting AXEnhancedUserInterface on the browser. Without it a page reads as an empty group, so a
-/// control on it can be neither recorded nor shown. Noteling says so only while it needs the page's controls (a way
-/// being shown, a Watch Me recording) and takes it back after, unless the browser already had it on.
+/// Chromium browsers and Firefox build a page's Accessibility tree only once an assistive app says one is listening,
+/// the way VoiceOver does: by setting AXEnhancedUserInterface on the browser. Without it a page reads as an empty group,
+/// so a control on it can be neither recorded, shown nor hinted. Noteling says so only while it needs the page's
+/// controls (hints on the page in front, the pen, a way being shown, a Watch Me recording) and takes it back after,
+/// unless the browser already had it on. (Chrome 158 ignores AXManualAccessibility from Noteling: measured 12-01.)
 @MainActor
 enum BrowserAccessibility {
     private static let attribute = "AXEnhancedUserInterface" as CFString
@@ -16,10 +17,10 @@ enum BrowserAccessibility {
     static let offDelay: TimeInterval = 8
 
     nonisolated static func needs(_ app: NSRunningApplication) -> Bool {
-        app.bundleIdentifier.map { PageReader.chromium.contains($0) } ?? false
+        app.bundleIdentifier.map { PageReader.treeWhenListened.contains($0) } ?? false
     }
 
-    /// Turns the page trees on for `app` if it is a Chromium browser; true when this call holds it (release it later).
+    /// Turns the page trees on for `app` if it is a browser that needs it; true when this call holds it (release it later).
     @discardableResult
     static func hold(_ app: NSRunningApplication) -> Bool {
         guard needs(app), Permissions.accessibilityGranted else { return false }
@@ -77,3 +78,4 @@ enum BrowserAccessibility {
         Log.info("browser: page trees back off for \(pid)")
     }
 }
+
