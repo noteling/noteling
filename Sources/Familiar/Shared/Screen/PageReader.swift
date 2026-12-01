@@ -54,6 +54,9 @@ struct PageSnapshot {
     /// there yet, or where they will be, so whoever placed something by this read may want to read again.
     var loading = false
     var elapsed: TimeInterval
+    /// The window moved while the page was read, and again while it was read once more: where the page's things are
+    /// against the window isn't known from this read, so nothing should be placed or measured by it.
+    var windowMoved = false
 
     var url: String? { documents.first?.url }
     var key: PageKey? { PageKey.of(documents) }
@@ -161,6 +164,19 @@ enum PageWalk {
 
     /// The page under a browser window, or nil when the window shows none. `viewport` is the window's frame; what is
     /// on screen is what falls inside both it and the page.
+    /// A walk of a window that held still: what the walk found, the window's frame, and whether the window moved.
+    struct Held {
+        var result: Result?
+        var windowFrame: CGRect?
+        var windowMoved: Bool
+    }
+
+    /// Walks the page with the window's frame read just before and just after the walk.
+    static func whileStill(frame: () -> CGRect?, walk: (CGRect?) -> Result?) -> Held {
+        let result = walk(frame())
+        return Held(result: result, windowFrame: frame(), windowMoved: false)
+    }
+
     static func read<N: PageNode>(window: N, viewport: CGRect?, budget: Budget = Budget(), now: () -> Date = Date.init) -> Result? {
         let deadline = now().addingTimeInterval(budget.seconds)
         let (found, tabs) = webAreas(under: window, limit: budget.chrome)

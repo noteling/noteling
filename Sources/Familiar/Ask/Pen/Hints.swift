@@ -27,6 +27,8 @@ final class HintsController {
         var shown: [StickyNote]? = nil
         /// Where this read found the page's things, to tell later reads how far the page moved.
         var reference: PageReference? = nil
+        /// The window moved while the page was read (`PageSnapshot.windowMoved`).
+        var windowMoved = false
     }
 
     /// Hints show by themselves (Settings, and Noteling's menu).
