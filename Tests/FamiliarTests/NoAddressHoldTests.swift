@@ -139,6 +139,23 @@ struct NoAddressHoldTests {
         #expect(log.events.isEmpty)
     }
 
+    /// What the app answers: a hint kept for a page, yours or the team's; not one for an app's window.
+    @Test func aPageHintCountsAnAppWindowHintDoesNot() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("noaddress-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let registry = ToolRegistry(root: root.appendingPathComponent("tools"), runner: ScriptRunner(config: Config()))
+        let store = NotesStore(directory: root.appendingPathComponent("notes"))
+        registry.notesStore = store
+        await registry.reload()
+        #expect(!registry.hasPageNotes)
+        try store.save(StickyNote(id: "w1", anchor: NoteAnchor(bundle: "com.apple.TextEdit", window: "Untitled", role: "AXButton", label: "Save"),
+                                  kind: "tip", text: "An app's", by: "Test", at: "2026-12-01", confirmed: "2026-12-01"))
+        #expect(!registry.hasPageNotes)
+        try store.save(StickyNote(id: "p1", anchor: NoteAnchor(host: "shop.example", role: "AXButton", label: "Add to cart"),
+                                  kind: "tip", text: "A page's", by: "Test", at: "2026-12-01", confirmed: "2026-12-01"))
+        #expect(registry.hasPageNotes)
+    }
+
     @Test func nothingCountsAsAPageHintUntilTheAppSaysSo() {
         #expect(HintsController().hasPageNotes() == false)
     }

@@ -375,6 +375,12 @@ final class ToolRegistry {
         return linkedHints.filter { $0.anchor.matchesScene(ctx) }
     }
 
+    /// Whether any hint, kept here or the team's, is for a page rather than an app's window: what holding a browser
+    /// that hasn't said its page's address yet waits on (`HintsController.hasPageNotes`).
+    var hasPageNotes: Bool {
+        (notesStore?.notes ?? []).contains { $0.anchor.scope != nil } || linkedHints.contains { $0.anchor.scope != nil }
+    }
+
     /// Whether the team's tools already hold this hint, so sharing it again changes their copy rather than adding one.
     func teamHas(_ id: String) -> Bool { linkedHints.contains { $0.id == id } }
 
