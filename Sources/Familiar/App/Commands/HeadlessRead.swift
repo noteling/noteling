@@ -74,13 +74,23 @@ enum HeadlessRead {
                       }.count })
     }
 
-    /// The control named `name` (and of `role`, when given) by the hint rules. With no role, any role will do.
+    /// What `--role R` takes in `--find` and `--click`: the Accessibility role, exactly ("AXButton"), or the kind word
+    /// the page read counts the control under ("button", "link", "checkbox", "text field", "pop-up button"), with
+    /// case, spaces and hyphens ignored. "button" is not a pop-up button. With no role, any control will do. Stored
+    /// hints keep `NoteAnchor.roleAgrees`.
+    static func roleFits(_ role: String?, _ e: PageElement) -> Bool {
+        guard let role else { return true }
+        if NoteAnchor(role: role).roleAgrees(e.role) { return true }
+        func squash(_ s: String) -> String { s.lowercased().filter { $0 != " " && $0 != "-" } }
+        let word = squash(role)
+        return !word.isEmpty && word == squash(e.kind)
+    }
+
+    /// The control named `name` (and of `role`, when given: see `roleFits`) by the hint rules.
     static func find(_ name: String, role: String?, in page: PageSnapshot) -> Found {
-        let anchor = NoteAnchor(role: role, label: name)
-        func roleOK(_ r: String) -> Bool { role == nil || anchor.roleAgrees(r) }
         let want = NoteAnchor.norm(name)
-        let exact = page.elements.filter { roleOK($0.role) && want != nil && NoteAnchor.norm($0.label) == want }
-        let alike = exact.isEmpty ? page.elements.filter { roleOK($0.role) && NoteAnchor.alike(name, $0.label) } : []
+        let exact = page.elements.filter { roleFits(role, $0) && want != nil && NoteAnchor.norm($0.label) == want }
+        let alike = exact.isEmpty ? page.elements.filter { roleFits(role, $0) && NoteAnchor.alike(name, $0.label) } : []
         let hits = (exact.isEmpty ? alike : exact).map { e in
             Hit(role: e.role, kind: e.kind, label: e.label, visible: e.visible, enabled: e.enabled,
                 frame: e.frame.map { [$0.minX, $0.minY, $0.width, $0.height].map(Double.init) })
@@ -129,6 +139,7 @@ enum HeadlessRead {
     typealias Browser = ReadPageCommand.Browser
 
     /// `--read-page --json [--full] [--contains T] [--app BUNDLE]` and `--find NAME [--role R] [--app BUNDLE]`.
+    /// R is an Accessibility role ("AXButton") or a kind word ("button", "link", "text field"); see `roleFits`.
     /// Every way out settles the browser, so none is left in enhanced-UI mode after the process exits.
     static func run(_ args: [String], browser: Browser = .live, print say: (String) -> Void = { print($0) }) -> Int32 {
         defer { browser.settle() }
