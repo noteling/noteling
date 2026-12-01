@@ -37,6 +37,15 @@ struct NoPageReasonTests {
         #expect(json["error"] as? String != nil)
     }
 
+    /// The report carries the browser it found. (In `run`, the stand-in browser is the test runner, whose bundle id
+    /// may be nil, so the bundle is pinned here.)
+    @Test func theReportNamesTheBrowserItFound() throws {
+        let report = HeadlessRead.report(nil, trusted: true, seen: HeadlessRead.Seen(bundle: "com.google.Chrome", heldNow: false))
+        let json = try #require(try JSONSerialization.jsonObject(with: Data(HeadlessRead.json(report).utf8)) as? [String: Any])
+        #expect(json["reason"] as? String == "page_not_read" && json["exit"] as? Int == 3)
+        #expect(json["bundle"] as? String == "com.google.Chrome" && json["heldNow"] as? Bool == false)
+    }
+
     // Pins: a page that was read carries none of the three, and the other exits don't either.
     @Test func aReadPageCarriesNoReason() throws {
         for (args, pages) in [(["--read-page", "--json"], [T.shop] as [PageSnapshot?]),
