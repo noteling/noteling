@@ -139,6 +139,16 @@ struct BrowserHoldTests {
         #expect(hints.heldBrowser == nil)
     }
 
+    /// Release only what we set: a look on a browser whose hold gave nothing (already on) lets nothing go.
+    @Test func theOneLookOnABrowserNotHeldLetsNothingGo() async {
+        let log = Log(), hints = hints(log, gives: nil)
+        hints.enabled = false
+        hints.arrive(scene(), notes: notes)
+        await hints.settle()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(log.events == ["hold com.google.Chrome", "read"])
+    }
+
     /// Pin: what the app reads with by default holds nothing, so a test never touches a real browser.
     @Test func byDefaultNothingIsHeld() {
         #expect(HintsController().browserHold.name == "none")   // by name: calling it would touch a real browser if it held
@@ -155,9 +165,9 @@ struct BrowserHoldTests {
 
     // MARK: - The pen
 
-    private func pen(_ log: Log, bundle: String = "com.google.Chrome") -> WandController {
+    private func pen(_ log: Log, bundle: String = "com.google.Chrome", gives pid: pid_t? = BrowserHoldTests.pid) -> WandController {
         let pen = WandController()
-        pen.browserHold = Self.hold(log)
+        pen.browserHold = Self.hold(log, gives: pid)
         pen.sceneProvider = { [self] in scene(bundle: bundle) }
         pen.takeScene()
         return pen
@@ -177,6 +187,15 @@ struct BrowserHoldTests {
         pen.letGoOfBrowser()
         pen.letGoOfBrowser()
         #expect(log.events == ["hold com.google.Chrome", "release \(Self.pid)"])
+        #expect(pen.heldBrowser == nil)
+    }
+
+    /// Release only what we set: a pen whose hold gave nothing (already on) never lets the browser go.
+    @Test func thePenNeverLetsGoOfABrowserItDidNotHold() {
+        let log = Log(), pen = pen(log, gives: nil)
+        pen.holdBrowser()
+        pen.letGoOfBrowser()
+        #expect(log.events == ["hold com.google.Chrome"])
         #expect(pen.heldBrowser == nil)
     }
 
