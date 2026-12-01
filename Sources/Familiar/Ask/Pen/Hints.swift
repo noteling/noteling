@@ -62,6 +62,9 @@ final class HintsController {
     private(set) var current: Task<Void, Never>?
     /// The browser held for the page hints are on, to let go of as they leave.
     private(set) var heldBrowser: pid_t?
+    /// Whether any hint is kept for a page (not an app's window): a browser come to the front without its page's
+    /// address is held only then. Firefox gives the address only once told someone listens.
+    var hasPageNotes: () -> Bool = { false }
     private var again = false
     private var generation = 0
     private var touched = false

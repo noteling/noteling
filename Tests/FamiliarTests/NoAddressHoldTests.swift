@@ -1,0 +1,145 @@
+import AppKit
+import Foundation
+import Testing
+@testable import Familiar
+
+/// l20r4 (12-01): on 0.10.20 hints never showed in Firefox. Firefox gives a page's address only once told someone
+/// listens; hints find a page's notes by its address, so with none they found no notes and never told it. Now a
+/// browser come to the front without an address is held, once for the visit, when some page has hints; when the
+/// address comes, the hints for it take over that same hold. No address and no page hints: nothing is held.
+/// A stand-in browser and reader; nothing here reaches a real browser.
+@Suite @MainActor
+struct NoAddressHoldTests {
+    typealias Lamp = ItemNameHintTests
+    typealias S = ScrolledGuessTests
+    typealias Log = BrowserHoldTests.Log
+    static let pid = BrowserHoldTests.pid
+    static let firefox = "org.mozilla.firefox"
+
+    private func scene(_ url: String? = nil, bundle: String = NoAddressHoldTests.firefox, title: String = "Walmart") -> ScreenContext {
+        ScreenContext(appName: "Firefox", bundleID: bundle, windowTitle: title, url: url, focused: nil, timestamp: Date())
+    }
+
+    private func hints(_ log: Log, pageNotes: Bool = true, gives pid: pid_t? = NoAddressHoldTests.pid) -> HintsController {
+        let hints = HintsController()
+        hints.shows = false
+        hints.retryDelays = []
+        hints.browserHold = BrowserHoldTests.hold(log, gives: pid)
+        hints.hasPageNotes = { pageNotes }
+        hints.reader = { scene, notes, reference in
+            log.events.append("read")
+            var page = S.pageB()
+            page.documents = [PageDocument(url: scene.url ?? Lamp.urlB, frame: Lamp.window)]
+            return HintsController.reading(notes, page: page, primaryMaxY: 1_000, since: reference).0
+        }
+        return hints
+    }
+
+    private var notes: [StickyNote] { [Lamp.titleNote(near: nil)] }
+
+    @Test func noAddressYetHoldsTheBrowserWhenSomePageHasHints() async {
+        let log = Log(), hints = hints(log)
+        hints.arrive(scene(), notes: [])
+        await hints.settle()
+        #expect(log.events == ["hold \(Self.firefox)"])
+        #expect(hints.heldBrowser == Self.pid)
+    }
+
+    /// The address comes once the browser listens: the page's hints are read and placed under the same hold.
+    @Test func theAddressThenComingPlacesTheHintsUnderTheSameHold() async {
+        let log = Log(), hints = hints(log)
+        var placed: [Int] = []
+        hints.onPlaced = { n, _ in placed.append(n) }
+        hints.arrive(scene(), notes: [])
+        await hints.settle()
+        hints.arrive(scene(Lamp.urlB), notes: notes)
+        await hints.settle()
+        #expect(log.holds == 1)
+        #expect(log.releases == 0)
+        #expect(log.reads >= 1)
+        #expect(placed.last == 1)
+        #expect(hints.heldBrowser == Self.pid)
+        hints.leave()
+        #expect(log.events.filter { !$0.hasPrefix("read") } == ["hold \(Self.firefox)", "release \(Self.pid)"])
+    }
+
+    @Test func noAddressAndNoPageHintsHoldsNothing() async {
+        let log = Log(), hints = hints(log, pageNotes: false)
+        hints.arrive(scene(), notes: [])
+        await hints.settle()
+        #expect(log.events.isEmpty)
+        #expect(hints.heldBrowser == nil)
+    }
+
+    @Test func leavingBeforeTheAddressComesLetsGoOnce() async {
+        let log = Log(), hints = hints(log)
+        hints.arrive(scene(), notes: [])
+        hints.leave()
+        hints.leave()
+        #expect(log.events == ["hold \(Self.firefox)", "release \(Self.pid)"])
+        #expect(hints.heldBrowser == nil)
+    }
+
+    @Test func anotherAppInFrontBeforeTheAddressLetsGo() async {
+        let log = Log(), hints = hints(log)
+        hints.arrive(scene(), notes: [])
+        hints.arrive(scene(bundle: "com.apple.finder"), notes: [])
+        #expect(log.events == ["hold \(Self.firefox)", "release \(Self.pid)"])
+        #expect(hints.heldBrowser == nil)
+    }
+
+    /// The watcher sees the same address-less window again (a new title): still one hold.
+    @Test func theSameWindowAgainWithoutAnAddressKeepsTheOneHold() async {
+        let log = Log(), hints = hints(log)
+        hints.arrive(scene(), notes: [])
+        hints.arrive(scene(title: "Walmart — loading"), notes: [])
+        #expect(log.events == ["hold \(Self.firefox)"])
+        #expect(hints.heldBrowser == Self.pid)
+    }
+
+    /// The address comes and that page has no hints: the hold goes, once.
+    @Test func theAddressComingWithNoHintsForItLetsGo() async {
+        let log = Log(), hints = hints(log)
+        hints.arrive(scene(), notes: [])
+        hints.arrive(scene(Lamp.urlA), notes: [])
+        #expect(log.events == ["hold \(Self.firefox)", "release \(Self.pid)"])
+        #expect(hints.heldBrowser == nil)
+    }
+
+    /// Hints off: nothing is held for an address-less window; the one look for the glance needs a page's hints.
+    @Test func hintsOffHoldNothingWithoutAnAddress() async {
+        let log = Log(), hints = hints(log)
+        hints.enabled = false
+        hints.arrive(scene(), notes: [])
+        await hints.settle()
+        #expect(log.events.isEmpty)
+    }
+
+    /// Release only what we set: a browser already on (the hold gave nothing) is never let go.
+    @Test func aBrowserAlreadyOnIsNeverLetGo() async {
+        let log = Log(), hints = hints(log, gives: nil)
+        hints.arrive(scene(), notes: [])
+        hints.arrive(scene(Lamp.urlB), notes: notes)
+        await hints.settle()
+        hints.leave()
+        #expect(log.holds == 1)
+        #expect(log.releases == 0)
+    }
+
+    @Test func outsideABrowserNothingIsHeld() async {
+        let log = Log(), hints = hints(log)
+        hints.arrive(scene(bundle: "com.apple.TextEdit"), notes: [])
+        #expect(log.events.isEmpty)
+    }
+
+    /// A page with an address and no hints holds nothing, as before.
+    @Test func aPageWithAnAddressAndNoHintsHoldsNothing() async {
+        let log = Log(), hints = hints(log)
+        hints.arrive(scene(Lamp.urlA), notes: [])
+        #expect(log.events.isEmpty)
+    }
+
+    @Test func nothingCountsAsAPageHintUntilTheAppSaysSo() {
+        #expect(HintsController().hasPageNotes() == false)
+    }
+}
