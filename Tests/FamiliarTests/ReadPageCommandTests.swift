@@ -99,7 +99,7 @@ struct ReadPageCommandTests {
         var browser = Self.browser(told, pages: [Self.empty])
         browser.wait = { waited += $0 }
         _ = ReadPageCommand.readHeld(NSRunningApplication.current, with: browser)
-        #expect(abs(waited - 5) < 0.001)
+        #expect(abs(waited - 5) < 0.001 && told.nudges == 0)
     }
 
     @Test func aBrowserAlreadyOnIsReadOnce() {
