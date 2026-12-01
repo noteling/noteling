@@ -14,28 +14,104 @@ enum MascotMood: String, CaseIterable {
     case idle, curious, happy, thinking, charging, onIt, peek, sad
 }
 
-/// Drives the always-on motion: breathing, blinks and the small bobs/wobbles. One 30 Hz timer per view.
+/// A repeating tick the clock can stop.
+protocol MascotTick: AnyObject { func invalidate() }
+extension Timer: MascotTick {}
+
+/// Drives the always-on motion: breathing, blinks and the small bobs/wobbles. One repeating tick per view, at the
+/// cadence MascotCadence picks for the current mood, charge and Reduce Motion setting.
 @MainActor
 final class MascotClock: ObservableObject {
+    typealias TickFactory = @MainActor (_ interval: TimeInterval, _ fire: @escaping @MainActor () -> Void) -> MascotTick
+
     @Published private(set) var t: Double = 0      // seconds since start
     @Published private(set) var blink: CGFloat = 0 // 1 while the lids are down
-    private var tick: Timer?
+    @Published private(set) var reduceMotion: Bool
+    /// The cadence asked for by the last setCadence (nil = no repeating tick).
+    private(set) var interval: TimeInterval?
+    private var tick: MascotTick?
     private var blinkTimer: Timer?
+    private var running = false
+    private var mood: MascotMood = .idle
+    private var charge: CGFloat = 0
     private let start = Date()
+    private let makeTick: TickFactory
+    private let readReduceMotion: () -> Bool
+    private let blinks: Bool
+    private var motionObserver: NSObjectProtocol?
+    private let center: NotificationCenter
+
+    init(makeTick: @escaping TickFactory = MascotClock.liveTick,
+         readReduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion },
+         center: NotificationCenter = NSWorkspace.shared.notificationCenter,
+         blinks: Bool = true) {
+        self.makeTick = makeTick
+        self.readReduceMotion = readReduceMotion
+        self.center = center
+        self.blinks = blinks
+        let rm = readReduceMotion()
+        self.reduceMotion = rm
+        self.interval = MascotCadence.interval(mood: .idle, charge: 0, reduceMotion: rm)
+        motionObserver = center.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+                                            object: nil, queue: nil) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.reduceMotionMayHaveChanged() }
+            } else {
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.reduceMotionMayHaveChanged() } }
+            }
+        }
+    }
+
+    deinit { if let motionObserver { center.removeObserver(motionObserver) } }
+
+    static func liveTick(_ interval: TimeInterval, _ fire: @escaping @MainActor () -> Void) -> MascotTick {
+        let timer = Timer(timeInterval: interval, repeats: true) { _ in MainActor.assumeIsolated { fire() } }
+        RunLoop.main.add(timer, forMode: .common)
+        return timer
+    }
 
     func begin() {
-        guard tick == nil else { return }
-        tick = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { guard let self else { return }; self.t = Date().timeIntervalSince(self.start) }
-        }
-        RunLoop.main.add(tick!, forMode: .common)
-        scheduleBlink(after: Double.random(in: 1.5...4))
+        guard !running else { return }
+        running = true
+        schedule()
+        if blinks { scheduleBlink(after: Double.random(in: 1.5...4)) }
     }
 
     func end() {
+        running = false
         tick?.invalidate(); tick = nil
         blinkTimer?.invalidate(); blinkTimer = nil
         blink = 0
+    }
+
+    /// Tell the clock what the view is drawing; the tick switches cadence at once when that changes it.
+    func setCadence(mood: MascotMood, charge: CGFloat, decorations: Bool) {
+        self.mood = mood
+        self.charge = MascotCadence.effectiveCharge(charge, decorations: decorations)
+        recompute()
+    }
+
+    private func reduceMotionMayHaveChanged() {
+        let now = readReduceMotion()
+        guard now != reduceMotion else { return }
+        reduceMotion = now
+        recompute()
+    }
+
+    private func recompute() {
+        let next = MascotCadence.interval(mood: mood, charge: charge, reduceMotion: reduceMotion)
+        guard next != interval else { return }
+        interval = next
+        if running { schedule() }
+    }
+
+    private func schedule() {
+        tick?.invalidate(); tick = nil
+        guard let interval else { return }
+        tick = makeTick(interval) { [weak self] in
+            guard let self else { return }
+            self.t = Date().timeIntervalSince(self.start)
+        }
     }
 
     private func scheduleBlink(after delay: Double) {
@@ -264,12 +340,13 @@ struct MascotView: View {
     var body: some View {
         let ex = Expression.of(mood)
         let s = size
-        let c = decorations ? max(0, min(1, charge)) : 0
+        let c = MascotCadence.effectiveCharge(charge, decorations: decorations)
         let t = animated ? clock.t : 0
-        let breath = 1 + 0.015 * sin(t * 2 * .pi / 3.4)
-        let bob: CGFloat = mood == .thinking ? 0.02 * s * sin(t * 2 * .pi / 1.6) : 0
-        let wobble: CGFloat = c > 0.15 ? CGFloat(sin(t * 2 * .pi * 11)) * 2.2 * c : 0      // tremble while bracing
-        let browTwitch: CGFloat = (mood == .idle && sin(t * 2 * .pi / 5.3 + 1.2) > 0.985) ? 0.008 * s : 0   // a tiny brow flick every ~5 s
+        let still = clock.reduceMotion
+        let breath = MascotCadence.breath(at: t, reduceMotion: still)
+        let bob = MascotCadence.bob(at: t, mood: mood, size: s, reduceMotion: still)
+        let wobble = MascotCadence.wobble(at: t, charge: c, reduceMotion: still)      // tremble while bracing
+        let browTwitch = MascotCadence.browTwitch(at: t, mood: mood, size: s, reduceMotion: still)   // a tiny brow flick every ~5 s
         let squint = ex.eyeOpen * (1 - 0.35 * c)     // the harder the hold, the tighter the squint
         let open = squint * (1 - 0.94 * (animated ? clock.blink : 0))
         let gaze = gazeVector(ex)
@@ -297,10 +374,15 @@ struct MascotView: View {
         .animation(.spring(response: 0.45, dampingFraction: 0.65), value: peel)
         .animation(.easeOut(duration: 0.12), value: lookAt)
         .animation(.easeOut(duration: 0.2), value: proximity)
-        .onAppear { if animated { clock.begin() } }
+        .onAppear {
+            clock.setCadence(mood: mood, charge: charge, decorations: decorations)
+            if animated { clock.begin() }
+        }
         .onDisappear { clock.end() }
         .onChange(of: animated) { _, now in if now { clock.begin() } else { clock.end() } }
+        .onChange(of: c) { _, _ in clock.setCadence(mood: mood, charge: charge, decorations: decorations) }
         .onChange(of: mood) { _, _ in
+            clock.setCadence(mood: mood, charge: charge, decorations: decorations)
             withAnimation(.spring(response: 0.18, dampingFraction: 0.5)) { pop = 1 }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
                 withAnimation(.spring(response: 0.42, dampingFraction: 0.42)) { pop = 0 }
