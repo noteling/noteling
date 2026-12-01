@@ -211,6 +211,17 @@ final class HintsController {
             leave()
             return
         }
+        // The window moved while the page was read: where its things are against the window isn't known, so this
+        // read changes nothing, not the marks, the log or the reference. Read again soon while the retries last; the
+        // heartbeat reads once the window holds still.
+        if reading?.windowMoved == true {
+            touched = true
+            if retries < retryDelays.count {
+                retries += 1
+                schedule(after: Self.settle)
+            }
+            return
+        }
         let marks = reading?.marks ?? []
         let loading = reading?.loading == true
         onShown?(reading?.shown ?? marks.map(\.note))
@@ -432,7 +443,8 @@ final class HintsController {
         let shown = WandController.showing(placed: placed.placed.map(\.note), unplaced: placed.missing + placed.below,
                                            below: Set(placed.below.map(\.id)), window: window)
         return (Reading(marks: placed.placed.map { Mark(note: $0.note, frame: $0.frame) }, pageURL: page.url, missing: placed.missing.count,
-                        notFound: placed.missing, loading: page.loading, shown: shown, reference: PageReference.of(page)), placed.placed)
+                        notFound: placed.missing, loading: page.loading, shown: shown, reference: PageReference.of(page),
+                        windowMoved: page.windowMoved), placed.placed)
     }
 
     /// Another app's window from its Accessibility tree, with the hints placed on it as the pen places them.
