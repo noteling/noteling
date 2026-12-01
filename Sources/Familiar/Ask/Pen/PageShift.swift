@@ -5,7 +5,8 @@ import CoreGraphics
 /// the page moved since by where those things are now, whatever moved it: the wheel, a key, the scroll bar.
 struct PageReference: Equatable {
     var key: PageKey
-    /// By role and name, the top of each such thing, in Accessibility's top-left coordinates.
+    /// By role and name, the top of each such thing below the top of its window (Accessibility's top-left
+    /// coordinates), so dragging the window isn't a move of the page.
     var tops: [String: CGFloat]
 
     /// At least this many things of the page found again before a move is told; fewer, and how far it moved is unknown.
@@ -14,7 +15,7 @@ struct PageReference: Equatable {
     /// where a control is on it.
     static let movedBy: CGFloat = 8
 
-    /// The page's reference as this read has it; nil for a page with no key or too few things named once.
+    /// The page's reference as this read has it; nil for a page with no key, no window, or too few things named once.
     static func of(_ page: PageSnapshot) -> PageReference? {
         guard let key = page.key else { return nil }
         let tops = tops(of: page)
@@ -24,14 +25,16 @@ struct PageReference: Equatable {
     /// How a thing of the page is known again: its role and its name.
     static func name(_ role: String, _ label: String) -> String { role + "\u{1F}" + label }
 
-    /// The things of the page's document named once on it, by role and name, with their tops.
+    /// The things of the page's document named once on it, by role and name, with their tops below the window's top;
+    /// none for a page with no window.
     static func tops(of page: PageSnapshot) -> [String: CGFloat] {
+        guard let window = page.windowFrame else { return [:] }
         var tops: [String: CGFloat] = [:], twice: Set<String> = []
         for element in page.elements where element.document == 0 {
             guard let label = element.label, !label.isEmpty, let frame = element.frame else { continue }
             let name = name(element.role, label)
             if tops[name] != nil || twice.contains(name) { tops[name] = nil; twice.insert(name); continue }
-            tops[name] = frame.minY
+            tops[name] = frame.minY - window.minY
         }
         return tops
     }

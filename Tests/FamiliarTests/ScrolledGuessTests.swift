@@ -137,6 +137,42 @@ struct ScrolledGuessTests {
         #expect(result.placed.isEmpty && result.missing.map(\.id) == ["title"])
     }
 
+    /// Page B with its browser window dragged down the screen by `dy`: the window and everything on the page move
+    /// together, as Accessibility gives them in screen coordinates.
+    static func dragged(_ page: PageSnapshot, by dy: CGFloat) -> PageSnapshot {
+        var page = page
+        page.windowFrame = page.windowFrame?.offsetBy(dx: 0, dy: dy)
+        page.documents = page.documents.map { var d = $0; d.frame = d.frame?.offsetBy(dx: 0, dy: dy); return d }
+        page.elements = page.elements.map { var e = $0; e.frame = e.frame?.offsetBy(dx: 0, dy: dy); return e }
+        return page
+    }
+
+    @Test func aDraggedWindowIsNotAMovedPage() {
+        // Quill's review of #185: dragging the window is not scrolling, and the spot kept in the window still holds.
+        let ref = Self.reference(Self.pageB())
+        let page = Self.dragged(Self.pageB(), by: 200)
+        #expect(PageReference.shift(from: ref, to: page) == 0)
+        let without = WandController.place([Lamp.titleNote(near: nil)], page: page, primaryMaxY: 1_000)
+        let result = WandController.place([Lamp.titleNote(near: nil)], page: page, primaryMaxY: 1_000, since: ref)
+        #expect(result.missing.isEmpty && result.placed.first?.predicted == true)
+        #expect(result.placed.map(\.frame) == without.placed.map(\.frame))
+    }
+
+    @Test func aDraggedAndScrolledWindowIsAMovedPage() {
+        let ref = Self.reference(Self.pageB())
+        let page = Self.dragged(Self.pageB(scrolled: 600), by: 200)
+        #expect(PageReference.shift(from: ref, to: page) == 600)
+        let result = WandController.place([Lamp.titleNote(near: nil)], page: page, primaryMaxY: 1_000, since: ref)
+        #expect(result.placed.isEmpty && result.missing.map(\.id) == ["title"])
+    }
+
+    @Test func aPageWithNoWindowHasNoReferenceAndAnUnknownShift() {
+        var page = Self.pageB()
+        page.windowFrame = nil
+        #expect(PageReference.of(page) == nil)
+        #expect(PageReference.shift(from: Self.reference(Self.pageB()), to: page) == nil)
+    }
+
     // MARK: - The pen
 
     /// The pen raised with hints off, or on a page the hints weren't on: no reference, today's guess.
