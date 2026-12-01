@@ -126,6 +126,34 @@ struct NoAddressHoldTests {
         #expect(log.releases == 0)
     }
 
+    @Test func aNewVisitAfterLeavingHoldsAgain() async {
+        let log = Log(), hints = hints(log)
+        hints.arrive(scene(), notes: [])
+        hints.leave()
+        hints.arrive(scene(), notes: [])
+        #expect(log.events == ["hold \(Self.firefox)", "release \(Self.pid)", "hold \(Self.firefox)"])
+        #expect(hints.heldBrowser == Self.pid)
+    }
+
+    /// An empty address is no address.
+    @Test func anEmptyAddressCountsAsNone() async {
+        let log = Log(), hints = hints(log)
+        hints.arrive(scene(""), notes: [])
+        #expect(log.events == ["hold \(Self.firefox)"])
+    }
+
+    /// Hints turned off while held for an address: the page's one look holds for itself, and the visit's hold goes.
+    @Test func theAddressComingWithHintsOffLetsTheVisitsHoldGo() async {
+        let log = Log(), hints = hints(log)
+        hints.arrive(scene(), notes: [])
+        hints.enabled = false
+        hints.arrive(scene(Lamp.urlB), notes: notes)
+        await hints.settle()
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(log.holds == log.releases)
+        #expect(hints.heldBrowser == nil)
+    }
+
     @Test func outsideABrowserNothingIsHeld() async {
         let log = Log(), hints = hints(log)
         hints.arrive(scene(bundle: "com.apple.TextEdit"), notes: [])
