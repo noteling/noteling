@@ -244,4 +244,35 @@ struct ScrolledGuessTests {
         #expect(given.last == Self.reference(Self.pageB(scrolled: 600)))
         #expect(hints.marks.map(\.note.id) == ["title"])
     }
+
+    @Test func aPageReloadedWithTooFewThingsNamedOnceHasNoReference() async {
+        // The reload's page names too few things once to tell a move by: no reference, the guess as before.
+        let bare = Lamp.page(Lamp.urlB, [Self.pageB().elements[1]])
+        var loadingBare = bare
+        loadingBare.loading = true
+        let pages = [Self.pageB(), loadingBare, bare]
+        let hints = hints({ pages[min($0, pages.count) - 1] }, given: { _ in })
+        hints.arrive(scene(), notes: [Lamp.titleNote(near: nil)])
+        await hints.settle()
+        #expect(hints.reference != nil)
+        hints.touch(); hints.read(); await hints.settle()
+        #expect(hints.reference == nil)
+        hints.touch(); hints.read(); await hints.settle()
+        #expect(hints.marks.map(\.note.id) == ["title"])
+    }
+
+    @Test func whileAFreshPageSettlesItsReadsAreGivenNoReference() async throws {
+        // A page still laying itself out moves under its marks by itself: no move is told until they show steady.
+        var given: [PageReference?] = []
+        let order: [CGFloat] = [0, 600, 600]
+        let hints = hints({ Self.pageB(scrolled: order[min($0, order.count) - 1]) }, given: { given.append($0) })
+        hints.retryDelays = [0.02, 0.02, 0.02]
+        hints.arrive(scene(), notes: [Lamp.titleNote(near: nil)])
+        for _ in 0..<100 where given.count < 2 { try await Task.sleep(nanoseconds: 20_000_000) }
+        await hints.settle()
+        #expect(given.count >= 2)
+        #expect(given.prefix(2).allSatisfy { $0 == nil })
+        #expect(hints.marks.map(\.note.id) == ["title"])
+        #expect(hints.reference == Self.reference(Self.pageB(scrolled: 600)))
+    }
 }
