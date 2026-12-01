@@ -42,6 +42,9 @@ final class WandController {
     /// The scene (for anchors) and the notes on it, asked when the pen is picked up.
     var sceneProvider: (() -> ScreenContext?)?
     var notesProvider: ((ScreenContext?) -> [StickyNote])?
+    /// Where the page in front's things were when its hints last showed steady, from the hints shown by themselves;
+    /// nil when they aren't on this page (hints off).
+    var pageReference: (() -> PageReference?)?
     /// Reads the page in a browser, by its bundle id, for a hint being written; called off the main thread.
     var readPage: @Sendable (_ bundleID: String) -> PageSnapshot? = { PageReader.read(bundleID: $0) }
     var author: () -> String = { NSFullUserName() }
@@ -215,11 +218,12 @@ final class WandController {
         guard !notes.isEmpty else { return }
         if let bundle = scene?.bundleID, ContextWatcher.browserBundles.contains(bundle) {
             let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? 0
+            let reference = pageReference?()
             Task { [weak self] in
                 let page = await Task.detached(priority: .userInitiated) { PageReader.read(bundleID: bundle) }.value
                 guard let self, self.isActive || self.isShowingNotes else { return }
                 var result: (placed: [PlacedNote], missing: [StickyNote], below: [StickyNote]) =
-                    page.map { Self.place(notes, page: $0, primaryMaxY: primaryMaxY) } ?? ([], notes, [])
+                    page.map { Self.place(notes, page: $0, primaryMaxY: primaryMaxY, since: reference) } ?? ([], notes, [])
                 if result.placed.contains(where: \.predicted) {
                     let marks = result.placed
                     result.placed = await Task.detached(priority: .userInitiated) { Self.snapped(marks, bundleID: bundle, primaryMaxY: primaryMaxY) }.value
@@ -296,10 +300,15 @@ final class WandController {
     /// a nameless one sat next to, then by the spot kept for it. Of several controls by one name, the one nearest
     /// where the note's control was in the window. With its name nowhere, on the one control named as the hint's but
     /// for the item's own name. Last, on the one control whose name differs from the hint's only in a count. A note whose control isn't on the page is left out rather than stuck somewhere wrong.
-    static func place(_ notes: [StickyNote], page: PageSnapshot, primaryMaxY: CGFloat)
+    /// With a reference, where the page's things were when its hints last showed steady (`HintsController`), a hint
+    /// that would only be guessed at its spot is left out once the page moved since: the spot is a place in the
+    /// window, not on the page. A reference for another page counts as none.
+    static func place(_ notes: [StickyNote], page: PageSnapshot, primaryMaxY: CGFloat, since reference: PageReference? = nil)
         -> (placed: [PlacedNote], missing: [StickyNote], below: [StickyNote]) {
         func appKit(_ frame: CGRect) -> NSRect { NSRect(x: frame.minX, y: primaryMaxY - frame.maxY, width: frame.width, height: frame.height) }
         var placed: [PlacedNote] = [], missing: [StickyNote] = [], below: [StickyNote] = []
+        // Worked out only for a hint that would be guessed at its spot.
+        lazy var moved = reference.map { $0.key == page.key && PageReference.moved(from: $0, to: page) } ?? false
         for note in notes {
             let anchor = note.anchor
             let spot = anchor.spot(in: page.windowFrame)
@@ -361,6 +370,9 @@ final class WandController {
             // checked as any predicted mark is. On text only with a neighbour kept: without one it may be an older
             // pen's, on the words inside a button.
             if found == nil, anchor.label == nil || (anchor.isOnTheItemsName && (anchor.role != "AXStaticText" || anchor.near != nil)), let spot {
+                // The spot is a place in the window, not on the page: once the page moved since its hints showed
+                // steady, whatever sits there now is not the hint's control (#179).
+                if moved { missing.append(note); continue }
                 found = spot
                 predicted = true
             }

@@ -25,6 +25,8 @@ final class HintsController {
         var loading = false
         /// The hints a click on the page would show (`WandController.showing`); nil, the marks' own.
         var shown: [StickyNote]? = nil
+        /// Where this read found the page's things, to tell later reads how far the page moved.
+        var reference: PageReference? = nil
     }
 
     /// Hints show by themselves (Settings, and Noteling's menu).
@@ -33,9 +35,10 @@ final class HintsController {
     var shows = true
     /// The pen is up, or the hints are shown by hand: nothing is drawn twice.
     var suppressed: () -> Bool = { false }
-    /// Reads the page in front and places the hints on it. The app reads the browser's page, or the window's
-    /// Accessibility tree, off the main thread; tests hand in a page of their own.
-    var reader: (ScreenContext, [StickyNote]) async -> Reading? = HintsController.readFront
+    /// Reads the page in front and places the hints on it, given where the page's things were when its marks last
+    /// showed steady (nil while it settles). The app reads the browser's page, or the window's Accessibility tree,
+    /// off the main thread; tests hand in a page of their own.
+    var reader: (ScreenContext, [StickyNote], PageReference?) async -> Reading? = HintsController.readFront
     /// Told how many marks were placed of how many hints, each time the page is read.
     var onPlaced: ((_ placed: Int, _ of: Int) -> Void)?
     /// Told, after each read of the page, the hints a click on it would show, for the bubble's glance; with hints
@@ -59,6 +62,9 @@ final class HintsController {
     /// While a fresh page is still settling, the marks of the last look, not yet shown; nil once the page held still.
     /// A page just come, or loading again where it had finished, holds its marks until two looks agree.
     private var settling: [Mark]?
+    /// Where the page's things were when its marks last showed steady: a later read leaves out a hint only guessed at
+    /// its spot in the window once the page moved since. The pen reads it too, for the same page.
+    private(set) var reference: PageReference?
     /// The last reading said the page was still loading.
     private var loading = false
     /// How many marks the last report said were placed; nil before the first.
@@ -120,6 +126,7 @@ final class HintsController {
         windowFrame = nil
         focus = nil
         settling = nil
+        reference = nil
         loading = false
         for panel in panels { panel.orderOut(nil) }
         panels = []
@@ -164,7 +171,7 @@ final class HintsController {
         let generation = generation
         current = Task { [weak self] in
             guard let self else { return }
-            let reading = await self.reader(scene, notes)
+            let reading = await self.reader(scene, notes, nil)
             guard !Task.isCancelled, generation == self.generation else { return }
             self.current = nil
             self.onShown?(reading.map { $0.shown ?? $0.marks.map(\.note) } ?? [])
@@ -181,7 +188,7 @@ final class HintsController {
         touched = false
         current = Task { [weak self] in
             guard let self, let scene = self.scene else { return }
-            let reading = await self.reader(scene, self.notes)
+            let reading = await self.reader(scene, self.notes, self.settling == nil ? self.reference : nil)
             guard !Task.isCancelled, generation == self.generation else { return }
             self.current = nil
             self.took(reading)
@@ -213,8 +220,11 @@ final class HintsController {
         }
         // A page loading again where it had finished is a new document, a reload or another page at the address:
         // its marks are held like a fresh page's.
-        if settling == nil, loading, !self.loading { settling = [] }
+        if settling == nil, loading, !self.loading { settling = []; reference = nil }
         self.loading = loading
+        // While the page settles its marks aren't steady yet: each look's page is the reference, the one the marks
+        // show steady on is kept.
+        if settling != nil || reference == nil, let taken = reading?.reference { reference = taken }
         let before = settling ?? self.marks   // the last look: the one held while the page settles, else the one shown
         let moved = marks != before
         if let previous = settling {
@@ -393,12 +403,12 @@ final class HintsController {
 
     /// The page in the browser in front, read off the main thread, or any other app's window from its Accessibility
     /// tree; the hints placed on it as the pen places them.
-    static func readFront(_ scene: ScreenContext, _ notes: [StickyNote]) async -> Reading? {
+    static func readFront(_ scene: ScreenContext, _ notes: [StickyNote], _ reference: PageReference?) async -> Reading? {
         let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? 0
         let bundle = scene.bundleID
         if ContextWatcher.browserBundles.contains(bundle) {
             guard let page = await Task.detached(priority: .utility, operation: { PageReader.read(bundleID: bundle) }).value else { return nil }
-            var (reading, marks) = Self.reading(notes, page: page, primaryMaxY: primaryMaxY)
+            var (reading, marks) = Self.reading(notes, page: page, primaryMaxY: primaryMaxY, since: reference)
             if marks.contains(where: \.predicted) {
                 // A hint on a control with no name, placed by where the control should be: the live page says what is there.
                 marks = await Task.detached(priority: .utility, operation: { WandController.snapped(marks, bundleID: bundle, primaryMaxY: primaryMaxY) }).value
@@ -413,13 +423,14 @@ final class HintsController {
 
     /// A browser's page as read, with the hints placed on it as the pen places them, before a mark placed by where
     /// its control should be is checked on the live page; and the pen's marks, to check.
-    static func reading(_ notes: [StickyNote], page: PageSnapshot, primaryMaxY: CGFloat) -> (Reading, [WandController.PlacedNote]) {
-        let placed = WandController.place(notes, page: page, primaryMaxY: primaryMaxY)
+    static func reading(_ notes: [StickyNote], page: PageSnapshot, primaryMaxY: CGFloat,
+                        since reference: PageReference? = nil) -> (Reading, [WandController.PlacedNote]) {
+        let placed = WandController.place(notes, page: page, primaryMaxY: primaryMaxY, since: reference)
         let window = page.windowFrame.map { NSRect(x: $0.minX, y: primaryMaxY - $0.maxY, width: $0.width, height: $0.height) }
         let shown = WandController.showing(placed: placed.placed.map(\.note), unplaced: placed.missing + placed.below,
                                            below: Set(placed.below.map(\.id)), window: window)
         return (Reading(marks: placed.placed.map { Mark(note: $0.note, frame: $0.frame) }, pageURL: page.url, missing: placed.missing.count,
-                        notFound: placed.missing, loading: page.loading, shown: shown), placed.placed)
+                        notFound: placed.missing, loading: page.loading, shown: shown, reference: PageReference.of(page)), placed.placed)
     }
 
     /// Another app's window from its Accessibility tree, with the hints placed on it as the pen places them.

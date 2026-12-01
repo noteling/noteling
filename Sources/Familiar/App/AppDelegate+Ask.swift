@@ -302,6 +302,7 @@ extension AppDelegate {
         wand.canShare = { [weak self] in !(self?.config.toolsRepo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
         wand.onShare = { [weak self] note in self?.shareHint(note) }
         hints.enabled = config.autoHints
+        wand.pageReference = { [weak self] in self?.hints.reference }
         hints.suppressed = { [weak self] in (self?.wand.isActive ?? false) || (self?.wand.isShowingNotes ?? false) }
         hints.onPlaced = { [weak self] placed, of in self?.notesUsage.record("hints", counts: ["placed": placed, "of": of]) }
         hints.onShown = { [weak self] shown in self?.assistant.hintsShown = shown }

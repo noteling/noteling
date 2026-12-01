@@ -109,7 +109,7 @@ struct GlanceShownTests {
         hints.shows = false
         hints.enabled = enabled
         hints.retryDelays = []
-        hints.reader = { _, notes in
+        hints.reader = { _, notes, _ in
             reads()
             return HintsController.reading(notes, page: Self.submitAndSave, primaryMaxY: Self.top).0
         }
