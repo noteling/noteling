@@ -24,7 +24,7 @@ struct HintsTests {
     private func controller(_ reading: @escaping (ScreenContext, [StickyNote]) async -> HintsController.Reading?) -> HintsController {
         let controller = HintsController()
         controller.shows = false
-        controller.reader = reading
+        controller.reader = { scene, notes, _ in await reading(scene, notes) }
         controller.retryDelays = []   // no looks to see the page settle: the marks go on at the first read; the tests of the looks set their own
         return controller
     }
