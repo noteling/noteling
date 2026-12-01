@@ -433,7 +433,7 @@ enum PageReader {
         "company.thebrowser.Browser", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
     ]
     /// The browsers whose page trees are built only while an assistive app is said to listen: Chromium's and Firefox.
-    static let treeWhenListened: Set<String> = chromium   // STUB: Firefox not yet
+    static let treeWhenListened: Set<String> = chromium.union(["org.mozilla.firefox"])
 
     /// The page in front: the frontmost app's window, when that app is a browser.
     static func readFrontmost(budget: PageWalk.Budget = PageWalk.Budget()) -> PageSnapshot? {

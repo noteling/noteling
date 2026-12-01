@@ -108,6 +108,7 @@ final class HintsController {
         guard enabled else { look(scene, notes: notes); return }
         self.scene = scene
         self.notes = notes
+        heldBrowser = browserHold.hold(scene.bundleID)   // once for the page, before its first read
         retries = 0
         reported = nil
         settling = []   // nothing shown until two looks agree
@@ -137,6 +138,7 @@ final class HintsController {
         loading = false
         for panel in panels { panel.orderOut(nil) }
         panels = []
+        if let pid = heldBrowser { heldBrowser = nil; browserHold.release(pid) }
     }
 
     /// The scene in front and its hints, whatever changed: the page, a hint kept or removed, the team's tools updated.
@@ -176,9 +178,12 @@ final class HintsController {
     /// show. A page left meanwhile drops it.
     private func look(_ scene: ScreenContext, notes: [StickyNote]) {
         let generation = generation
+        let held = browserHold.hold(scene.bundleID)   // for this one read only; let go even if the page is left meanwhile
+        let hold = browserHold
         current = Task { [weak self] in
+            let reading = await self?.reader(scene, notes, nil)
+            if let held { hold.release(held) }
             guard let self else { return }
-            let reading = await self.reader(scene, notes, nil)
             guard !Task.isCancelled, generation == self.generation else { return }
             self.current = nil
             self.onShown?(reading.map { $0.shown ?? $0.marks.map(\.note) } ?? [])
