@@ -52,15 +52,21 @@ enum ReadPageCommand {
     /// The page in `app`, holding a Chromium browser's page tree on first. A browser held only now may still show an
     /// empty page for a moment; it is told again and read again meanwhile, as a tour step does.
     static func read(_ app: NSRunningApplication, with browser: Browser) -> PageSnapshot? {
+        readHeld(app, with: browser).page
+    }
+
+    /// `read`, and whether this call newly held the browser (`fresh`): false when its page tree was already on, so
+    /// the page was read once with no time to build.
+    static func readHeld(_ app: NSRunningApplication, with browser: Browser) -> (page: PageSnapshot?, fresh: Bool) {
         let fresh = browser.hold(app)
         var page = browser.read(app)
-        guard fresh else { return page }
+        guard fresh else { return (page, fresh) }
         for _ in 0..<buildTries where page?.elements.isEmpty != false {
             browser.wait(buildPause)
             browser.nudge(app)
             page = browser.read(app)
         }
-        return page
+        return (page, fresh)
     }
 
     /// What `--read-page` prints for `page`. By default only counts, so a check run by anyone, or by an agent, never
