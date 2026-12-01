@@ -162,8 +162,6 @@ enum PageWalk {
         return words
     }
 
-    /// The page under a browser window, or nil when the window shows none. `viewport` is the window's frame; what is
-    /// on screen is what falls inside both it and the page.
     /// A walk of a window that held still: what the walk found, the window's frame, and whether the window moved.
     struct Held {
         var result: Result?
@@ -186,6 +184,8 @@ enum PageWalk {
         return Held(result: result, windowFrame: after, windowMoved: after != before)
     }
 
+    /// The page under a browser window, or nil when the window shows none. `viewport` is the window's frame; what is
+    /// on screen is what falls inside both it and the page.
     static func read<N: PageNode>(window: N, viewport: CGRect?, budget: Budget = Budget(), now: () -> Date = Date.init) -> Result? {
         let deadline = now().addingTimeInterval(budget.seconds)
         let (found, tabs) = webAreas(under: window, limit: budget.chrome)
