@@ -26,17 +26,31 @@ struct PageReference: Equatable {
     static func name(_ role: String, _ label: String) -> String { role + "\u{1F}" + label }
 
     /// The things of the page's document named once on it, by role and name, with their tops below the window's top;
-    /// none for a page with no window.
+    /// none for a page with no window. A thing whose top is on the top or bottom edge of the part of the page in view
+    /// is left out: Chrome puts a thing out of view there, so it stays put when the page moves (#190). With no frame
+    /// for the page's document, no edge is known and every thing counts.
     static func tops(of page: PageSnapshot) -> [String: CGFloat] {
         guard let window = page.windowFrame else { return [:] }
-        var tops: [String: CGFloat] = [:], twice: Set<String> = []
+        let area = page.documents.first?.frame.map { window.intersection($0) }.flatMap { $0.isNull || $0.isEmpty ? nil : $0 }
+        // Every copy of a name counts toward its being named twice, on an edge or not; only then are the ones on an
+        // edge left out, so a name whose one copy is on an edge isn't counted either.
+        var tops: [String: CGFloat] = [:], twice: Set<String> = [], edged: Set<String> = []
         for element in page.elements where element.document == 0 {
             guard let label = element.label, !label.isEmpty, let frame = element.frame else { continue }
             let name = name(element.role, label)
             if tops[name] != nil || twice.contains(name) { tops[name] = nil; twice.insert(name); continue }
             tops[name] = frame.minY - window.minY
+            if let area, onEdge(frame.minY, of: area) { edged.insert(name) }
         }
-        return tops
+        return tops.filter { !edged.contains($0.key) }
+    }
+
+    /// How near a top must be to an edge of the part of the page in view to count as on it.
+    static let edgeTolerance: CGFloat = 0.5
+
+    /// A top on the top or bottom edge of the part of the page in view.
+    static func onEdge(_ top: CGFloat, of area: CGRect) -> Bool {
+        abs(top - area.minY) <= edgeTolerance || abs(top - area.maxY) <= edgeTolerance
     }
 
     /// How far the page scrolled down since the reference (up is negative): the middle of how far each thing found
