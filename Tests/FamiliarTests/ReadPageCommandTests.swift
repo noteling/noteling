@@ -63,7 +63,7 @@ struct ReadPageCommandTests {
         var said: [String] = []
         _ = ReadPageCommand.run(["--read-page"], browser: Self.browser(told, pages: [Self.empty, Self.empty, Self.shop]),
                                 print: { said.append($0) })
-        #expect(told.reads == 3 && told.nudges == 2 && told.waits == 2 && told.settles == 1)
+        #expect(told.reads == 3 && told.nudges == 0 && told.waits == 2 && told.settles == 1)
         #expect(said.last?.hasPrefix("2 things read") == true)
     }
 
@@ -72,6 +72,34 @@ struct ReadPageCommandTests {
         _ = ReadPageCommand.run(["--read-page"], browser: Self.browser(told, pages: [Self.empty]), print: { _ in })
         #expect(told.reads == 1 + ReadPageCommand.buildTries && told.settles == 1)
         #expect(Double(told.waits) * ReadPageCommand.buildPause <= 5)
+    }
+
+    /// Telling a browser held just now again, between tries, set it building its page over from the start: on a fresh
+    /// Chrome no try ever saw the page (glance C, 2026-12-01). The hold is said once and the page is left to build.
+    @Test func aBrowserHeldJustNowIsNotToldAgainWhileItBuilds() {
+        let told = Told()
+        _ = ReadPageCommand.run(["--read-page"], browser: Self.browser(told, pages: [Self.empty, Self.empty, Self.empty, Self.shop]),
+                                print: { _ in })
+        #expect(told.holds == 1 && told.nudges == 0 && told.reads == 4)
+    }
+
+    /// A page that takes a few seconds to build still comes back: the eighth read, three and a half seconds in.
+    @Test func aPageBuiltOnTheEighthReadIsReturned() {
+        let told = Told()
+        let pages: [PageSnapshot?] = Array(repeating: Self.empty, count: 7) + [Self.shop]
+        let held = ReadPageCommand.readHeld(NSRunningApplication.current, with: Self.browser(told, pages: pages))
+        #expect(held.fresh && held.page?.elements.count == 2)
+        #expect(told.reads == 8 && told.waits == 7 && told.nudges == 0)
+    }
+
+    /// A page that never builds is waited for five seconds in all, not less: a slow page gets the whole time.
+    @Test func aPageThatNeverBuildsIsWaitedForFiveSeconds() {
+        let told = Told()
+        var waited: TimeInterval = 0
+        var browser = Self.browser(told, pages: [Self.empty])
+        browser.wait = { waited += $0 }
+        _ = ReadPageCommand.readHeld(NSRunningApplication.current, with: browser)
+        #expect(abs(waited - 5) < 0.001 && told.nudges == 0)
     }
 
     @Test func aBrowserAlreadyOnIsReadOnce() {

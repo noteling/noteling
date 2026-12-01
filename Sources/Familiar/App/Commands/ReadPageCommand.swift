@@ -15,6 +15,7 @@ enum ReadPageCommand {
         var app: (_ bundle: String?) -> NSRunningApplication?
         /// Says an assistive app is listening; true when this call newly holds the browser.
         var hold: (NSRunningApplication) -> Bool
+        /// Tells a held browser again. A read never does now (see `readHeld`); kept so a test can count that it isn't.
         var nudge: (NSRunningApplication) -> Void
         var read: (NSRunningApplication) -> PageSnapshot?
         /// Takes back every hold at once: nothing is left running to do it later.
@@ -46,11 +47,12 @@ enum ReadPageCommand {
             : host.contains("service-now") || page.key?.path.hasSuffix(".do") == true ? "servicenow" : "other"
     }
 
-    /// How long a browser held just now gets to build its page: `--find-step` looks for up to five seconds.
-    static let buildTries = 6, buildPause: TimeInterval = 0.5
+    /// How long a browser held just now gets to build its page: up to five seconds, as `--find-step` looks.
+    static let buildTries = 10, buildPause: TimeInterval = 0.5
 
     /// The page in `app`, holding a Chromium browser's page tree on first. A browser held only now may still show an
-    /// empty page for a moment; it is told again and read again meanwhile, as a tour step does.
+    /// empty page for a moment; it is read again meanwhile, but not told again: telling Chrome again while it builds
+    /// set it building over from the start, so a fresh Chrome's first page never came (glance C, 2026-12-01).
     static func read(_ app: NSRunningApplication, with browser: Browser) -> PageSnapshot? {
         readHeld(app, with: browser).page
     }
@@ -63,7 +65,6 @@ enum ReadPageCommand {
         guard fresh else { return (page, fresh) }
         for _ in 0..<buildTries where page?.elements.isEmpty != false {
             browser.wait(buildPause)
-            browser.nudge(app)
             page = browser.read(app)
         }
         return (page, fresh)
