@@ -84,9 +84,11 @@ struct FindVisibleCountTests {
         let exact = HeadlessClickTests.prepare(Self.shop([Self.button("Add to cart", Self.shown, visible: true),
                                                           Self.button("Add to cart", Self.hidden, visible: false)]))
         #expect(exact.find?.visible == 1)
-        let alike = HeadlessClickTests.prepare(Self.shop([Self.button("Add to cart – Bananas", Self.shown, visible: true)]))
+        let alike = HeadlessClickTests.prepare(Self.shop([Self.button("Add to cart – Bananas", Self.shown, visible: true),
+                                                          Self.button("Add to cart – Milk", Self.hidden, visible: false)]))
         #expect(alike.find?.match == "alike")
         #expect(alike.find?.hits.isEmpty == true)
+        #expect(alike.find?.count == 2)
         #expect(alike.find?.visible == 1)
     }
 }
