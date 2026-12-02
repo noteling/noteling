@@ -142,6 +142,20 @@ struct TruncatedRescueTests {
         #expect(partway.placed.isEmpty)
     }
 
+    @Test func aLikeNameIsNotTakenForAHintWithNoMarkOnAPageThatArrivedScrolled() {
+        // #224: a hint with no at-top mark goes as one kept at the top; on a page scrolled down (its own things on
+        // the top edge), the spot isn't the hint's place.
+        let edge = (0..<PageReference.fewest).map { Self.element("AXLink", "Gone \($0)", CGRect(x: 400, y: Self.web.minY, width: 80, height: 1)) }
+        let scrolled = Self.page(Self.urlA, extra: [Self.copy("Bananas")] + edge)
+        #expect(PageReference.atTop(scrolled) == false)
+        let note = Self.note(pagesLike: true, atTop: nil)
+        let after = Self.run([note], page: scrolled) { _, _, role, _ in Self.element(role, Self.nameA, Self.buttonA) }
+        #expect(after.placed.isEmpty)
+        // At its top: taken, as for a hint kept at the top.
+        let top = Self.run([note], page: Self.page(Self.urlA, extra: [Self.copy("Bananas")])) { _, _, role, _ in Self.element(role, Self.nameA, Self.buttonA) }
+        #expect(top.placed.map(\.note.id) == ["atc"])
+    }
+
     @Test func aVisibleCopyForAnotherItemOnAMovedPageIsNotTaken() {
         // T13
         let page = Self.page(Self.urlA, extra: [Self.copy("Bananas")])
