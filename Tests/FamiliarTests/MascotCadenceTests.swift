@@ -24,8 +24,10 @@ struct MascotCadenceTests {
 
     final class Setting { var reduceMotion = false }
 
+    /// Private centers only: a real Mac lock or display sleep mid-test must not stop a tick (#205 follow-up F1).
     private func clock(_ ticks: Ticks, _ setting: Setting = Setting(), center: NotificationCenter = NotificationCenter()) -> MascotClock {
-        MascotClock(makeTick: ticks.factory(), readReduceMotion: { setting.reduceMotion }, center: center, blinks: false)
+        MascotClock(makeTick: ticks.factory(), readReduceMotion: { setting.reduceMotion }, center: center,
+                    lockCenter: NotificationCenter(), blinks: false)
     }
 
     private let nonIdle: [MascotMood] = MascotMood.allCases.filter { $0 != .idle }
