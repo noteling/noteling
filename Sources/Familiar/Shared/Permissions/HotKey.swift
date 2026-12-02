@@ -142,16 +142,6 @@ final class PenHotKey {
     init(register: @escaping Register) { self.register = register }
 
     func change(to setting: String) -> Change {
-        // STUB (today's behaviour): the old key goes first, nothing is said.
-        current?.unregister(); current = nil; currentKey = nil; inEffect = nil
-        let spec = HotKey.spec(setting)
-        guard let (code, mods) = HotKey.parse(spec) else { return Change(outcome: .cantUse, inEffect: nil, message: nil) }
-        guard let new = register(code, mods) else { return Change(outcome: .refused, inEffect: nil, message: nil) }
-        current = new; currentKey = (code, mods); inEffect = spec
-        return Change(outcome: .registered, inEffect: spec, message: nil)
-    }
-
-    func fixedChange(to setting: String) -> Change {
         let spec = HotKey.spec(setting)
         let keeps = inEffect.map { "the pen keeps \(HotKey.label($0))" } ?? "the pen has no hotkey"
         guard let (code, mods) = HotKey.parse(spec) else {

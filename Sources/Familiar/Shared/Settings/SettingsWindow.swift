@@ -274,8 +274,7 @@ final class SettingsModel: ObservableObject {
     /// Why the pen hotkey in the form can't be used, in plain words; nil when it can (empty means the default).
     static func hotkeyProblem(_ setting: String) -> String? {
         let spec = HotKey.spec(setting)
-        guard HotKey.parse(spec) == nil || true else { return nil }   // STUB: no check
-        return nil
+        guard HotKey.parse(spec) == nil else { return nil }
         return "\"\(spec)\" can't be used as the pen hotkey. Use control, option, command or shift with a letter, a digit, "
             + "space, return, tab, escape, F1–F12, ` / or . — for example control+option+space. Nothing was saved."
     }

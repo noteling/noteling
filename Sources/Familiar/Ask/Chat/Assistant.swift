@@ -208,7 +208,7 @@ final class Assistant: ObservableObject {
     private var toldSettingsProblem = false
 
     /// The pen's key as the pad and bubble name it ("⌃⌥Space" by default), from the settings in effect.
-    var hotkeyLabel: String { "⌃⌥Space" }   // STUB: the pad named the default
+    var hotkeyLabel: String { HotKey.label(config.hotkey) }
 
     /// Desktop work began on the request: the chat keeps the request and says the work is in the background, so the
     /// result has a place to land and the person knows they can follow up here. The task window shows the progress; the

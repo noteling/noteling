@@ -354,8 +354,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// The pen item's title, with the key in effect.
-    static func penMenuTitle(_ hotkey: String) -> String { "Point the Pen   ⌃⌥Space" }   // STUB
-    static func watchMenuTitle(watching: Bool, hotkey: String) -> String { watching ? "Stop Watching   ⌃⌥Space" : "Watch Me" }   // STUB
+    static func penMenuTitle(_ hotkey: String) -> String { "Point the Pen   \(HotKey.label(hotkey))" }
+    static func watchMenuTitle(watching: Bool, hotkey: String) -> String { watching ? "Stop Watching   \(HotKey.label(hotkey))" : "Watch Me" }
 
     // MARK: the app's life
 

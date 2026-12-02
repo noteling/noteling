@@ -502,7 +502,7 @@ struct BubbleView: View {
 
     /// The footer's words for the pen's key, with the key in effect.
     static func footerKeyWords(watching: Bool, working: Bool, hotkey: String) -> String {
-        watching ? "⌃⌥Space stop watching" : working ? "⌃⌥Space stop" : "⌃⌥Space pen"   // STUB
+        watching ? "\(hotkey) stop watching" : working ? "\(hotkey) stop" : "\(hotkey) pen"
     }
 
     private var footer: some View {
