@@ -119,6 +119,17 @@ struct SettingsAPIKeyFieldTests {
         #expect(model.apiKey == "typed-key")
     }
 
+    @Test func aKeyTypedInThePackFieldMovesToTheAPIField() async throws {
+        let (packs, jobs, root) = try await Self.needers()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = Self.model(Store([Self.key: "old-key"]))
+        model.load(config: Self.config("claudeCode"), packs: packs, jobs: jobs)
+        if let i = model.packSecrets.firstIndex(where: { $0.id == Self.key }) { model.packSecrets[i].value = "pack-typed" }
+        model.connectionMode = "api"
+        #expect(model.apiKey == "pack-typed")
+        #expect(!model.packSecrets.map(\.id).contains(Self.key))
+    }
+
     @Test func withTheTeamsGatewayThePackFieldStays() async throws {
         let (packs, jobs, root) = try await Self.needers()
         defer { try? FileManager.default.removeItem(at: root) }
