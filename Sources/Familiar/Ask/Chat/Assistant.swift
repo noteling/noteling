@@ -1090,7 +1090,9 @@ final class Assistant: ObservableObject {
         // The answer shows on the pad as it is written (when the connection can), at most about twelve times a second.
         // Not yet for a turn that may control the computer: its work moves to the task screen.
         let streams = controlAllowed ? nil : client as? StreamsText
-        let writing = PartialText { [weak self] text in self?.showWriting(text) }
+        // Taken now: a Clear (or a change of connection) while it writes makes what comes after belong to a gone turn.
+        let turn = captureGeneration
+        let writing = PartialText { [weak self] text in self?.showWriting(text, turn: turn) }
         writingID = nil
         firstWordsAt = nil
         streams?.onText = { text in writing.put(text) }
@@ -1248,9 +1250,10 @@ final class Assistant: ObservableObject {
         Log.info("[chat] turn=\(diagnosticTurnID?.uuidString ?? "none") phase=\(phase.rawValue) messages=\(transcript.count) bytes=\(characters) longest=\(longest) lines=\(lines) notes=\(Note.group(transcript).count) tabs=\(suggestions.count) busy=\(chatBusy) size=\(Int(shell.cardSize.width))x\(Int(shell.cardSize.height))")
     }
 
-    /// The answer so far on the pad, while it is being written: never the Suggestions line, even half written.
-    private func showWriting(_ text: String) {
-        guard chatBusy, !backgroundTaskRunning else { return }
+    /// The answer so far on the pad, while it is being written: never the Suggestions line, even half written. Nothing
+    /// from a turn the pad has been cleared of since it was sent.
+    private func showWriting(_ text: String, turn: Int) {
+        guard turn == captureGeneration, chatBusy, !backgroundTaskRunning else { return }
         let shown = Self.writingText(text)
         guard !shown.isEmpty else { return }   // a new round starts empty: keep what is there until it writes
         if firstWordsAt == nil { firstWordsAt = Date() }
