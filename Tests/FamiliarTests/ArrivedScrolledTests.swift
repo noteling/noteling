@@ -123,9 +123,13 @@ struct ArrivedScrolledTests {
         #expect(Self.guessed(Self.spotNote(atTop: true), on: Self.page()))
     }
 
-    @Test func anOlderHintIsJudgedByThePageAlone() {
+    @Test func anOlderHintIsGuessedAsBefore() throws {
+        // Kept before the pen knew, or its look didn't say: as #179 has it, whatever the page's top.
         #expect(Self.guessed(Self.spotNote(atTop: nil), on: Self.page()))
-        #expect(!Self.guessed(Self.spotNote(atTop: nil), on: Self.page(scrolled: 600)))
+        #expect(Self.guessed(Self.spotNote(atTop: nil), on: Self.page(scrolled: 600)))
+        let ref = try #require(PageReference.of(Self.page()))
+        #expect(Self.guessed(Self.spotNote(atTop: nil), on: Self.page(scrolled: 4), since: ref))
+        #expect(!Self.guessed(Self.spotNote(atTop: nil), on: Self.page(scrolled: 300), since: ref))
     }
 
     @Test func withoutTheDocumentsFrameTheGuessIsDrawnAsToday() {
@@ -165,7 +169,8 @@ struct ArrivedScrolledTests {
         // Its reference was taken scrolled: not moved since, and still not the hint's place.
         let ref = try #require(PageReference.of(Self.page(scrolled: 600)))
         #expect(!Self.guessed(Self.spotNote(atTop: true), on: Self.page(scrolled: 600), since: ref))
-        #expect(!Self.guessed(Self.spotNote(atTop: nil), on: Self.page(scrolled: 600), since: ref))
+        // An older hint goes as before: not moved since, drawn.
+        #expect(Self.guessed(Self.spotNote(atTop: nil), on: Self.page(scrolled: 600), since: ref))
     }
 
     @Test func scrollingUpToTheTopOfAPageThatArrivedScrolledBringsTheGuess() throws {
@@ -300,6 +305,27 @@ struct ArrivedScrolledTests {
         #expect(try #require(pen(Self.scan(scrolled: 0)).anchor(for: circle())).atTop == true)
         #expect(try #require(pen(Self.scan(scrolled: 9)).anchor(for: circle())).atTop == false)
         #expect(try #require(pen(Self.scan(scrolled: 9, complete: false)).anchor(for: circle())).atTop == nil)
+    }
+
+    @Test func aHintKeptWhenTheLookWasCutShortIsGuessedAsBefore() throws {
+        let anchor = try #require(pen(Self.scan(scrolled: 9, complete: false)).anchor(for: circle()))
+        #expect(anchor.atTop == nil)
+        let note = StickyNote(id: "picture", anchor: anchor, kind: "tip", text: "t", by: "David", at: "2026-12-02", confirmed: "2026-12-02")
+        #expect(Self.guessed(note, on: Self.page(scrolled: 600)))
+    }
+
+    @Test func aHintKeptAfterAScrollUnderThePenSaysScrolled() throws {
+        // The pen looked at the page at its top; it was scrolled before the hint was kept.
+        let p = pen(Self.scan(scrolled: 0))
+        #expect(try #require(p.anchor(for: circle())).atTop == true)
+        p.scanWindow = { Self.scan(scrolled: 9) }
+        #expect(try #require(p.anchor(for: circle())).atTop == false)
+        var target = circle()
+        target.region = nil
+        target.element = AXElementInfo(role: "AXImage", title: nil, value: nil, frame: NSRect(x: 100, y: 350, width: 100, height: 100), domID: nil)
+        #expect(try #require(p.anchor(for: target)).atTop == false)
+        p.scanWindow = { Self.scan(scrolled: 0) }
+        #expect(try #require(p.anchor(for: target)).atTop == true)
     }
 
     @Test func aNamelessControlKeepsItToo() throws {

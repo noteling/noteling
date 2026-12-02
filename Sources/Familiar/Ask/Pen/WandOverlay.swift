@@ -96,7 +96,8 @@ final class WandController {
     private(set) var sceneNotes: [StickyNote] = []
     private(set) var placed: [PlacedNote] = []
     private var scan: AXScan.Result?
-    /// The front window's controls, read once for the pen's time up; a fixture in tests.
+    /// The front window's controls, read once for the pen's time up, and afresh when a hint on a page is kept; a
+    /// fixture in tests.
     var scanWindow: () -> AXScan.Result = { AXScan.frontmostWindow() }
     /// Panels showing notes only, after the badge was clicked, and what puts them away.
     private var shown: [WandPanel] = []
@@ -738,7 +739,8 @@ final class WandController {
         if let region = target.region {
             guard let wf = target.windowFrame else { return nil }
             a.rect = NoteAnchor.fractions(of: region, in: wf)
-            if a.page != nil { a.atTop = ensureScan().atTop }
+            // A fresh look, not the pen's own: the page may have scrolled since the pen came up.
+            if a.page != nil { a.atTop = scanWindow().atTop }
             return a
         }
         guard let e = target.element, !e.isSecure else { return nil }
@@ -752,8 +754,9 @@ final class WandController {
         if let f = e.frame, let wf = target.windowFrame { a.rect = NoteAnchor.fractions(of: f, in: wf) }
         if let label = e.anchorLabel { a.label = String(label.prefix(120)); return a }
         guard a.rect != nil else { return nil }
-        // A control with no name is guessed at its spot on a later visit: whether the page was at its top goes with it.
-        if a.page != nil { a.atTop = ensureScan().atTop }
+        // A control with no name is guessed at its spot on a later visit: whether the page was at its top goes with it,
+        // from a fresh look (the pen's own may be from before a scroll).
+        if a.page != nil { a.atTop = scanWindow().atTop }
         return a
     }
 
