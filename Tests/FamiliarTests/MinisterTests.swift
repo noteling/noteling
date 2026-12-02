@@ -627,4 +627,18 @@ struct MinisterTests {
 
         func remove() { try? FileManager.default.removeItem(at: root) }
     }
+
+    // #241: both turns say what time it is now, in the person's zone, so "close" and `until` have something to go by.
+    @Test func bothPromptsSayTheTimeNowWithItsOffset() {
+        let york = TimeZone(identifier: "America/New_York")!
+        let india = TimeZone(identifier: "Asia/Kolkata")!
+        let triage = MinisterPrompt.triage([], descriptions: [:], matters: [], now: at, zone: york)
+        #expect(triage.contains("Now: 2026-09-21T10:13:20-04:00\n"))
+        let matter = Matter(id: "m-1", findings: [], state: .open, jobName: "Stuck orders", byline: nil, createdAt: at, updatedAt: at)
+        let compose = MinisterPrompt.compose(matter, findings: [], descriptions: [:], notes: nil, now: at, zone: india)
+        #expect(compose.contains("Now: 2026-09-21T19:43:20+05:30\n"))
+        // The line follows the now it is given, not the clock.
+        let later = MinisterPrompt.compose(matter, findings: [], descriptions: [:], notes: nil, now: at.addingTimeInterval(3600), zone: york)
+        #expect(later.contains("Now: 2026-09-21T11:13:20-04:00\n"))
+    }
 }

@@ -96,7 +96,7 @@ enum MinisterPrompt {
     }
 
     /// The triage turn: what changed, by job, then the matters as they stand.
-    static func triage(_ findings: [Shown], descriptions: [String: String], matters: [Matter], now: Date, lessons: [Lesson] = [], told: [Instruction] = [], notes: [Memo] = [], about: String = "") -> String {
+    static func triage(_ findings: [Shown], descriptions: [String: String], matters: [Matter], now: Date, lessons: [Lesson] = [], told: [Instruction] = [], notes: [Memo] = [], about: String = "", zone: TimeZone = .current) -> String {
         var out = "Changes since your last turn.\n"
         let byJob = Dictionary(grouping: findings, by: \.ref.job)
         for job in byJob.keys.sorted() {
@@ -119,8 +119,18 @@ enum MinisterPrompt {
         out += toldLines(told)
         out += about
         out += noteLines(notes, now: now)
-        out += "\nGive a verdict for each of the \(findings.count) finding\(findings.count == 1 ? "" : "s") above."
+        out += "\n" + nowLine(now, zone: zone)
+        out += "Give a verdict for each of the \(findings.count) finding\(findings.count == 1 ? "" : "s") above."
         return out
+    }
+
+    /// What time it is for the person, last before the ask in either turn, so "close" and `until` have something to go by:
+    /// "Now: 2026-09-21T10:13:20-04:00".
+    static func nowLine(_ now: Date, zone: TimeZone) -> String {
+        let format = ISO8601DateFormatter()
+        format.formatOptions = [.withInternetDateTime]
+        format.timeZone = zone
+        return "Now: " + format.string(from: now) + "\n"
     }
 
     /// The person's own notes, for the triage turn: a line each, newest first, `noteLimit` at most; nothing with none.
@@ -149,7 +159,7 @@ enum MinisterPrompt {
 
     /// The compose turn: the matter's findings in full, their jobs' descriptions, the actions and pages to choose from,
     /// and what was written before.
-    static func compose(_ matter: Matter, findings: [Shown], descriptions: [String: String], notes: String?, now: Date, told: [Instruction] = [], about: String = "") -> String {
+    static func compose(_ matter: Matter, findings: [Shown], descriptions: [String: String], notes: String?, now: Date, told: [Instruction] = [], about: String = "", zone: TimeZone = .current) -> String {
         var out = "Matter \(matter.id)" + (matter.state == .quiet ? " (quiet: \(matter.why ?? ""))" : matter.state == .yours ? " (yours: the person took it)" : "") + ".\n"
         let byJob = Dictionary(grouping: findings, by: \.ref.job)
         for job in byJob.keys.sorted() {
@@ -177,7 +187,8 @@ enum MinisterPrompt {
         if !matter.presses.isEmpty {
             out += "\nPressed: " + matter.presses.map { "\($0.label) · \(MemoryLog.redacted($0.said))" }.joined(separator: "; ") + "\n"
         }
-        out += "\nWrite the sticker and the notes."
+        out += "\n" + nowLine(now, zone: zone)
+        out += "Write the sticker and the notes."
         return out
     }
 
