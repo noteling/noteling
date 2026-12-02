@@ -14,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var config: Config
     /// What was wrong with config.json at launch (`Config.read`), told once on the pad.
     let configProblem: ConfigReadProblem?
+    /// config.json was there before this launch read it: an update, not a first run (`LaunchPermissions`).
+    let configExisted: Bool
     var statusItem: NSStatusItem!
     /// The pen's hotkey in effect; a new one is registered before the old one goes.
     lazy var penHotKey = PenHotKey { [weak self] code, mods in
@@ -92,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var origamiMenuItem: NSMenuItem!
 
     override init() {
+        configExisted = FileManager.default.fileExists(atPath: Config.file.path)
         let read = Config.read()
         config = read.config
         configProblem = read.problem
@@ -200,9 +203,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func openTools() { NSWorkspace.shared.open(config.resolvedToolsDir) }
 
+    /// The system's Accessibility and Screen Recording requests come at launch only on a true first run; after that,
+    /// from the menu's "click to fix" and from starting Watch Me.
     func requestPermissionsOnFirstRun() {
-        if !Permissions.accessibilityGranted { Permissions.requestAccessibility() }
-        if !Permissions.screenRecordingGranted { Permissions.requestScreenRecording() }
+        LaunchPermissions(flag: LaunchPermissions.defaultFlag).atLaunch(configExisted: configExisted)
         Log.info("permissions: screen=\(Permissions.screenRecordingGranted) accessibility=\(Permissions.accessibilityGranted)")
     }
 
