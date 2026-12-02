@@ -272,7 +272,8 @@ final class HintsController {
             }
             return
         }
-        if reading?.treeless == true { tellAgain() }
+        // No tree: an empty page, or none at all (no web area, which is what a browser that missed being told gives).
+        if reading?.treeless == true || (reading == nil && PageReader.treeWhenListened.contains(scene.bundleID)) { tellAgain() }
         let marks = reading?.marks ?? []
         let loading = reading?.loading == true
         onShown?(reading?.shown ?? marks.map(\.note))
