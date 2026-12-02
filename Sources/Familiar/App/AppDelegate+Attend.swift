@@ -304,6 +304,7 @@ extension AppDelegate {
         }
         windows.start()
         memoWindows = windows
+        store.start()   // after the windows, so a time missed while closed or asleep has its note to bring up
         shell.onNewNote = { [weak self] in self?.newNote() }
         shell.onGlance = { [weak self] in self?.memoWindows?.toggleGlance() }
         assistant.holdings = { Holdings.digest(home: Config.dir) }   // the chat's map of the shared state, every turn
