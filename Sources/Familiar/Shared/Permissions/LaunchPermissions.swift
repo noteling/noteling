@@ -18,7 +18,12 @@ struct LaunchPermissions {
     /// read it. True if it asked for anything.
     @discardableResult
     func atLaunch(configExisted: Bool) -> Bool {
-        // STUB: today's behaviour — asks for whatever is missing on every launch and records nothing.
+        let fm = FileManager.default
+        let firstRun = !configExisted && !fm.fileExists(atPath: flag.path)
+        if !fm.fileExists(atPath: flag.path) {
+            fm.createFile(atPath: flag.path, contents: Data(), attributes: [.posixPermissions: 0o600])
+        }
+        guard firstRun else { return false }
         var asked = false
         if !accessibilityGranted() { askAccessibility(); asked = true }
         if !screenRecordingGranted() { askScreenRecording(); asked = true }
