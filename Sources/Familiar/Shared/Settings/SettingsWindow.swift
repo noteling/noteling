@@ -32,7 +32,10 @@ final class SettingsModel: ObservableObject {
     }
 
     @Published var connectionMode = "api" {
-        didSet { if connectionMode == "api" { loadAPIKeyIfNeeded() } }
+        didSet {
+            if connectionMode == "api" { loadAPIKeyIfNeeded() }
+            if connectionMode != oldValue, !loading { rebuildSecrets() }   // the API key field comes or goes
+        }
     }
     @Published var claudePath = "" {
         didSet { connectionStatus = "" }
@@ -80,6 +83,9 @@ final class SettingsModel: ObservableObject {
     private var savedToolsRepoToken = ""
     private var loadedConfig = Config()
     private var apiKeyLoaded = false
+    private var loading = false
+    private var loadedAPIKey = ""
+    static let apiKeyName = "ANTHROPIC_API_KEY"
     private var packRequirements: [String: [String]] = [:]   // secret name → the packs that need it
     private var packSecretValues: [String: String] = [:]     // their values as loaded, legacy token files included
 
@@ -136,7 +142,10 @@ final class SettingsModel: ObservableObject {
     var showsAPIKey: Bool { connectionMode == "api" && !teamSets(.gateway) }
 
     /// The packs and jobs that require your Anthropic key, as a caption under the API key field.
-    var apiKeyUsedBy: String? { nil }
+    var apiKeyUsedBy: String? {
+        guard showsAPIKey, let names = packRequirements[Self.apiKeyName], !names.isEmpty else { return nil }
+        return PackSecret(id: Self.apiKeyName, packNames: names, value: "").usedBy
+    }
 
     /// The secrets the team's headers name, but not those a script makes. ANTHROPIC_API_KEY is the API key field's,
     /// while that shows.
@@ -180,12 +189,17 @@ final class SettingsModel: ObservableObject {
     }
 
     /// The secret fields: those packs require, then those the team's headers name, keeping what is typed in them.
+    /// ANTHROPIC_API_KEY has no field of its own while the API key field shows: that field is the one for it, and
+    /// what is typed moves between the two when the connection changes.
     private func rebuildSecrets() {
         let teamNames = Set(teamSecretNames)
         let typed = Dictionary(packSecrets.map { ($0.id, $0.value) }, uniquingKeysWith: { first, _ in first })
-        packSecrets = Set(packRequirements.keys).union(teamNames).sorted().map { key in
+        if showsAPIKey, let carried = typed[Self.apiKeyName], !carried.isEmpty, carried != packSecretValues[Self.apiKeyName] { apiKey = carried }
+        let fromAPIField = !showsAPIKey && apiKeyLoaded && !apiKey.isEmpty && apiKey != loadedAPIKey ? apiKey : nil
+        let required = packRequirements.keys.filter { $0 != Self.apiKeyName || !showsAPIKey }
+        packSecrets = Set(required).union(teamNames).sorted().map { key in
             PackSecret(id: key, packNames: packRequirements[key] ?? [], team: teamNames.contains(key),
-                       value: typed[key] ?? packSecretValues[key] ?? secrets.get(key) ?? "")
+                       value: typed[key] ?? (key == Self.apiKeyName ? fromAPIField : nil) ?? packSecretValues[key] ?? secrets.get(key) ?? "")
         }
     }
 
@@ -198,11 +212,14 @@ final class SettingsModel: ObservableObject {
     private func loadAPIKeyIfNeeded() {
         guard !apiKeyLoaded else { return }
         apiKey = loadedConfig.apiKey.isEmpty ? (secrets.get("ANTHROPIC_API_KEY") ?? "") : loadedConfig.apiKey
+        loadedAPIKey = apiKey
         apiKeyLoaded = true
     }
 
     /// `jobs` are the jobs kept as folders: the secrets their job.json `requires` get fields here too, as the packs' do.
     func load(config: Config, packs: [ToolPack], team: TeamSettings? = nil, jobs: [FolderJob] = []) {
+        loading = true
+        defer { loading = false }
         loadedConfig = config
         apiKeyLoaded = false
         apiKey = config.apiKey
@@ -318,6 +335,8 @@ final class SettingsModel: ObservableObject {
     func save(into config: Config) -> Config {
         message = ""
         guard var c = checkedFields(into: config) else { return config }
+        // The API key goes last: while its field shows, what is typed there is what's kept.
+        for s in packSecrets where !secrets.set(s.id, s.value) { message = "Could not save \(s.id) to the Keychain." }
         if showsAPIKey {
             if secrets.set("ANTHROPIC_API_KEY", apiKey) {
                 c.apiKey = ""
@@ -325,7 +344,6 @@ final class SettingsModel: ObservableObject {
                 message = "Could not save the API key to the Keychain."
             }
         }
-        for s in packSecrets where !secrets.set(s.id, s.value) { message = "Could not save \(s.id) to the Keychain." }
         toolsRepo = c.toolsRepo
         savedToolsRepo = c.toolsRepo
         if secrets.set(LinkedTools.tokenKey, toolsRepoToken) {
@@ -412,7 +430,10 @@ struct SettingsView: View {
                         Text(model.connectionStatus).font(.caption).textSelection(.enabled)
                     }
                 } else {
-                    if model.showsAPIKey { SecureField("API key", text: $model.apiKey) }
+                    if model.showsAPIKey {
+                        SecureField("API key", text: $model.apiKey)
+                        if let usedBy = model.apiKeyUsedBy { Text(usedBy).font(.caption).foregroundStyle(.secondary) }
+                    }
                     TextField("Model", text: $model.model)
                         .setByTeam(model.teamSets(.model))
                     Picker("Effort", selection: $model.effort) {
