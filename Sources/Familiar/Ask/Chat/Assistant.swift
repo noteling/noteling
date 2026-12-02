@@ -518,7 +518,7 @@ final class Assistant: ObservableObject {
             }
             return
         }
-        let ctx = watcher.current ?? watcher.sample()
+        let ctx = askScene()
         onQuestion?(q, ctx)
         chatBusy = true
         let generation = captureGeneration
@@ -552,7 +552,7 @@ final class Assistant: ObservableObject {
             }
             if evidence == .page, let bundle = ctx?.bundleID {
                 status = "Reading the page…"
-                let read = await Task.detached(priority: .userInitiated) { PageReader.read(bundleID: bundle) }.value
+                let read = await readPage(bundle)
                 guard generation == captureGeneration else { finishRequest(); return }
                 if let read, !(read.elements.isEmpty && read.sheet == nil) {
                     page = Self.pageSection(read)
@@ -622,10 +622,16 @@ final class Assistant: ObservableObject {
     @Published private(set) var focusRequest = 0
     /// What is in front for a pick; tests replace it.
     lazy var sceneNow: () -> ScreenContext? = { [unowned self] in self.watcher.sample() ?? self.watcher.current }
-    /// How the screen is taken; tests replace it so they never capture the real display.
+    /// What is in front for a typed question; tests replace it.
+    lazy var askScene: () -> ScreenContext? = { [unowned self] in self.watcher.current ?? self.watcher.sample() }
+    /// How the page in front is read for a typed question; tests replace it so they never read a real window.
+    var readPage: (_ bundleID: String) async -> PageSnapshot? = { bundle in
+        await Task.detached(priority: .userInitiated) { PageReader.read(bundleID: bundle) }.value
+    }
     /// What time it is, and where, for the "Now:" line of each question; tests replace them.
     var clock: () -> Date = { Date() }
     var zone: TimeZone = .current
+    /// How the screen is taken; tests replace it so they never capture the real display.
     var captureDisplay: (_ containing: NSPoint?) async throws -> RawCapture = { try await ScreenCapture.captureDisplay(containing: $0) }
 
     /// Wand pick: the notes stuck on the target go on the pad at once, the screen is taken (a full screenshot ringed at
