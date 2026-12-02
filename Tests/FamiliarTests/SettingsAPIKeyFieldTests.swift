@@ -14,8 +14,8 @@ struct SettingsAPIKeyFieldTests {
         var writes: [(String, String)] = []
         init(_ values: [String: String]) { self.values = values }
         var seam: SettingsModel.SecretStore {
-            SettingsModel.SecretStore(get: { [unowned self] in self.values[$0] },
-                                      set: { [unowned self] k, v in self.writes.append((k, v)); self.values[k] = v.isEmpty ? nil : v; return true })
+            SettingsModel.SecretStore(get: { self.values[$0] },
+                                      set: { k, v in self.writes.append((k, v)); self.values[k] = v.isEmpty ? nil : v; return true })
         }
     }
 
