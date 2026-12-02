@@ -92,6 +92,10 @@ final class HintsController {
     /// How many marks the last report said were placed; nil before the first.
     private var reported: Int?
     private var lastHover = Date.distantPast
+    /// The watch on the scene's window, while hints are on its page.
+    private var watching: WindowWatch.Watching?
+    /// While the window moves: the one look once it has held still. Reads till then change nothing.
+    private var moving: DispatchWorkItem?
     private var windowFrame: NSRect?
     private var focus: AXUIElement?
 
@@ -101,6 +105,8 @@ final class HintsController {
     static let afterInput: TimeInterval = 0.6
     /// How often the page is read again when something happened to it, or its window moved.
     static let heartbeatSeconds: TimeInterval = 3
+    /// What the scene's window is watched for: either leaves the marks where the window was.
+    static let windowNotifications = [kAXWindowMovedNotification as String, kAXWindowResizedNotification as String]
     /// A page still settling is looked at again, a few times: one still loading, one whose controls aren't all there
     /// yet, one on which the marks moved since the last look (a page laying itself out after a reload or in a new
     /// tab). A fresh page's marks go on only once two looks agree, or when these looks run out. Every touch of the
@@ -160,6 +166,8 @@ final class HintsController {
         current?.cancel(); current = nil
         again = false
         heartbeat?.invalidate(); heartbeat = nil
+        watching?.stop(); watching = nil
+        moving?.cancel(); moving = nil
         for monitor in monitors { NSEvent.removeMonitor(monitor) }
         monitors = []
         for observer in observers { NSWorkspace.shared.notificationCenter.removeObserver(observer); NotificationCenter.default.removeObserver(observer) }
@@ -259,6 +267,11 @@ final class HintsController {
             leave()
             return
         }
+        // The window is moving: the look once it holds still shows the marks.
+        if moving != nil {
+            touched = true
+            return
+        }
         // The window moved while the page was read: where its things are against the window isn't known, so this
         // read changes nothing, not the marks, the log or the reference. Read again soon while the retries last; the
         // heartbeat reads once the window holds still.
@@ -341,6 +354,7 @@ final class HintsController {
     // MARK: following the page
 
     private func listen() {
+        watchWindow()
         guard shows else { return }
         // The marks can't follow a page as it scrolls: they go at the first turn of the wheel and are back once it settles.
         if let monitor = NSEvent.addGlobalMonitorForEvents(matching: .scrollWheel, handler: { [weak self] _ in
@@ -382,8 +396,41 @@ final class HintsController {
         schedule(after: Self.settle)
     }
 
-    /// The scene's window moved or changed size (a notification's name): not yet followed.
-    func windowChanged(_ name: String) {}
+    /// Watches the scene's window for moves and size changes, in place of any window watched before.
+    private func watchWindow() {
+        watching?.stop(); watching = nil
+        guard let scene else { return }
+        watching = windowWatch.start(scene.bundleID, Self.windowNotifications) { [weak self] name in self?.windowChanged(name) }
+    }
+
+    /// The scene's window moved or changed size (a notification's name). The marks are where the window was: they go at
+    /// once, a read under way is dropped, and one look comes once the window has held still for a moment; a move comes
+    /// as many notifications, each putting that look off again. Nothing else asks the window: this runs on the main
+    /// thread for every notification.
+    func windowChanged(_ name: String) {
+        guard scene != nil else { return }
+        touch()
+        if moving == nil {
+            let rect = marks.map(\.frame).reduce(NSRect.null) { $0.union($1) }
+            Log.info("hints: \(name.hasPrefix("AX") ? String(name.dropFirst(2)) : name), " + (marks.isEmpty
+                ? "no marks up"
+                : "\(marks.count) off at (\(Int(rect.minX)),\(Int(rect.minY))) \(Int(rect.width))x\(Int(rect.height))"))
+        }
+        if !marks.isEmpty {
+            marks = []
+            hovered = nil
+            draw()
+        }
+        current?.cancel(); current = nil; again = false   // it read the page where the window was
+        pending?.cancel(); pending = nil
+        moving?.cancel()
+        let look = DispatchWorkItem { [weak self] in
+            self?.moving = nil
+            self?.read()
+        }
+        moving = look
+        later(Self.settle, look)
+    }
 
     /// Every few seconds: the page is read again if anything happened to it, its window moved, or another element
     /// has the focus, as when a reload brings a new document: the keystroke or click that asked for it was seen, but
@@ -392,6 +439,14 @@ final class HintsController {
         guard let scene else { return }
         let front = front(scene.bundleID)
         let moved = windowFrame != nil && front.frame != windowFrame
+        // The window moved since the last beat and nothing said so: the marks are where it was, off before the read.
+        if moved, !marks.isEmpty {
+            marks = []
+            hovered = nil
+            draw()
+        }
+        // Another of the app's windows in front: that one is watched.
+        if let watched = watching?.window(), let now = front.window, !CFEqual(watched, now) { watchWindow() }
         if let was = focus, let now = front.focus, !CFEqual(was, now) { touch() }
         windowFrame = front.frame
         focus = front.focus

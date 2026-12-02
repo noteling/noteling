@@ -304,6 +304,7 @@ extension AppDelegate {
         hints.enabled = config.autoHints
         wand.pageReference = { [weak self] in self?.hints.reference }
         hints.browserHold = .browsers   // hints and the pen tell a browser someone listens while they are on its page
+        hints.windowWatch = .windows   // marks go as the browser window moves, back once it holds still
         hints.hasPageNotes = { [weak self] in self?.registry.hasPageNotes ?? false }
         wand.browserHold = .browsers
         hints.suppressed = { [weak self] in (self?.wand.isActive ?? false) || (self?.wand.isShowingNotes ?? false) }
