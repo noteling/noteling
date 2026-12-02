@@ -512,6 +512,8 @@ in [Keeping a team's tools](../team/README.md); here is how the app keeps it.
   `watches/` folder still holds one.
 
 ## Config (`~/.noteling/config.json`)
+If a value has the wrong kind (say `"maxTokens": "4096"`), that key uses its default and the rest of the file is read. If the file can't be read at all, Noteling uses defaults for that run, leaves the file as it is, keeps a copy as `config.json.bad` (owner-only), and says so once on the pad. Either way the file is only written again when it reads cleanly or when you save Settings.
+
 | key | default | meaning |
 |---|---|---|
 | connectionMode | api | `api` for the Messages API; `claudeCode` for the local Claude Code CLI |
