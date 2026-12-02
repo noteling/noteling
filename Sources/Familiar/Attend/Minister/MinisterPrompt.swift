@@ -96,7 +96,7 @@ enum MinisterPrompt {
     }
 
     /// The triage turn: what changed, by job, then the matters as they stand.
-    static func triage(_ findings: [Shown], descriptions: [String: String], matters: [Matter], now: Date, lessons: [Lesson] = [], told: [Instruction] = [], notes: [Memo] = [], about: String = "") -> String {
+    static func triage(_ findings: [Shown], descriptions: [String: String], matters: [Matter], now: Date, lessons: [Lesson] = [], told: [Instruction] = [], notes: [Memo] = [], about: String = "", zone: TimeZone = .current) -> String {
         var out = "Changes since your last turn.\n"
         let byJob = Dictionary(grouping: findings, by: \.ref.job)
         for job in byJob.keys.sorted() {
@@ -149,7 +149,7 @@ enum MinisterPrompt {
 
     /// The compose turn: the matter's findings in full, their jobs' descriptions, the actions and pages to choose from,
     /// and what was written before.
-    static func compose(_ matter: Matter, findings: [Shown], descriptions: [String: String], notes: String?, now: Date, told: [Instruction] = [], about: String = "") -> String {
+    static func compose(_ matter: Matter, findings: [Shown], descriptions: [String: String], notes: String?, now: Date, told: [Instruction] = [], about: String = "", zone: TimeZone = .current) -> String {
         var out = "Matter \(matter.id)" + (matter.state == .quiet ? " (quiet: \(matter.why ?? ""))" : matter.state == .yours ? " (yours: the person took it)" : "") + ".\n"
         let byJob = Dictionary(grouping: findings, by: \.ref.job)
         for job in byJob.keys.sorted() {
