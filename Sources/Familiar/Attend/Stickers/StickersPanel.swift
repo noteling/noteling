@@ -38,6 +38,8 @@ struct PendingPress: Equatable {
     let id: String
     let label: String
     let until: Date
+    /// The press has started: it can't be taken back now, and the line shows it under way until its result.
+    var pressing = false
 }
 
 /// The deck's own state: the card on top, what the person stamped and what came of it. The matters keep every

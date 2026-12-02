@@ -216,4 +216,56 @@ import Testing
         let receipt = Receipt.today(log: log, matters: matters, now: at)
         #expect(receipt.did.count == 1)
     }
+
+    // #244: once a press has started it can't be taken back. Undo isn't offered and does nothing; a second Do it
+    // leaves the press under way to finish once, and doesn't clear the second's own wait.
+    @Test func aPressUnderWayCannotBeTakenBackAndRunsOnce() async throws {
+        let (model, matters, log, dir) = fixture()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        matters.save(matter("m-1", "One"))
+        matters.save(matter("m-2", "Two", minutesAgo: 5))
+        var pressed: [String] = []
+        var held: [CheckedContinuation<Void, Never>] = []
+        model.press = { matter, action in
+            pressed.append(matter.id)
+            // Only the first m-1 press is held, so a press started twice finishes instead of hanging the test.
+            if pressed == ["m-1"] { await withCheckedContinuation { held.append($0) } }
+            return FindingPress(label: action.label, at: self.at, said: "Nudged.", failed: false)
+        }
+        model.undoSeconds = 60
+        model.stamp(.doIt, on: "m-1")
+        let quitting = Task { await model.flush() }
+        for _ in 0..<2000 where held.isEmpty { try await Task.sleep(nanoseconds: 1_000_000) }
+        try #require(held.count == 1)
+        // Under way: the line says so, and undo is neither offered nor does anything.
+        let under = model.pending
+        #expect(under?.id == "m-1" && under?.pressing == true)
+        model.undo()
+        let after = model.pending
+        let deck = model.cards.map(\.id)
+        #expect(after?.id == "m-1" && after?.pressing == true)
+        #expect(deck == ["m-2"])
+        let undone = try lines(dir).contains { $0["stamp"] as? String == "undo" }
+        #expect(!undone)
+        // A second Do it meanwhile: m-2 waits its own seconds and can still be taken back; m-1 isn't started again.
+        model.stamp(.doIt, on: "m-2")
+        await model.settled()
+        let second = model.pending
+        #expect(second?.id == "m-2" && second?.pressing == false)
+        for waiting in held { waiting.resume() }
+        held.removeAll()
+        await quitting.value
+        await model.settled()
+        let ids = pressed
+        #expect(ids == ["m-1"])
+        let last = model.pending
+        #expect(last?.id == "m-2")
+        #expect(matters.matter(id: "m-1")?.state == .quiet)
+        model.undo()
+        let back = model.cards.map(\.id)
+        #expect(back == ["m-2"] && model.pending == nil)
+        let receipt = Receipt.today(log: log, matters: matters, now: at)
+        #expect(receipt.did.count == 1)
+        for waiting in held { waiting.resume() }
+    }
 }
