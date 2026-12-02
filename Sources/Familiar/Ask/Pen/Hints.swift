@@ -29,8 +29,6 @@ final class HintsController {
         var reference: PageReference? = nil
         /// The window moved while the page was read (`PageSnapshot.windowMoved`).
         var windowMoved = false
-        /// A browser that builds a page's tree only when told someone listens gave none: nothing on the page at all.
-        var treeless = false
     }
 
     /// Hints show by themselves (Settings, and Noteling's menu).
@@ -99,14 +97,6 @@ final class HintsController {
     /// page starts the looks over.
     static let retryDelays: [TimeInterval] = [1, 2, 4]
     var retryDelays = HintsController.retryDelays
-    /// A browser held whose page reads with no tree is told again, at most this often (ShowTour's spacing).
-    static let nudgeSpacing: TimeInterval = 3
-    /// The clock the nudges are spaced by; tests hand in their own.
-    var now: () -> Date = Date.init
-    /// When the held browser was last told again on this visit.
-    private var nudged: Date?
-    /// Said in the log on this visit that the page couldn't be read.
-    private var toldAgain = false
 
     var isShowing: Bool { scene != nil }
 
@@ -174,8 +164,6 @@ final class HintsController {
         settling = nil
         reference = nil
         loading = false
-        nudged = nil
-        toldAgain = false
         for panel in panels { panel.orderOut(nil) }
         panels = []
         if let pid = heldBrowser { heldBrowser = nil; browserHold.release(pid) }
@@ -272,8 +260,6 @@ final class HintsController {
             }
             return
         }
-        // No tree: an empty page, or none at all (no web area, which is what a browser that missed being told gives).
-        if reading?.treeless == true || (reading == nil && PageReader.treeWhenListened.contains(scene.bundleID)) { tellAgain() }
         let marks = reading?.marks ?? []
         let loading = reading?.loading == true
         onShown?(reading?.shown ?? marks.map(\.note))
@@ -313,20 +299,6 @@ final class HintsController {
             let delay = retryDelays[retries]
             retries += 1
             schedule(after: delay)
-        }
-    }
-
-    /// The held browser's page read with no tree: it may have missed being told someone listens as it was held (a
-    /// browser just launched can), so it is told again, at most every `nudgeSpacing`. The reads already asked for carry on.
-    private func tellAgain() {
-        guard let pid = heldBrowser, let scene else { return }
-        let now = now()
-        if let last = nudged, now.timeIntervalSince(last) < Self.nudgeSpacing { return }
-        nudged = now
-        browserHold.nudge(pid)
-        if !toldAgain {
-            toldAgain = true
-            Log.info("hints: page unreadable, told \(scene.bundleID) again")
         }
     }
 
@@ -510,8 +482,7 @@ final class HintsController {
                                            below: Set(placed.below.map(\.id)), window: window)
         return (Reading(marks: placed.placed.map { Mark(note: $0.note, frame: $0.frame) }, pageURL: page.url, missing: placed.missing.count,
                         notFound: placed.missing, loading: page.loading, shown: shown, reference: PageReference.of(page),
-                        windowMoved: page.windowMoved,
-                        treeless: page.elements.isEmpty && PageReader.treeWhenListened.contains(page.bundleID)), placed.placed)
+                        windowMoved: page.windowMoved), placed.placed)
     }
 
     /// Another app's window from its Accessibility tree, with the hints placed on it as the pen places them.
