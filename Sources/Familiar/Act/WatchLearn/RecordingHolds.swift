@@ -34,19 +34,35 @@ final class RecordingHolds {
     let browsers: WatchBrowsers
     /// Held by this recording, so let go at its end.
     private(set) var held: [pid_t] = []
+    /// Asked once and already on by someone else's say: not ours, and not asked again on every look.
+    private var notOurs: Set<pid_t> = []
+    private var recording = false
 
     init(browsers: WatchBrowsers) { self.browsers = browsers }
 
     func begin() {
         held = browsers.holdAll()
+        notOurs = []
+        recording = true
     }
 
-    /// On each look at the screen while recording.
+    /// On each look at the screen while recording: holds the app in front if it is a browser that needs it and this
+    /// recording hasn't asked it yet. A new pid (a browser quit and opened again) is a new browser.
     func poll() {
+        guard recording, let app = browsers.front(), browsers.needs(app),
+              !held.contains(app.pid), !notOurs.contains(app.pid) else { return }
+        if browsers.hold(app) {
+            held.append(app.pid)
+            Log.info("watch: holding a browser brought up while recording (\(app.bundleID ?? "?"))")
+        } else {
+            notOurs.insert(app.pid)
+        }
     }
 
     func end() {
+        recording = false
         for pid in held { browsers.release(pid) }
         held = []
+        notOurs = []
     }
 }
