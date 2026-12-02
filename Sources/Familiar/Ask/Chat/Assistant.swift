@@ -518,7 +518,7 @@ final class Assistant: ObservableObject {
             }
             return
         }
-        let ctx = watcher.current ?? watcher.sample()
+        let ctx = askScene()
         onQuestion?(q, ctx)
         chatBusy = true
         let generation = captureGeneration
@@ -537,22 +537,22 @@ final class Assistant: ObservableObject {
             let held = evidence == .none ? nil : FrozenScreen(scene: ctx)
             var seen = SeenScreen(kind: .screen, at: held?.at ?? Date(), place: SeenScreen.place(ctx))
             let maxEdge = config.maxImageLongEdge
-            let capturing = Task { () -> CGImage? in
-                guard let held else { return nil }
+            let capturing = Task { () -> (picture: CGImage?, failure: Error?) in
+                guard let held else { return (nil, nil) }
                 do {
                     let raw = try await captureDisplay(nil)
                     let picture = ScreenCapture.downscale(raw.image, maxLongEdge: maxEdge)
                     held.keep(picture: picture)
                     if generation == captureGeneration { onCaptured?(CaptureMoment(image: picture, screen: raw.screen)) }
-                    return picture
+                    return (picture, nil)
                 } catch {
                     Log.info("ask: no screenshot: \(error.localizedDescription)")
-                    return nil
+                    return (nil, error)
                 }
             }
             if evidence == .page, let bundle = ctx?.bundleID {
                 status = "Reading the page…"
-                let read = await Task.detached(priority: .userInitiated) { PageReader.read(bundleID: bundle) }.value
+                let read = await readPage(bundle)
                 guard generation == captureGeneration else { finishRequest(); return }
                 if let read, !(read.elements.isEmpty && read.sheet == nil) {
                     page = Self.pageSection(read)
@@ -566,15 +566,20 @@ final class Assistant: ObservableObject {
                 }
             }
             Log.info("ask: screenshot \(attach ? "attached" : "skipped") (mode \(config.screenshotMode))")
-            let picture = await capturing.value
+            let (picture, failure) = await capturing.value
             guard generation == captureGeneration else { finishRequest(); return }
+            // Without Screen Recording the pad says so, as a pen pick's does; the question still goes.
+            if let failure, case ScreenCaptureError.notPermitted? = failure as? ScreenCaptureError {
+                transcript.append(ChatMessage(role: .error, text: failure.localizedDescription))
+            }
             if let picture, attach, needsFreshCapture(for: ctx), let shot = ScreenCapture.encode(picture) {
                 content.append(imageBlock(shot))
                 lastCapture = (Date(), ctx)
                 seen.pictures.append(picture)
                 Log.info("ask: screenshot \(shot.width)x\(shot.height) \(shot.sizeKB)KB")
             }
-            if held != nil {
+            // Held only when something of the screen was kept: a picture or the page's text.
+            if let held, held.picture != nil || held.pageText != nil {
                 seen.held = !controlsForeground
                 setSeen(seen, on: m.id)
             }
@@ -622,10 +627,16 @@ final class Assistant: ObservableObject {
     @Published private(set) var focusRequest = 0
     /// What is in front for a pick; tests replace it.
     lazy var sceneNow: () -> ScreenContext? = { [unowned self] in self.watcher.sample() ?? self.watcher.current }
-    /// How the screen is taken; tests replace it so they never capture the real display.
+    /// What is in front for a typed question; tests replace it.
+    lazy var askScene: () -> ScreenContext? = { [unowned self] in self.watcher.current ?? self.watcher.sample() }
+    /// How the page in front is read for a typed question; tests replace it so they never read a real window.
+    var readPage: (_ bundleID: String) async -> PageSnapshot? = { bundle in
+        await Task.detached(priority: .userInitiated) { PageReader.read(bundleID: bundle) }.value
+    }
     /// What time it is, and where, for the "Now:" line of each question; tests replace them.
     var clock: () -> Date = { Date() }
     var zone: TimeZone = .current
+    /// How the screen is taken; tests replace it so they never capture the real display.
     var captureDisplay: (_ containing: NSPoint?) async throws -> RawCapture = { try await ScreenCapture.captureDisplay(containing: $0) }
 
     /// Wand pick: the notes stuck on the target go on the pad at once, the screen is taken (a full screenshot ringed at
