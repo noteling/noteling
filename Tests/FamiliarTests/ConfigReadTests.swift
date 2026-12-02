@@ -32,11 +32,69 @@ struct ConfigReadTests {
         #expect(read.config.toolsRepo == "team/tools")
         #expect(read.config.env == ["A": "1"])
         #expect(read.config.maxTokens == Config().maxTokens)
-        #expect(read.problem == .keysSkipped(["maxTokens"]))
+        #expect(read.problem == .keysSkipped(["maxTokens"], kept: true))
         #expect(lines.all.contains { $0.contains("maxTokens") })
         #expect(!lines.all.contains { $0.contains("VALUE-XYZ") })
-        // The person's value stays in the file for them to fix; only their own save writes over it.
+        // What they had is in the copy, byte for byte and owner-only, before the file is written again.
+        let bad = dir.appendingPathComponent("config.json.bad")
+        #expect(String(decoding: (try? Data(contentsOf: bad)) ?? Data(), as: UTF8.self) == text)
+        #expect((try? perms(bad)) == 0o600)
+        // The file is written back with the readable values and the default for the skipped key, so later saves
+        // (a bubble drag, a pad resize) can't lose anything the copy doesn't hold.
+        let written = String(decoding: try Data(contentsOf: file), as: UTF8.self)
+        #expect(!written.contains("VALUE-XYZ"))
+        let again = Config.read(file: file, log: { _ in })
+        #expect(again.problem == nil)
+        #expect(again.config.model == "kept-model")
+        #expect(again.config.hotkey == "command+k")
+        #expect(again.config.toolsRepo == "team/tools")
+        #expect(again.config.env == ["A": "1"])
+        #expect(again.config.maxTokens == Config().maxTokens)
+    }
+
+    @Test func aLaterSaveLeavesTheCopyAlone() throws {
+        let dir = try folder(); defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("config.json")
+        let text = #"{"maxTokens": "VALUE-XYZ", "model": "kept-model"}"#
+        try Data(text.utf8).write(to: file)
+        var cfg = Config.read(file: file, log: { _ in }).config
+        cfg.bubbleX = 123     // a bubble drag
+        cfg.save(to: file)
+        let bad = dir.appendingPathComponent("config.json.bad")
+        #expect(String(decoding: (try? Data(contentsOf: bad)) ?? Data(), as: UTF8.self) == text)
+        #expect(Config.read(file: file, log: { _ in }).config.model == "kept-model")
+    }
+
+    @Test func whenTheCopyFailsAFileWithSkippedKeysIsNotWritten() throws {
+        let dir = try folder(); defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("config.json")
+        let text = #"{"maxTokens": "VALUE-XYZ", "model": "kept-model"}"#
+        try Data(text.utf8).write(to: file)
+        let read = Config.read(file: file, log: { _ in }, keep: { _, _ in false })
+        #expect(read.problem == .keysSkipped(["maxTokens"], kept: false))
+        #expect(read.config.model == "kept-model")
         #expect(String(decoding: try Data(contentsOf: file), as: UTF8.self) == text)
+        #expect(read.problem?.message.contains("config.json.bad") == false)
+    }
+
+    @Test func whenTheCopyFailsAnUnreadableFileIsNotSaidToBeKept() throws {
+        let dir = try folder(); defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("config.json")
+        let text = #"{"model": "x" "apiKey": "PLACEHOLDER"}"#
+        try Data(text.utf8).write(to: file)
+        let read = Config.read(file: file, log: { _ in }, keep: { _, _ in false })
+        #expect(read.problem == .unreadable(kept: false))
+        #expect(String(decoding: try Data(contentsOf: file), as: UTF8.self) == text)
+        #expect(read.problem?.message.contains("config.json.bad") == false)
+    }
+
+    @Test func theMessageSaysACopyWasKeptOnlyWhenItWas() {
+        #expect(ConfigReadProblem.unreadable(kept: true).message.contains("kept as config.json.bad"))
+        #expect(!ConfigReadProblem.unreadable(kept: false).message.contains("config.json.bad"))
+        #expect(ConfigReadProblem.keysSkipped(["a", "b"], kept: true).message
+                == "Some of your settings couldn't be read (a, b), so those use their defaults. Your old file was kept as config.json.bad.")
+        #expect(!ConfigReadProblem.keysSkipped(["a"], kept: false).message.contains("config.json.bad"))
+        #expect(ConfigReadProblem.keysSkipped(["a"], kept: false).message.contains("(a)"))
     }
 
     @Test(arguments: [
@@ -50,7 +108,7 @@ struct ConfigReadTests {
         try Data(text.utf8).write(to: file)
         let lines = Lines()
         let read = Config.read(file: file, log: { lines.all.append($0) })
-        #expect(read.problem == .unreadable)
+        #expect(read.problem == .unreadable(kept: true))
         #expect(read.config.model == Config().model)
         #expect(String(decoding: try Data(contentsOf: file), as: UTF8.self) == text)
         let bad = dir.appendingPathComponent("config.json.bad")
@@ -112,11 +170,11 @@ struct ConfigReadTests {
         ))
         let assistant = Assistant(config: config, watcher: ContextWatcher(), registry: ToolRegistry(root: root, runner: ScriptRunner(config: config)),
                                   shell: ShellState(), learning: learning)
-        assistant.tellSettingsProblem(.unreadable)
-        assistant.tellSettingsProblem(.unreadable)
+        assistant.tellSettingsProblem(.unreadable(kept: true))
+        assistant.tellSettingsProblem(.unreadable(kept: true))
         let rows = assistant.transcript.filter { $0.role == .error }
         #expect(rows.count == 1)
-        #expect(rows.first?.text == ConfigReadProblem.unreadable.message)
+        #expect(rows.first?.text == ConfigReadProblem.unreadable(kept: true).message)
         #expect(rows.first?.text.contains("config.json.bad") == true)
     }
 }

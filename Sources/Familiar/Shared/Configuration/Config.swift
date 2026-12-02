@@ -192,7 +192,8 @@ struct Config: Codable {
     /// that key and the file is left as it is; a file that can't be read at all is left as it is too, copied to
     /// config.json.bad (owner-only: it may hold a key), and defaults are used for this run. Only a clean read is written
     /// back, so new keys show up with their defaults. The log gets key names and the kind of error, never a value.
-    static func read(file: URL = Config.file, log: (String) -> Void = { Log.info($0) }) -> ConfigRead {
+    static func read(file: URL = Config.file, log: (String) -> Void = { Log.info($0) },
+                     keep: (Data, URL) -> Bool = { Config.keepCopy($0, at: $1) }) -> ConfigRead {
         let fm = FileManager.default
         try? fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard let data = try? Data(contentsOf: file), !data.isEmpty else {
@@ -208,17 +209,23 @@ struct Config: Codable {
             let cfg = try decoder.decode(Config.self, from: data)
             guard skipped.names.isEmpty else {
                 log("config: \(file.lastPathComponent) has values of the wrong kind for \(skipped.names.joined(separator: ", ")); those use their defaults and the file was left as it is")
-                return ConfigRead(config: cfg, problem: .keysSkipped(skipped.names))
+                return ConfigRead(config: cfg, problem: .keysSkipped(skipped.names, kept: false))
             }
             cfg.save(to: file)   // rewrite so new keys show up with defaults
             return ConfigRead(config: cfg, problem: nil)
         } catch {
             let bad = file.appendingPathExtension("bad")
-            try? fm.removeItem(at: bad)
-            let kept = fm.createFile(atPath: bad.path, contents: data, attributes: [.posixPermissions: 0o600])
+            let kept = keep(data, bad)
             log("config: \(file.lastPathComponent) couldn't be read (\(describe(error))); using defaults, the file was left as it is" + (kept ? " and copied to \(bad.lastPathComponent)" : "; copying it to \(bad.lastPathComponent) failed"))
-            return ConfigRead(config: Config(), problem: .unreadable)
+            return ConfigRead(config: Config(), problem: .unreadable(kept: kept))
         }
+    }
+
+    /// Puts the original bytes at `bad`, owner-only (they may hold a key), replacing any older copy. False if it couldn't.
+    static func keepCopy(_ data: Data, at bad: URL) -> Bool {
+        let fm = FileManager.default
+        try? fm.removeItem(at: bad)
+        return fm.createFile(atPath: bad.path, contents: data, attributes: [.posixPermissions: 0o600])
     }
 
     /// The kind of decoding error and where, never the text around it: the file may hold a key.
@@ -252,16 +259,16 @@ struct ConfigRead {
 /// What was wrong with config.json. Key names only: a value may be a secret.
 enum ConfigReadProblem: Equatable {
     /// These keys held a value of the wrong kind and use their defaults; the rest of the file was used.
-    case keysSkipped([String])
+    case keysSkipped([String], kept: Bool)
     /// The file couldn't be read at all: defaults are in use, the file was left alone and copied to config.json.bad.
-    case unreadable
+    case unreadable(kept: Bool)
 
     /// What the person is told, once per launch.
     var message: String {
         switch self {
         case .unreadable:
             return "Your settings file couldn't be read, so Noteling is using defaults. Your file was kept as config.json.bad."
-        case .keysSkipped(let keys):
+        case .keysSkipped(let keys, _):
             return "Some of your settings couldn't be read (\(keys.joined(separator: ", "))), so those use their defaults. Your settings file was left as it is."
         }
     }
