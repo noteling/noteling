@@ -48,6 +48,12 @@ struct RunToolNonFiniteTests {
         #expect(result?["d"] as? String == "NaN")
     }
 
+    @Test func aNonFiniteKeyKeepsTheTextItAlwaysHad() throws {
+        let (json, output) = try Self.run("{nan: 1, inf: 2, -inf: 3}")
+        let result = json?["result"] as? [String: Any]
+        #expect(result?.keys.sorted() == ["-Infinity", "Infinity", "NaN"], "\(output)")
+    }
+
     @Test func aJobsFindingsKeepTheirRowsAndColumnsAndANullCellReadsEmpty() throws {
         let (json, output) = try Self.run(#"{"findings": [{"name": "North", "score": nan}, {"name": "South", "score": -inf}, {"name": "East", "score": 3.0}]}"#)
         let result = json?["result"] as? [String: Any]
