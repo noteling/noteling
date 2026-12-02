@@ -440,15 +440,17 @@ enum AXScan {
         var complete = true
 
         /// Whether the page was at its top: fewer than `PageReference.fewest` named things of the page's own document
-        /// on or above the top of the part of it in view (Chrome puts what scrolled away there). Nil with no page, or
-        /// when the walk stopped short of the whole window.
+        /// on or above the top of the part of it in view (Chrome puts what scrolled away there). Nil with no page. A
+        /// walk stopped short of the whole window (big pages hit its cap) says "not at its top" when the things it did
+        /// walk already have enough there, and nil otherwise: what wasn't walked could hold more (#224).
         var atTop: Bool? {
-            guard complete, let window = windowFrame, let page else { return nil }
+            guard let window = windowFrame, let page else { return nil }
             let area = window.intersection(page)
             guard !area.isNull, !area.isEmpty else { return nil }
             // AppKit's y goes up: the top edge is the area's maxY.
             let above = items.filter { $0.document == 0 && $0.label?.isEmpty == false && $0.frame.maxY >= area.maxY - PageReference.edgeTolerance }
-            return above.count < PageReference.fewest
+            if above.count >= PageReference.fewest { return false }
+            return complete ? true : nil
         }
     }
 
