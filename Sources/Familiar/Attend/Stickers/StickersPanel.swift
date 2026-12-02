@@ -276,6 +276,9 @@ final class DeckModel: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
+    /// Waits for a press a second Do it started at once (tests).
+    func settled() async {}
+
     /// Runs a waiting press now, without waiting the seconds out (tests, quitting).
     func flush() async {
         guard let pending, let matter = matters.matter(id: pending.id), let action = matter.view?.action else { return }
