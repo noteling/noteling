@@ -6,7 +6,9 @@ import Testing
 /// l20r4 (12-01): on 0.10.20 hints never showed in Firefox. Firefox gives a page's address only once told someone
 /// listens; hints find a page's notes by its address, so with none they found no notes and never told it. Now a
 /// browser come to the front without an address is held, once for the visit, when some page has hints; when the
-/// address comes, the hints for it take over that same hold. No address and no page hints: nothing is held.
+/// address comes, the hints for it hold the page afresh, then let that first hold go (no second flag send for the same
+/// browser; the right copy held when the first went to another, R1/R2 t1 12-02). No address and no page hints: nothing
+/// is held.
 /// A stand-in browser and reader; nothing here reaches a real browser.
 @Suite @MainActor
 struct NoAddressHoldTests {

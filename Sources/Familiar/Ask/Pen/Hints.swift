@@ -108,7 +108,7 @@ final class HintsController {
             update(notes: notes)
             return
         }
-        // A browser held while it had no address yet: the same browser's next scene takes over that hold.
+        // A browser held while it had no address yet: the same browser's next scene decides what becomes of that hold.
         var carried: pid_t?? = nil
         if let waiting = waitingForAddress, waiting.bundleID == scene.bundleID {
             carried = .some(heldBrowser)
@@ -132,7 +132,10 @@ final class HintsController {
         }
         self.scene = scene
         self.notes = notes
-        heldBrowser = carried ?? browserHold.hold(scene.bundleID)   // once for the page, before its first read
+        // Once for the page, before its first read. Held afresh even after an address-less hold: that one may have gone
+        // to nothing, or to another copy of the browser whose window was in front, so it is let go only after this.
+        heldBrowser = browserHold.hold(scene.bundleID)
+        if let held = carried ?? nil { browserHold.release(held) }
         retries = 0
         reported = nil
         settling = []   // nothing shown until two looks agree
