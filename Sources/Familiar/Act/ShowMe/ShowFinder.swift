@@ -23,8 +23,18 @@ enum ShowFinder {
         var enabled: Bool = true
         /// That part of the window: a browser's page area, else the window.
         var area: CGRect? = nil
-        /// Found by where it was alone, and it says nothing its card says: the best guess, not a sure match.
-        var unsure = false
+        /// Found by where it was alone, and not shown to be the step: the best guess, not a sure match. Why, as a code
+        /// for the log (never the page's words).
+        var guess: Guess? = nil
+        var unsure: Bool { guess != nil }
+    }
+
+    /// Why a match by place alone is only a guess.
+    enum Guess: String {
+        /// The card and the thing found each have words to go by, and they share none.
+        case saysOther = "says-other"
+        /// The thing found has a name, but it or the card has no words to check it by ("Next", "Click here").
+        case noWordsToCheck = "no-words-to-check"
     }
 
     /// Roles a person clicks. Text inside one of these is taken for the control itself.
@@ -157,7 +167,7 @@ enum ShowFinder {
         let spot = was ?? CGPoint(x: frame.midX, y: frame.midY)
         guard let (node, f) = alike.min(by: { hypot($0.1.midX - spot.x, $0.1.midY - spot.y) < hypot($1.1.midX - spot.x, $1.1.midY - spot.y) }) else {
             var guess = found
-            guess.unsure = true
+            guess.guess = .saysOther
             return guess
         }
         let visible = visibleArea.map { $0.intersects(f) } ?? true
