@@ -140,15 +140,16 @@ final class WatchRecorder {
     private var captureChain: Task<Void, Never>?
     private var typing: (field: Field, text: String)?
     /// Browsers whose page trees the recording turned on, so their clicks carry the control's name; off again after.
-    private var heldBrowsers: [pid_t] = []
+    private let heldBrowsers: RecordingHolds
     private var focusedCache: (at: Date, field: Field)?
 
     private static let stamp: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyyMMdd-HHmmss"; return f }()
     private static let iso = ISO8601DateFormatter()
 
-    init(config: Config, watcher: ContextWatcher) {
+    init(config: Config, watcher: ContextWatcher, browsers: WatchBrowsers = .live) {
         self.config = config
         self.watcher = watcher
+        heldBrowsers = RecordingHolds(browsers: browsers)
         hud.onFix = { [weak self] in self?.onFixRequest?() }
     }
 
@@ -165,7 +166,7 @@ final class WatchRecorder {
             watcher.start(interval: 1)
             restoreWatcherInterval = true
         }
-        heldBrowsers = BrowserAccessibility.holdAll()
+        heldBrowsers.begin()
         installMonitors()
         showHUD()
         let t = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.pollScene() } }
@@ -209,8 +210,7 @@ final class WatchRecorder {
         for m in monitors { NSEvent.removeMonitor(m) }
         monitors.removeAll()
         hud.hide()
-        for pid in heldBrowsers { BrowserAccessibility.release(pid) }
-        heldBrowsers = []
+        heldBrowsers.end()
         if restoreWatcherInterval {
             restoreWatcherInterval = false
             if watcher.isRunning { watcher.start(interval: config.watcherIntervalSeconds) }
@@ -598,7 +598,9 @@ final class WatchRecorder {
     }
 
     private func pollScene() {
-        guard isRecording, let ctx = currentContext() else { return }
+        guard isRecording else { return }
+        heldBrowsers.poll()   // a browser opened or brought up after Start
+        guard let ctx = currentContext() else { return }
         if let last = lastScene, last.sameScene(as: ctx) { return }
         lastScene = ctx
         lastFullScene = ctx
