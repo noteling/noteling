@@ -271,10 +271,25 @@ final class SettingsModel: ObservableObject {
         return c
     }
 
-    /// Returns the updated config; secrets go to the Keychain, never into the file.
+    /// Why the pen hotkey in the form can't be used, in plain words; nil when it can (empty means the default).
+    static func hotkeyProblem(_ setting: String) -> String? {
+        let spec = HotKey.spec(setting)
+        guard HotKey.parse(spec) == nil else { return nil }
+        return "\"\(spec)\" can't be used as the pen hotkey. Use control, option, command or shift with a letter, a digit, "
+            + "space, return, tab, escape, F1–F12, ` / or . — for example control+option+space. Nothing was saved."
+    }
+
+    /// What the form would save, or nil with `message` saying why it can't be saved (nothing is written then).
+    func checkedFields(into config: Config) -> Config? {
+        if let problem = Self.hotkeyProblem(hotkey) { message = problem; return nil }
+        return fields(into: config)
+    }
+
+    /// Returns the updated config; secrets go to the Keychain, never into the file. A form that can't be saved (a pen
+    /// hotkey Noteling can't use) changes nothing and says why, instead of "Saved.".
     func save(into config: Config) -> Config {
         message = ""
-        var c = fields(into: config)
+        guard var c = checkedFields(into: config) else { return config }
         if showsAPIKey {
             if Secrets.set("ANTHROPIC_API_KEY", apiKey) {
                 c.apiKey = ""

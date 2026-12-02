@@ -15,7 +15,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// What was wrong with config.json at launch (`Config.read`), told once on the pad.
     let configProblem: ConfigReadProblem?
     var statusItem: NSStatusItem!
-    var hotKey: HotKey?
+    /// The pen's hotkey in effect; a new one is registered before the old one goes.
+    lazy var penHotKey = PenHotKey { [weak self] code, mods in
+        HotKey.register(keyCode: code, modifiers: mods) { self?.hotKeyPressed() }
+    }
     var cancellables = Set<AnyCancellable>()
 
     // The harness: scripts, the team's tools, and the secrets their scripts make.
@@ -83,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var axPermItem: NSMenuItem!
     var toolsMenuItem: NSMenuItem!
     var watchMenuItem: NSMenuItem!
+    var penMenuItem: NSMenuItem!
     var stopWorkMenuItem: NSMenuItem!
     var tasksMenuItem: NSMenuItem!
     var origamiMenuItem: NSMenuItem!
@@ -259,7 +263,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(hideNotesMenuItem)
         menu.addItem(NSMenuItem(title: "New Note", action: #selector(menuNewNote), keyEquivalent: ""))
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Point the Pen   ⌃⌥Space", action: #selector(menuWand), keyEquivalent: ""))
+        penMenuItem = NSMenuItem(title: Self.penMenuTitle(config.hotkey), action: #selector(menuWand), keyEquivalent: "")
+        menu.addItem(penMenuItem)
         watchMenuItem = NSMenuItem(title: "Watch Me", action: #selector(menuWatch), keyEquivalent: "")
         menu.addItem(watchMenuItem)
         stopWorkMenuItem = NSMenuItem(title: "Stop Working", action: #selector(menuStopWork), keyEquivalent: "")
@@ -294,11 +299,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         watcherMenuItem.title = watcher.isRunning ? "Watcher: On" : "Watcher: Off"
-        watchMenuItem.title = assistant.watching ? "Stop Watching   ⌃⌥Space" : "Watch Me"
+        penMenuItem.title = Self.penMenuTitle(config.hotkey)
+        watchMenuItem.title = Self.watchMenuTitle(watching: assistant.watching, hotkey: config.hotkey)
         let working = desktop.tasks.activeTask != nil || (control.active && control.lane == .background)
         stopWorkMenuItem.isHidden = !working
-        stopWorkMenuItem.title = desktop.tasks.activeTask != nil ? "Stop Current Task   \(HotKey.display(config.hotkey))"
-            : "Stop Working in \(assistant.peek.appName)   \(HotKey.display(config.hotkey))"
+        stopWorkMenuItem.title = desktop.tasks.activeTask != nil ? "Stop Current Task   \(HotKey.label(config.hotkey))"
+            : "Stop Working in \(assistant.peek.appName)   \(HotKey.label(config.hotkey))"
         tasksMenuItem.isEnabled = desktop.tasks.hasTasks
         hideMenuItem.isEnabled = panel.isVisible || origami.isFlying
         showNotesMenuItem.isEnabled = memoWindows?.hasNotes ?? false
@@ -332,20 +338,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: the hotkey
 
-    func setupHotKey() {
-        hotKey?.unregister()
-        hotKey = nil
-        let spec = config.hotkey.isEmpty ? "control+option+space" : config.hotkey
-        guard let (code, mods) = HotKey.parse(spec) else { Log.info("hotkey: cannot parse \"\(spec)\""); return }
-        hotKey = HotKey(keyCode: code, modifiers: mods) { [weak self] in
-            guard let self else { return }
-            if self.assistant.watching { self.stopWatchingAndShow() }
-            else if self.desktop.executor.stopActive() { }
-            else if self.control.active, self.control.lane == .background { self.control.stop(reason: HotKey.display(self.config.hotkey)) }
-            else if self.wand.isActive { self.wand.cancel() }
-            else { self.startWand() }
-        }
+    @discardableResult
+    func setupHotKey() -> PenHotKey.Change {
+        let change = penHotKey.change(to: config.hotkey)
+        if let message = change.message { Log.info("hotkey: \(message)") }
+        return change
     }
+
+    func hotKeyPressed() {
+        if assistant.watching { stopWatchingAndShow() }
+        else if desktop.executor.stopActive() { }
+        else if control.active, control.lane == .background { control.stop(reason: HotKey.label(config.hotkey)) }
+        else if wand.isActive { wand.cancel() }
+        else { startWand() }
+    }
+
+    /// The pen item's title, with the key in effect.
+    static func penMenuTitle(_ hotkey: String) -> String { "Point the Pen   \(HotKey.label(hotkey))" }
+    static func watchMenuTitle(watching: Bool, hotkey: String) -> String { watching ? "Stop Watching   \(HotKey.label(hotkey))" : "Watch Me" }
 
     // MARK: the app's life
 
@@ -389,10 +399,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings.show(config: config, packs: registry.packs, jobs: folderJobs?.store.jobs ?? [], linkedTools: linkedTools, onSave: { [weak self] in
             guard let self else { return }
             self.config = self.settings.model.save(into: self.config)
+            // A combination macOS won't give leaves the old key working; the file and the form say what is in effect.
+            let hotkey = self.setupHotKey()
+            if hotkey.outcome == .refused, let message = hotkey.message {
+                self.config.hotkey = hotkey.inEffect ?? ""
+                self.config.save()
+                self.settings.model.hotkey = self.config.hotkey
+                self.settings.model.message = message
+            }
             self.linkedTools.settingsSaved()   // a changed address, branch or token is checked right away
             self.assistant.reconfigure(self.effectiveConfig)
             self.runner.extraEnv = self.config.env
-            self.setupHotKey()
             MascotStyle.current = MascotStyle(rawValue: self.config.mascotStyle) ?? .innocent
             self.panel.sharingType = self.config.hideFromScreenShare ? .none : .readOnly
             self.taskPanel.updateSharing(self.config.hideFromScreenShare)

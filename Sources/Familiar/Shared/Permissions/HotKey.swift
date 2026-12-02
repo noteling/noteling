@@ -2,6 +2,18 @@ import Carbon.HIToolbox
 
 /// Global hotkey via Carbon. Works without Accessibility permission.
 final class HotKey {
+    /// The pen's hotkey when Settings leaves it empty.
+    static let defaultSpec = "control+option+space"
+
+    /// What a setting means: empty is the default.
+    static func spec(_ setting: String) -> String {
+        let s = setting.trimmingCharacters(in: .whitespaces)
+        return s.isEmpty ? defaultSpec : s
+    }
+
+    /// The caption for a setting, "⌃⌥Space" for the default: every place that names the pen's key uses this.
+    static func label(_ setting: String) -> String { display(spec(setting)) }
+
     /// Parses "control+option+space", "cmd+shift+k", "ctrl+alt+f5" into Carbon key code + modifiers.
     static func parse(_ spec: String) -> (keyCode: UInt32, modifiers: UInt32)? {
         let parts = spec.lowercased().split(whereSeparator: { $0 == "+" || $0 == " " || $0 == "-" }).map(String.init)
@@ -55,6 +67,15 @@ final class HotKey {
     private var ref: EventHotKeyRef?
     private let id: UInt32
     private let callback: () -> Void
+    /// What macOS said when it was registered; anything but noErr means the key doesn't reach Noteling.
+    private(set) var status: OSStatus = noErr
+
+    /// Registers the key, or nil (nothing left registered) when macOS refuses it.
+    static func register(keyCode: UInt32, modifiers: UInt32, callback: @escaping () -> Void) -> HotKey? {
+        let key = HotKey(keyCode: keyCode, modifiers: modifiers, callback: callback)
+        guard key.status == noErr else { key.unregister(); return nil }
+        return key
+    }
 
     init(keyCode: UInt32, modifiers: UInt32, callback: @escaping () -> Void) {
         self.callback = callback
@@ -62,7 +83,7 @@ final class HotKey {
         HotKey.registry[id] = self
         HotKey.installHandlerIfNeeded()
         let hkID = EventHotKeyID(signature: OSType(0x53444B48), id: id) // 'SDKH'
-        let status = RegisterEventHotKey(keyCode, modifiers, hkID, GetApplicationEventTarget(), 0, &ref)
+        status = RegisterEventHotKey(keyCode, modifiers, hkID, GetApplicationEventTarget(), 0, &ref)
         Log.info("hotkey registered (status \(status))")
     }
 
@@ -85,5 +106,59 @@ final class HotKey {
             DispatchQueue.main.async { HotKey.registry[hkID.id]?.callback() }
             return noErr
         }, 1, &eventType, nil, nil)
+    }
+}
+
+/// Something registered with macOS that can be let go.
+protocol HotKeyRegistration: AnyObject { func unregister() }
+extension HotKey: HotKeyRegistration {}
+
+/// The pen's hotkey as it is in effect. A new combination is registered before the old one is let go, so one that
+/// can't be had leaves the old one working; one that can't be parsed changes nothing.
+@MainActor
+final class PenHotKey {
+    enum Outcome: Equatable {
+        case registered, unchanged
+        /// Not a combination Noteling can use (see `HotKey.parse`).
+        case cantUse
+        /// macOS refused to register it.
+        case refused
+    }
+
+    struct Change: Equatable {
+        var outcome: Outcome
+        /// The setting in effect afterwards, nil when no key is registered.
+        var inEffect: String?
+        /// What to tell the person, nil when it worked.
+        var message: String?
+    }
+
+    typealias Register = (_ keyCode: UInt32, _ modifiers: UInt32) -> HotKeyRegistration?
+    private let register: Register
+    private var current: HotKeyRegistration?
+    private var currentKey: (code: UInt32, mods: UInt32)?
+    private(set) var inEffect: String?
+
+    init(register: @escaping Register) { self.register = register }
+
+    func change(to setting: String) -> Change {
+        let spec = HotKey.spec(setting)
+        let keeps = inEffect.map { "the pen keeps \(HotKey.label($0))" } ?? "the pen has no hotkey"
+        guard let (code, mods) = HotKey.parse(spec) else {
+            return Change(outcome: .cantUse, inEffect: inEffect, message: "\(spec) can't be used as the pen hotkey, so \(keeps).")
+        }
+        if let k = currentKey, k.code == code, k.mods == mods {
+            inEffect = spec
+            return Change(outcome: .unchanged, inEffect: spec, message: nil)
+        }
+        guard let new = register(code, mods) else {
+            return Change(outcome: .refused, inEffect: inEffect,
+                          message: "macOS wouldn't give Noteling \(HotKey.label(spec)) (another app may use it), so \(keeps).")
+        }
+        current?.unregister()
+        current = new
+        currentKey = (code, mods)
+        inEffect = spec
+        return Change(outcome: .registered, inEffect: spec, message: nil)
     }
 }
