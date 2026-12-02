@@ -42,7 +42,18 @@ extension WandController {
     /// differ from item to item), with a spot inside the part of the page in view. In the order the read left them,
     /// at most `rescueLimit`.
     static func rescueCandidates(_ result: Placement, page: PageSnapshot) -> [RescueCandidate] {
-        []   // stub: nothing is looked for yet
+        guard page.truncated, !page.loading, let window = page.windowFrame else { return [] }
+        let area = page.documents.first?.frame.map { window.intersection($0) } ?? window
+        guard !area.isNull, !area.isEmpty else { return [] }
+        var out: [RescueCandidate] = []
+        for note in result.below + result.missing {
+            guard out.count < rescueLimit else { break }
+            let anchor = note.anchor
+            guard let role = anchor.role, NoteAnchor.norm(anchor.label) != nil, !NoteAnchor.isForReading(role),
+                  let point = rescuePoint(anchor, window: window), area.contains(point) else { continue }
+            out.append(RescueCandidate(id: note.id, role: role, point: point, area: area))
+        }
+        return out
     }
 
     /// What the live page has under each candidate's spot: the control of its role there or around it, as the page
@@ -63,7 +74,29 @@ extension WandController {
     /// read left it.
     static func rescued(_ result: Placement, candidates: [RescueCandidate], hits: [String: PageElement], page: PageSnapshot,
                         primaryMaxY: CGFloat, since reference: PageReference? = nil) -> Placement {
-        result   // stub: as the read left it
+        guard !candidates.isEmpty, !hits.isEmpty else { return result }
+        let reference = reference.flatMap { $0.key == page.key ? $0 : nil }
+        lazy var moved = reference.map { PageReference.moved(from: $0, to: page) } ?? false
+        lazy var atTop = PageReference.atTop(page)
+        var out = result
+        var taken = 0
+        for candidate in candidates {
+            guard taken < rescueLimit, let hit = hits[candidate.id], let frame = hit.frame,
+                  hit.visible, frame.width > 0, frame.height > 0, frame.contains(candidate.point),
+                  hit.role == candidate.role, NoteAnchor.norm(hit.label) != nil,
+                  let note = (out.below + out.missing).first(where: { $0.id == candidate.id }) else { continue }
+            let anchor = note.anchor
+            let exact = anchor.matchesElement(role: hit.role, label: hit.label)
+            let like = !exact && anchor.pattern != nil && anchor.isLikeElement(role: hit.role, label: hit.label)
+            guard exact || like else { continue }
+            if like, !PageReference.guessHolds(kept: anchor.atTop, now: { atTop }, reference: reference, moved: { moved }) { continue }
+            out.below.removeAll { $0.id == note.id }
+            out.missing.removeAll { $0.id == note.id }
+            out.placed.append(PlacedNote(note: note, frame: NSRect(x: frame.minX, y: primaryMaxY - frame.maxY, width: frame.width, height: frame.height),
+                                         predicted: false, found: true))
+            taken += 1
+        }
+        return out
     }
 
     /// The log line for a look at the live page: per candidate its role, the size and place of the control found
