@@ -39,6 +39,10 @@ final class MascotClock: ObservableObject {
     private let readReduceMotion: () -> Bool
     private let blinks: Bool
     private var motionObserver: NSObjectProtocol?
+    private var unseenObservers: [(NotificationCenter, NSObjectProtocol)] = []
+    /// Nobody can see the mascot while the screen is locked or the display sleeps; the tick stops until both end.
+    private var locked = false
+    private var asleep = false
     private let center: NotificationCenter
     private let lockCenter: NotificationCenter
 
@@ -63,9 +67,29 @@ final class MascotClock: ObservableObject {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.reduceMotionMayHaveChanged() } }
             }
         }
+        // Screen lock is only announced as a distributed notification; display sleep/wake comes from NSWorkspace.
+        let unseen: [(NotificationCenter, Notification.Name, @MainActor (MascotClock) -> Void)] = [
+            (lockCenter, Notification.Name("com.apple.screenIsLocked"), { $0.setUnseen(locked: true) }),
+            (lockCenter, Notification.Name("com.apple.screenIsUnlocked"), { $0.setUnseen(locked: false) }),
+            (center, NSWorkspace.screensDidSleepNotification, { $0.setUnseen(asleep: true) }),
+            (center, NSWorkspace.screensDidWakeNotification, { $0.setUnseen(asleep: false) }),
+        ]
+        for (source, name, apply) in unseen {
+            let token = source.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated { if let self { apply(self) } }
+                } else {
+                    DispatchQueue.main.async { MainActor.assumeIsolated { if let self { apply(self) } } }
+                }
+            }
+            unseenObservers.append((source, token))
+        }
     }
 
-    deinit { if let motionObserver { center.removeObserver(motionObserver) } }
+    deinit {
+        if let motionObserver { center.removeObserver(motionObserver) }
+        for (source, token) in unseenObservers { source.removeObserver(token) }
+    }
 
     static func liveTick(_ interval: TimeInterval, _ fire: @escaping @MainActor () -> Void) -> MascotTick {
         let timer = Timer(timeInterval: interval, repeats: true) { _ in MainActor.assumeIsolated { fire() } }
@@ -94,6 +118,14 @@ final class MascotClock: ObservableObject {
         recompute()
     }
 
+    private func setUnseen(locked: Bool? = nil, asleep: Bool? = nil) {
+        let wasUnseen = self.locked || self.asleep
+        if let locked { self.locked = locked }
+        if let asleep { self.asleep = asleep }
+        guard (self.locked || self.asleep) != wasUnseen, running else { return }
+        schedule()
+    }
+
     private func reduceMotionMayHaveChanged() {
         let now = readReduceMotion()
         guard now != reduceMotion else { return }
@@ -110,7 +142,7 @@ final class MascotClock: ObservableObject {
 
     private func schedule() {
         tick?.invalidate(); tick = nil
-        guard let interval else { return }
+        guard let interval, !locked, !asleep else { return }
         tick = makeTick(interval) { [weak self] in
             guard let self else { return }
             self.t = Date().timeIntervalSince(self.start)
