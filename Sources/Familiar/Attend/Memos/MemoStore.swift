@@ -27,11 +27,15 @@ final class MemoStore: ObservableObject {
     init(directory: URL?) {
         self.directory = directory
         all = Self.read(directory)
+        lastChecked = Self.readChecked(directory)
         watch()
         scheduleWake()
     }
 
-    deinit { source?.cancel() }
+    deinit {
+        source?.cancel()
+        if let wakeObserver { wakes?.removeObserver(wakeObserver) }
+    }
 
     func memo(id: String) -> Memo? { all.first { $0.id == id } }
 
@@ -145,11 +149,35 @@ final class MemoStore: ObservableObject {
     static let catchUp: TimeInterval = 12 * 3_600
     /// With no last look on record (a fresh install, or the first launch after an update), only a time this recent counts.
     static let justNow: TimeInterval = 120
-    /// When the notes' times were last looked at.
-    var lastChecked: Date?
+    /// Where the last look is kept, beside the notes; hidden, so neither the store nor recall reads it as a note.
+    static let checkedFile = ".checked"
+
+    /// When the notes' times were last looked at; kept across launches so a time missed while closed is found once.
+    var lastChecked: Date? {
+        didSet {
+            guard let directory, let lastChecked else { return }
+            try? String(lastChecked.timeIntervalSince1970).write(to: directory.appendingPathComponent(Self.checkedFile), atomically: true, encoding: .utf8)
+        }
+    }
+    private var wakeObserver: NSObjectProtocol?
+    private var wakes: NotificationCenter?
 
     /// Looks for times missed while Noteling was closed, and again each time the Mac wakes.
-    func start(wakes: NotificationCenter = NSWorkspace.shared.notificationCenter) {}
+    func start(wakes: NotificationCenter = NSWorkspace.shared.notificationCenter) {
+        if let wakeObserver { self.wakes?.removeObserver(wakeObserver) }
+        self.wakes = wakes
+        wakeObserver = wakes.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.wakeDue() }
+        }
+        wakeDue()
+    }
+
+    private static func readChecked(_ directory: URL?) -> Date? {
+        guard let directory,
+              let text = try? String(contentsOf: directory.appendingPathComponent(checkedFile), encoding: .utf8),
+              let seconds = TimeInterval(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
+        return Date(timeIntervalSince1970: seconds)
+    }
 
     /// Waits for the nearest when still to come.
     private func scheduleWake() {
@@ -159,17 +187,23 @@ final class MemoStore: ObservableObject {
         guard let next = all.compactMap(\.when).filter({ $0 > now }).min() else { return }
         let work = DispatchWorkItem { [weak self] in self?.wakeDue() }
         wakeWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + next.timeIntervalSince(now) + 0.5, execute: work)
+        // Wall time, which runs on while the Mac sleeps; the wake's own look is the backstop.
+        DispatchQueue.main.asyncAfter(wallDeadline: .now() + next.timeIntervalSince(now) + 0.5, execute: work)
     }
 
-    /// Every note whose when has just come opens if it was collapsed and is brought forward.
+    /// Every note whose when came since the last look (back to `catchUp`, or `justNow` with no look on record) opens if
+    /// it was collapsed and is brought forward, once. A note written when its time had already passed isn't: its
+    /// writer saw it.
     func wakeDue() {
         let now = clock()
-        for memo in all where memo.when.map({ $0 <= now && $0 > now.addingTimeInterval(-120) }) == true {
+        let since = lastChecked.map { max($0, now.addingTimeInterval(-Self.catchUp)) } ?? now.addingTimeInterval(-Self.justNow)
+        for memo in all {
+            guard let when = memo.when, when <= now, when > since, when > memo.updatedAt else { continue }
             var woken = memo
             if woken.collapsed { woken.collapsed = false; save(woken) }
             onWake?(woken)
         }
+        lastChecked = now
         scheduleWake()
     }
 }

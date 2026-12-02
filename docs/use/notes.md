@@ -36,6 +36,8 @@ others:
   showing them. A note with a time still comes up at its time. The pencil's menu has both as well.
 - **When its time is near.** A note with a time comes up for a moment when its countdown starts, an hour before.
 - **At its time**, wherever you are, glowing until you click it; then it stays where you are.
+  If the Mac was asleep or Noteling was closed at its time, it comes up once when the Mac wakes or Noteling opens,
+  as long as its time was within the last 12 hours; an older one stays folded, showing "was …".
 
 ## On the paper
 
