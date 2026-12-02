@@ -197,6 +197,9 @@ final class Assistant: ObservableObject {
 
     var hasConnection: Bool { client != nil }
 
+    /// What was wrong with config.json at launch, said once on the pad.
+    func tellSettingsProblem(_ problem: ConfigReadProblem) {}
+
     /// Desktop work began on the request: the chat keeps the request and says the work is in the background, so the
     /// result has a place to land and the person knows they can follow up here. The task window shows the progress; the
     /// request continues in the coordinator, and clearing the chat does not stop it.

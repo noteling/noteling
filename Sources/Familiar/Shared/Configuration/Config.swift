@@ -174,15 +174,18 @@ struct Config: Codable {
         noteAuthor = try c.decodeIfPresent(String.self, forKey: .noteAuthor) ?? d.noteAuthor
     }
 
-    static func load() -> Config {
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    static func load() -> Config { read().config }
+
+    /// Reads config.json (today: falls back to defaults and writes them when it can't be decoded).
+    static func read(file: URL = Config.file, log: (String) -> Void = { Log.info($0) }) -> ConfigRead {
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let data = try? Data(contentsOf: file), let cfg = try? JSONDecoder().decode(Config.self, from: data) {
-            cfg.save()   // rewrite so new keys show up with defaults
-            return cfg
+            cfg.save(to: file)   // rewrite so new keys show up with defaults
+            return ConfigRead(config: cfg, problem: nil)
         }
         let cfg = Config()
-        cfg.save()
-        return cfg
+        cfg.save(to: file)
+        return ConfigRead(config: cfg, problem: nil)
     }
 
     /// The configuration in effect holds the team's values (`applying`), so it is never written: only your own is.
@@ -193,6 +196,30 @@ struct Config: Codable {
         if let data = try? enc.encode(self) {
             try? data.write(to: file)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        }
+    }
+}
+
+/// What reading config.json gave: the settings to use, and what was wrong with the file, if anything.
+struct ConfigRead {
+    var config: Config
+    var problem: ConfigReadProblem?
+}
+
+/// What was wrong with config.json. Key names only: a value may be a secret.
+enum ConfigReadProblem: Equatable {
+    /// These keys held a value of the wrong kind and use their defaults; the rest of the file was used.
+    case keysSkipped([String])
+    /// The file couldn't be read at all: defaults are in use, the file was left alone and copied to config.json.bad.
+    case unreadable
+
+    /// What the person is told, once per launch.
+    var message: String {
+        switch self {
+        case .unreadable:
+            return "Your settings file couldn't be read, so Noteling is using defaults. Your file was kept as config.json.bad."
+        case .keysSkipped(let keys):
+            return "Some of your settings couldn't be read (\(keys.joined(separator: ", "))), so those use their defaults. Your settings file was left as it is."
         }
     }
 }
