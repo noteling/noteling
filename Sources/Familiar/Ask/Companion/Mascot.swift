@@ -40,14 +40,17 @@ final class MascotClock: ObservableObject {
     private let blinks: Bool
     private var motionObserver: NSObjectProtocol?
     private let center: NotificationCenter
+    private let lockCenter: NotificationCenter
 
     init(makeTick: @escaping TickFactory = MascotClock.liveTick,
          readReduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion },
          center: NotificationCenter = NSWorkspace.shared.notificationCenter,
+         lockCenter: NotificationCenter = DistributedNotificationCenter.default(),
          blinks: Bool = true) {
         self.makeTick = makeTick
         self.readReduceMotion = readReduceMotion
         self.center = center
+        self.lockCenter = lockCenter
         self.blinks = blinks
         let rm = readReduceMotion()
         self.reduceMotion = rm
