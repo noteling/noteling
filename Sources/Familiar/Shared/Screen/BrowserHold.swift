@@ -9,9 +9,6 @@ struct BrowserHold {
     var name: String
     var hold: @MainActor (_ bundleID: String) -> pid_t?
     var release: @MainActor (_ pid: pid_t) -> Void
-    /// Says it again to a browser held here whose page still reads with no tree: one that missed being told as it
-    /// was held (a browser just launched may). Nothing for a browser not held.
-    var nudge: @MainActor (_ pid: pid_t) -> Void = { _ in }
 
     static let none = BrowserHold(name: "none", hold: { _ in nil }, release: { _ in })
 }
