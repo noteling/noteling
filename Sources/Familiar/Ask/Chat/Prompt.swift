@@ -288,7 +288,7 @@ enum Prompt {
     /// What is in front of the person and what they did lately, with what time it is for them, at the top of every
     /// question's text (in the message, not the system prompt, so it reaches every connection as written).
     static func context(_ ctx: ScreenContext?, recent: [ScreenContext], now: Date, zone: TimeZone) -> String {
-        var s = "## Current context\n"
+        var s = "## Current context\n" + NowLine.text(now, zone: zone)
         if let c = ctx {
             s += "App: \(c.appName) (\(c.bundleID))\n"
             if !c.windowTitle.isEmpty { s += "Window: \(c.windowTitle)\n" }
