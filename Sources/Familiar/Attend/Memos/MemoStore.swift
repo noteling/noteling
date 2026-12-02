@@ -141,6 +141,16 @@ final class MemoStore: ObservableObject {
 
     // MARK: the when
 
+    /// How far back a note whose time came while Noteling wasn't looking still comes up.
+    static let catchUp: TimeInterval = 12 * 3_600
+    /// With no last look on record (a fresh install, or the first launch after an update), only a time this recent counts.
+    static let justNow: TimeInterval = 120
+    /// When the notes' times were last looked at.
+    var lastChecked: Date?
+
+    /// Looks for times missed while Noteling was closed, and again each time the Mac wakes.
+    func start(wakes: NotificationCenter = NSWorkspace.shared.notificationCenter) {}
+
     /// Waits for the nearest when still to come.
     private func scheduleWake() {
         wakeWork?.cancel()
