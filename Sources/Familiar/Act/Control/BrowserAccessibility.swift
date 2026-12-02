@@ -26,6 +26,7 @@ enum BrowserAccessibility {
     /// Says it again to a browser this holds whose page still reads empty: a page that loaded meanwhile, or a browser
     /// that missed it, then builds its tree.
     static func nudge(_ app: NSRunningApplication) { book.nudge(app.processIdentifier) }
+    static func nudge(pid: pid_t) { book.nudge(pid) }
 
     /// Every Chromium browser that is running: for a recording, which may move between them. Returns those held.
     static func holdAll() -> [pid_t] {
