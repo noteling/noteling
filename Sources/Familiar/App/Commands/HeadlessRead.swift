@@ -5,7 +5,7 @@ import ApplicationServices
 /// code it can act on. By default only counts and the control asked for: an agent's run never copies what a page says
 /// unless `--full` asks for it.
 enum HeadlessRead {
-    /// 0 read or found, 1 not found, 2 a usage mistake, 3 no browser window with a page, 4 Accessibility not granted,
+    /// 0 read or found (for `--find`: at least one hit in the read, on screen or not; see `Found.visible`), 1 not found, 2 a usage mistake, 3 no browser window with a page, 4 Accessibility not granted,
     /// 5 read only in part (the page still loading, or the walk stopped at its budget).
     enum Exit: Int32 { case ok = 0, notFound = 1, usage = 2, noWindow = 3, noPermission = 4, partial = 5 }
 
@@ -33,6 +33,8 @@ enum HeadlessRead {
         var role: String
         var kind: String
         var label: String?
+        /// This hit is on screen now: it has a size and meets the visible part of the page (`PageElement.visible`). A page can carry hidden copies of a control
+        /// (carousels, closed menus), so a hit can be in the read and still not be on screen.
         var visible: Bool
         var enabled: Bool
         var frame: [Double]?
@@ -48,6 +50,10 @@ enum HeadlessRead {
         var match: String          // "exact" | "alike" | "none"
         var count: Int
         var unique: Bool
+        /// How many of the hits are on screen (`Hit.visible`). `--find` exits 0 when `count` > 0 even if this is 0:
+        /// exit 0 means "matched in the read", not "matched on screen". A caller that needs an on-screen control
+        /// checks this (or each hit's `visible`).
+        var visible: Int
         var hits: [Hit]
     }
 
@@ -107,7 +113,7 @@ enum HeadlessRead {
                 frame: e.frame.map { [$0.minX, $0.minY, $0.width, $0.height].map(Double.init) })
         }
         return Found(name: name, role: role, match: !exact.isEmpty ? "exact" : !alike.isEmpty ? "alike" : "none",
-                     count: hits.count, unique: hits.count == 1, hits: hits)
+                     count: hits.count, unique: hits.count == 1, visible: hits.filter(\.visible).count, hits: hits)
     }
 
     /// The report for a page read (or not), and the exit code a caller acts on.
