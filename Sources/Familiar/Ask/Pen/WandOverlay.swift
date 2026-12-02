@@ -250,6 +250,13 @@ final class WandController {
                 guard let self, self.isActive || self.isShowingNotes else { return }
                 var result: (placed: [PlacedNote], missing: [StickyNote], below: [StickyNote]) =
                     page.map { Self.place(notes, page: $0, primaryMaxY: primaryMaxY, since: reference) } ?? ([], notes, [])
+                // A page read only in part: what the live page has under the spot of a named hint the read never reached.
+                if let page, case let candidates = Self.rescueCandidates(result, page: page), !candidates.isEmpty {
+                    let hits = await Task.detached(priority: .userInitiated) { Self.rescueHits(candidates, bundleID: bundle) }.value
+                    guard self.isActive || self.isShowingNotes else { return }
+                    result = Self.rescued(result, candidates: candidates, hits: hits, page: page, primaryMaxY: primaryMaxY, since: reference)
+                    if let line = Self.rescueLog(candidates, hits: hits, result: result) { Log.info(line) }
+                }
                 if result.placed.contains(where: \.predicted) {
                     let marks = result.placed
                     result.placed = await Task.detached(priority: .userInitiated) { Self.snapped(marks, bundleID: bundle, primaryMaxY: primaryMaxY) }.value
