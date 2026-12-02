@@ -123,13 +123,30 @@ struct ArrivedScrolledTests {
         #expect(Self.guessed(Self.spotNote(atTop: true), on: Self.page()))
     }
 
-    @Test func anOlderHintIsGuessedAsBefore() throws {
-        // Kept before the pen knew, or its look didn't say: as #179 has it, whatever the page's top.
+    @Test func anOlderHintIsGuessedAsOneKeptAtTheTop() throws {
+        // Kept before the pen knew, or its look didn't say (#224): as a hint kept at the top. Drawn on a page at its
+        // top, left out on one that arrived scrolled; with a reference at the top, the move rule.
         #expect(Self.guessed(Self.spotNote(atTop: nil), on: Self.page()))
-        #expect(Self.guessed(Self.spotNote(atTop: nil), on: Self.page(scrolled: 600)))
+        #expect(!Self.guessed(Self.spotNote(atTop: nil), on: Self.page(scrolled: 600)))
         let ref = try #require(PageReference.of(Self.page()))
         #expect(Self.guessed(Self.spotNote(atTop: nil), on: Self.page(scrolled: 4), since: ref))
         #expect(!Self.guessed(Self.spotNote(atTop: nil), on: Self.page(scrolled: 300), since: ref))
+    }
+
+    @Test func noMarkAndAMarkAtTheTopAreOneRule() {
+        // #224 C1: a hint with no mark goes exactly as one kept at the top, in every case the rule tells apart.
+        let key = PageKey.of(Lamp.urlB)!
+        let references: [PageReference?] = [nil, PageReference(key: key, tops: [:], atTop: true),
+                                            PageReference(key: key, tops: [:], atTop: false), PageReference(key: key, tops: [:], atTop: nil)]
+        for reference in references {
+            for now in [true, false, nil] as [Bool?] {
+                for moved in [true, false] {
+                    let none = PageReference.guessHolds(kept: nil, now: { now }, reference: reference, moved: { moved })
+                    let top = PageReference.guessHolds(kept: true, now: { now }, reference: reference, moved: { moved })
+                    #expect(none == top, "reference \(String(describing: reference?.atTop)) now \(String(describing: now)) moved \(moved)")
+                }
+            }
+        }
     }
 
     @Test func withoutTheDocumentsFrameTheGuessIsDrawnAsToday() {
@@ -177,8 +194,8 @@ struct ArrivedScrolledTests {
         // Its reference was taken scrolled: not moved since, and still not the hint's place.
         let ref = try #require(PageReference.of(Self.page(scrolled: 600)))
         #expect(!Self.guessed(Self.spotNote(atTop: true), on: Self.page(scrolled: 600), since: ref))
-        // An older hint goes as before: not moved since, drawn.
-        #expect(Self.guessed(Self.spotNote(atTop: nil), on: Self.page(scrolled: 600), since: ref))
+        // A hint with no mark too (#224): not moved since, but not at its top.
+        #expect(!Self.guessed(Self.spotNote(atTop: nil), on: Self.page(scrolled: 600), since: ref))
     }
 
     @Test func scrollingUpToTheTopOfAPageThatArrivedScrolledBringsTheGuess() throws {
@@ -279,20 +296,44 @@ struct ArrivedScrolledTests {
     }
 
     @Test func aWalkCutShortSaysSo() {
+        // Window, toolbar, its 6 buttons, scroll area, web area: the 11th and 12th nodes are the first 2 on the edge.
         let r = Self.walked(Self.chrome(scrolled: 9), maxNodes: 12)
         #expect(!r.complete)
         #expect(r.atTop == nil)
+        // One more node, the 3rd on the edge: scrolled, whatever wasn't walked (#224).
+        let three = Self.walked(Self.chrome(scrolled: 9), maxNodes: 13)
+        #expect(!three.complete)
+        #expect(three.atTop == false)
+        // Cut short with none on the edge: still unknown, never "at the top".
+        #expect(Self.walked(Self.chrome(scrolled: 0), maxNodes: 12).atTop == nil)
         // Exactly enough nodes: the whole window was looked at.
         #expect(Self.walked(Self.chrome(scrolled: 9), maxNodes: 1 + 1 + 6 + 1 + 1 + 9 + 5 + 1).complete)
     }
 
     @Test func aLookCutShortOrWithNoPageDoesntSay() {
-        #expect(Self.scan(scrolled: 5, complete: false).atTop == nil)
         #expect(Self.scan(scrolled: 0, complete: false).atTop == nil)
         #expect(Self.scan(scrolled: 5, page: false).atTop == nil)
         var none = Self.scan(scrolled: 5)
         none.windowFrame = nil
         #expect(none.atTop == nil)
+        var cutNone = Self.scan(scrolled: 5, complete: false)
+        cutNone.windowFrame = nil
+        #expect(cutNone.atTop == nil)
+        #expect(Self.scan(scrolled: 5, page: false, complete: false).atTop == nil)
+    }
+
+    @Test func aLookCutShortThatFoundEnoughOnTheEdgeSaysScrolled() {
+        // #224: big pages stop the look at its cap; enough of the page's own named things on its top edge is proof
+        // that it was scrolled, whatever the rest holds. Fewer is not proof of the top.
+        let enough = PageReference.fewest
+        #expect(Self.scan(scrolled: enough - 1, complete: false).atTop == nil)
+        #expect(Self.scan(scrolled: enough, complete: false).atTop == false)
+        #expect(Self.scan(scrolled: 9, complete: false).atTop == false)
+        // The browser's own buttons, a frame's things, unnamed things: not counted, cut short or not.
+        var r = Self.scan(scrolled: enough - 1, complete: false, toolbar: 8)
+        r.items += (0..<4).map { AXScan.Item(role: "AXLink", label: "Ad \($0)", frame: NSRect(x: 100, y: 719, width: 200, height: 1), document: 1) }
+        r.items += (0..<4).map { _ in AXScan.Item(role: "AXGroup", label: nil, frame: NSRect(x: 100, y: 719, width: 200, height: 1), document: 0) }
+        #expect(r.atTop == nil)
     }
 
     /// The pen over page B, its look at the window a fixture.
@@ -312,14 +353,22 @@ struct ArrivedScrolledTests {
     @Test func aCircledSpotKeepsWhetherThePageWasAtItsTop() throws {
         #expect(try #require(pen(Self.scan(scrolled: 0)).anchor(for: circle())).atTop == true)
         #expect(try #require(pen(Self.scan(scrolled: 9)).anchor(for: circle())).atTop == false)
-        #expect(try #require(pen(Self.scan(scrolled: 9, complete: false)).anchor(for: circle())).atTop == nil)
+        #expect(try #require(pen(Self.scan(scrolled: 9, complete: false)).anchor(for: circle())).atTop == false)
+        #expect(try #require(pen(Self.scan(scrolled: 0, complete: false)).anchor(for: circle())).atTop == nil)
     }
 
-    @Test func aHintKeptWhenTheLookWasCutShortIsGuessedAsBefore() throws {
-        let anchor = try #require(pen(Self.scan(scrolled: 9, complete: false)).anchor(for: circle()))
-        #expect(anchor.atTop == nil)
-        let note = StickyNote(id: "picture", anchor: anchor, kind: "tip", text: "t", by: "David", at: "2026-12-02", confirmed: "2026-12-02")
-        #expect(Self.guessed(note, on: Self.page(scrolled: 600)))
+    @Test func aHintKeptWhenTheLookWasCutShortIsNotGuessedOnAScrolledPage() throws {
+        // #224: kept on a big page scrolled down: the look stopped at its cap but found the page scrolled.
+        let scrolled = try #require(pen(Self.scan(scrolled: 9, complete: false)).anchor(for: circle()))
+        #expect(scrolled.atTop == false)
+        let note = StickyNote(id: "picture", anchor: scrolled, kind: "tip", text: "t", by: "David", at: "2026-12-02", confirmed: "2026-12-02")
+        #expect(!Self.guessed(note, on: Self.page(scrolled: 600)))
+        // Kept on a big page at its top, the look cut short with nothing on the edge: no mark, so as kept at the top.
+        let top = try #require(pen(Self.scan(scrolled: 0, complete: false)).anchor(for: circle()))
+        #expect(top.atTop == nil)
+        let unmarked = StickyNote(id: "picture", anchor: top, kind: "tip", text: "t", by: "David", at: "2026-12-02", confirmed: "2026-12-02")
+        #expect(!Self.guessed(unmarked, on: Self.page(scrolled: 600)))
+        #expect(Self.guessed(unmarked, on: Self.page()))
     }
 
     @Test func aHintKeptAfterAScrollUnderThePenSaysScrolled() throws {

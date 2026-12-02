@@ -43,11 +43,10 @@ struct PageReference: Equatable {
     /// reference taken at its top (or with its top unknown), as #179 has it: drawn unless the page moved since. With
     /// none (a fresh page still settling, the pen with hints off), or one taken with the page scrolled (it arrived
     /// so): drawn only when the page is at its top now, or where its top is isn't known. A hint kept before the pen
-    /// knew, or when its look didn't say (`atTop` nil), goes as it did before: drawn unless the page moved since its
-    /// reference (none: drawn).
+    /// knew, or when its look didn't say (`atTop` nil), goes as one kept at the top (#224): a spot drawn over
+    /// whatever is there now misleads more than a hint left out.
     static func guessHolds(kept: Bool?, now: () -> Bool?, reference: PageReference?, moved: () -> Bool) -> Bool {
-        if kept == false { return false }
-        guard kept != nil else { return reference == nil || !moved() }
+        guard kept ?? true else { return false }
         if let reference, reference.atTop != false { return !moved() }
         return now() != false
     }
