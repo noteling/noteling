@@ -44,6 +44,16 @@ final class HintsController {
     /// Holds the browser's page trees on while hints are on its page: once as they arrive, let go as they leave. The app
     /// wires the browsers; nothing is held by default.
     var browserHold = BrowserHold.none
+    /// Tells when the scene's window moves or changes size, so the marks drawn where it was go at once. The app wires
+    /// the windows; nothing is watched by default.
+    var windowWatch = WindowWatch.none
+    /// The scene's front window: its frame, the element with the focus, and the window itself. The app asks the
+    /// Accessibility tree; tests hand in their own.
+    var front: (_ bundleID: String) -> (frame: NSRect?, focus: AXUIElement?, window: AXUIElement?) = HintsController.front
+    /// Runs work on the main queue after a pause; tests run it on a clock of their own.
+    var later: (_ delay: TimeInterval, _ work: DispatchWorkItem) -> Void = { delay, work in
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
     /// Told how many marks were placed of how many hints, each time the page is read.
     var onPlaced: ((_ placed: Int, _ of: Int) -> Void)?
     /// Told, after each read of the page, the hints a click on it would show, for the bubble's glance; with hints
@@ -325,7 +335,7 @@ final class HintsController {
             self?.read()
         }
         pending = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        later(delay, work)
     }
 
     // MARK: following the page
@@ -372,12 +382,15 @@ final class HintsController {
         schedule(after: Self.settle)
     }
 
+    /// The scene's window moved or changed size (a notification's name): not yet followed.
+    func windowChanged(_ name: String) {}
+
     /// Every few seconds: the page is read again if anything happened to it, its window moved, or another element
     /// has the focus, as when a reload brings a new document: the keystroke or click that asked for it was seen, but
     /// the page it brought may have come after the look that followed, and then nothing else would look again.
-    private func beat() {
+    func beat() {
         guard let scene else { return }
-        let front = Self.front(bundleID: scene.bundleID)
+        let front = front(scene.bundleID)
         let moved = windowFrame != nil && front.frame != windowFrame
         if let was = focus, let now = front.focus, !CFEqual(was, now) { touch() }
         windowFrame = front.frame
@@ -393,13 +406,13 @@ final class HintsController {
 
     /// The scene's front window's frame and the element with the focus, by a few attributes rather than a walk of
     /// the page: enough to notice the window moved, or that another document came.
-    nonisolated static func front(bundleID: String) -> (frame: NSRect?, focus: AXUIElement?) {
-        guard let app = RunningApp.named(bundleID) else { return (nil, nil) }
+    nonisolated static func front(_ bundleID: String) -> (frame: NSRect?, focus: AXUIElement?, window: AXUIElement?) {
+        guard let app = RunningApp.named(bundleID) else { return (nil, nil, nil) }
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(axApp, 0.2)
         let window = AX.element(axApp, kAXFocusedWindowAttribute) ?? AX.element(axApp, kAXMainWindowAttribute)
         let frame = window.flatMap { ScreenHitTester.axFrame(of: $0, primaryMaxY: NSScreen.screens.first?.frame.maxY ?? 0) }
-        return (frame, AX.element(axApp, kAXFocusedUIElementAttribute))
+        return (frame, AX.element(axApp, kAXFocusedUIElementAttribute), window)
     }
 
     // MARK: the mouse
