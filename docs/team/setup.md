@@ -46,6 +46,9 @@ A pack's `requires:` and a job's `requires` name the secrets a script needs. Eac
 packs**, saying which pack or job uses it, and Jobs says "Needs … in Settings" on a job that's missing one. Noteling keeps
 them in the person's Keychain, and hands each script only the ones it names, as environment variables.
 
+`ANTHROPIC_API_KEY` counts too: a script that names it gets the person's own Anthropic key. While Settings shows the API
+key field, that field is the only one for it, and says which packs and jobs use it.
+
 In Noteling 0.7.0, a secret that only a job names has no field in Settings yet: bring it in the setup file, or name it in
 a pack's `requires` too. Later versions list it.
 

@@ -3,7 +3,7 @@ import Testing
 @testable import Familiar
 
 /// A pack or job that requires ANTHROPIC_API_KEY: while the API key field shows, it is the only field for that key,
-/// says who gets it, and what is typed there is what gets saved (#ISSUE).
+/// says who gets it, and what is typed there is what gets saved (#261).
 @MainActor
 struct SettingsAPIKeyFieldTests {
     static let key = "ANTHROPIC_API_KEY"
