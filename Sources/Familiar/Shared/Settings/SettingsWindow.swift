@@ -6,8 +6,36 @@ import SwiftUI
 
 @MainActor
 final class SettingsModel: ObservableObject {
+    /// Where secrets are read and written. Tests pass their own, so nothing reaches the Keychain.
+    struct SecretStore {
+        var get: (String) -> String?
+        var set: (String, String) -> Bool
+        static let live = SecretStore(get: { Secrets.get($0) }, set: { Secrets.set($0, $1) })
+    }
+
+    /// Start at login. Tests pass their own, so nothing reaches SMAppService.
+    struct LoginItem {
+        var isOn: () -> Bool
+        var turn: (Bool) throws -> Void
+        static let live = LoginItem(isOn: { SMAppService.mainApp.status == .enabled },
+                                    turn: { on in if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } })
+    }
+
+    private let secrets: SecretStore
+    private let loginItem: LoginItem
+    private let writeConfig: (Config) -> Void
+
+    init(secrets: SecretStore = .live, loginItem: LoginItem = .live, writeConfig: @escaping (Config) -> Void = { $0.save() }) {
+        self.secrets = secrets
+        self.loginItem = loginItem
+        self.writeConfig = writeConfig
+    }
+
     @Published var connectionMode = "api" {
-        didSet { if connectionMode == "api" { loadAPIKeyIfNeeded() } }
+        didSet {
+            if connectionMode == "api" { loadAPIKeyIfNeeded() }
+            if connectionMode != oldValue, !loading { rebuildSecrets() }   // the API key field comes or goes
+        }
     }
     @Published var claudePath = "" {
         didSet { connectionStatus = "" }
@@ -55,6 +83,9 @@ final class SettingsModel: ObservableObject {
     private var savedToolsRepoToken = ""
     private var loadedConfig = Config()
     private var apiKeyLoaded = false
+    private var loading = false
+    private var loadedAPIKey = ""
+    static let apiKeyName = "ANTHROPIC_API_KEY"
     private var packRequirements: [String: [String]] = [:]   // secret name → the packs that need it
     private var packSecretValues: [String: String] = [:]     // their values as loaded, legacy token files included
 
@@ -110,6 +141,12 @@ final class SettingsModel: ObservableObject {
     /// Your Anthropic key isn't sent to a gateway your team's tools set, so its field goes while one is.
     var showsAPIKey: Bool { connectionMode == "api" && !teamSets(.gateway) }
 
+    /// The packs and jobs that require your Anthropic key, as a caption under the API key field.
+    var apiKeyUsedBy: String? {
+        guard showsAPIKey, let names = packRequirements[Self.apiKeyName], !names.isEmpty else { return nil }
+        return PackSecret(id: Self.apiKeyName, packNames: names, value: "").usedBy
+    }
+
     /// The secrets the team's headers name, but not those a script makes. ANTHROPIC_API_KEY is the API key field's,
     /// while that shows.
     var teamSecretNames: [String] {
@@ -152,12 +189,17 @@ final class SettingsModel: ObservableObject {
     }
 
     /// The secret fields: those packs require, then those the team's headers name, keeping what is typed in them.
+    /// ANTHROPIC_API_KEY has no field of its own while the API key field shows: that field is the one for it, and
+    /// what is typed moves between the two when the connection changes.
     private func rebuildSecrets() {
         let teamNames = Set(teamSecretNames)
         let typed = Dictionary(packSecrets.map { ($0.id, $0.value) }, uniquingKeysWith: { first, _ in first })
-        packSecrets = Set(packRequirements.keys).union(teamNames).sorted().map { key in
+        if showsAPIKey, let carried = typed[Self.apiKeyName], !carried.isEmpty, carried != packSecretValues[Self.apiKeyName] { apiKey = carried }
+        let fromAPIField = !showsAPIKey && apiKeyLoaded && !apiKey.isEmpty && apiKey != loadedAPIKey ? apiKey : nil
+        let required = packRequirements.keys.filter { $0 != Self.apiKeyName || !showsAPIKey }
+        packSecrets = Set(required).union(teamNames).sorted().map { key in
             PackSecret(id: key, packNames: packRequirements[key] ?? [], team: teamNames.contains(key),
-                       value: typed[key] ?? packSecretValues[key] ?? Secrets.get(key) ?? "")
+                       value: typed[key] ?? (key == Self.apiKeyName ? fromAPIField : nil) ?? packSecretValues[key] ?? secrets.get(key) ?? "")
         }
     }
 
@@ -169,12 +211,15 @@ final class SettingsModel: ObservableObject {
 
     private func loadAPIKeyIfNeeded() {
         guard !apiKeyLoaded else { return }
-        apiKey = loadedConfig.apiKey.isEmpty ? (Secrets.get("ANTHROPIC_API_KEY") ?? "") : loadedConfig.apiKey
+        apiKey = loadedConfig.apiKey.isEmpty ? (secrets.get("ANTHROPIC_API_KEY") ?? "") : loadedConfig.apiKey
+        loadedAPIKey = apiKey
         apiKeyLoaded = true
     }
 
     /// `jobs` are the jobs kept as folders: the secrets their job.json `requires` get fields here too, as the packs' do.
     func load(config: Config, packs: [ToolPack], team: TeamSettings? = nil, jobs: [FolderJob] = []) {
+        loading = true
+        defer { loading = false }
         loadedConfig = config
         apiKeyLoaded = false
         apiKey = config.apiKey
@@ -193,7 +238,7 @@ final class SettingsModel: ObservableObject {
         hideFromScreenShare = config.hideFromScreenShare
         notesShortcut = config.notesShortcut
         autoHints = config.autoHints
-        startAtLogin = SMAppService.mainApp.status == .enabled
+        startAtLogin = loginItem.isOn()
         allowControl = config.allowControl
         controlInBackground = config.controlInBackground
         backgroundDirectClicks = config.backgroundDirectClicks
@@ -202,7 +247,7 @@ final class SettingsModel: ObservableObject {
         toolsDir = config.resolvedToolsDir.path
         toolsRepo = config.toolsRepo
         toolsRepoBranch = LinkedToolsUpdater.branch(config)
-        toolsRepoToken = Secrets.get(LinkedTools.tokenKey) ?? ""
+        toolsRepoToken = secrets.get(LinkedTools.tokenKey) ?? ""
         savedToolsRepo = toolsRepo.trimmingCharacters(in: .whitespacesAndNewlines)
         savedToolsRepoToken = toolsRepoToken
         var byKey: [String: [String]] = [:]
@@ -210,7 +255,7 @@ final class SettingsModel: ObservableObject {
         for job in jobs { for k in job.requires where !(byKey[k] ?? []).contains(job.name) { byKey[k, default: []].append(job.name) } }
         packRequirements = byKey
         packSecretValues = Dictionary(uniqueKeysWithValues: byKey.keys.map { key in
-            var value = Secrets.get(key) ?? ""
+            var value = secrets.get(key) ?? ""
             if value.isEmpty {   // legacy: a bare `token` file inside a pack folder that needs this key
                 for p in packs where p.requires.contains(key) {
                     if let t = try? String(contentsOf: p.dir.appendingPathComponent("token"), encoding: .utf8),
@@ -290,28 +335,29 @@ final class SettingsModel: ObservableObject {
     func save(into config: Config) -> Config {
         message = ""
         guard var c = checkedFields(into: config) else { return config }
+        // The API key goes last: while its field shows, what is typed there is what's kept.
+        for s in packSecrets where !secrets.set(s.id, s.value) { message = "Could not save \(s.id) to the Keychain." }
         if showsAPIKey {
-            if Secrets.set("ANTHROPIC_API_KEY", apiKey) {
+            if secrets.set("ANTHROPIC_API_KEY", apiKey) {
                 c.apiKey = ""
             } else {
                 message = "Could not save the API key to the Keychain."
             }
         }
-        for s in packSecrets where !Secrets.set(s.id, s.value) { message = "Could not save \(s.id) to the Keychain." }
         toolsRepo = c.toolsRepo
         savedToolsRepo = c.toolsRepo
-        if Secrets.set(LinkedTools.tokenKey, toolsRepoToken) {
+        if secrets.set(LinkedTools.tokenKey, toolsRepoToken) {
             savedToolsRepoToken = toolsRepoToken.trimmingCharacters(in: .whitespacesAndNewlines)
         } else {
             message = "Could not save the team tools token to the Keychain."
         }
         do {
-            if startAtLogin, SMAppService.mainApp.status != .enabled { try SMAppService.mainApp.register() }
-            if !startAtLogin, SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
+            if startAtLogin, !loginItem.isOn() { try loginItem.turn(true) }
+            if !startAtLogin, loginItem.isOn() { try loginItem.turn(false) }
         } catch {
             message = "Start at login: \(error.localizedDescription)"
         }
-        c.save()
+        writeConfig(c)
         loadedConfig = c
         if message.isEmpty { message = "Saved." }
         return c
@@ -384,7 +430,10 @@ struct SettingsView: View {
                         Text(model.connectionStatus).font(.caption).textSelection(.enabled)
                     }
                 } else {
-                    if model.showsAPIKey { SecureField("API key", text: $model.apiKey) }
+                    if model.showsAPIKey {
+                        SecureField("API key", text: $model.apiKey)
+                        if let usedBy = model.apiKeyUsedBy { Text(usedBy).font(.caption).foregroundStyle(.secondary) }
+                    }
                     TextField("Model", text: $model.model)
                         .setByTeam(model.teamSets(.model))
                     Picker("Effort", selection: $model.effort) {
