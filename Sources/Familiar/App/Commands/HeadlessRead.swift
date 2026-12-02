@@ -113,7 +113,7 @@ enum HeadlessRead {
                 frame: e.frame.map { [$0.minX, $0.minY, $0.width, $0.height].map(Double.init) })
         }
         return Found(name: name, role: role, match: !exact.isEmpty ? "exact" : !alike.isEmpty ? "alike" : "none",
-                     count: hits.count, unique: hits.count == 1, visible: 0, hits: hits)
+                     count: hits.count, unique: hits.count == 1, visible: hits.filter(\.visible).count, hits: hits)
     }
 
     /// The report for a page read (or not), and the exit code a caller acts on.

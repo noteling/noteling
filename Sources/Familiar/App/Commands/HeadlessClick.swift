@@ -123,7 +123,7 @@ enum HeadlessClick {
         // An alike hit's label is the control's own name on this page (page words): report counts only.
         report.find = found.match == "exact" ? found
             : HeadlessRead.Found(name: ask.name, role: ask.role, match: found.match, count: found.count,
-                                 unique: found.unique, visible: 0, hits: [])
+                                 unique: found.unique, visible: found.visible, hits: [])
         if hits.isEmpty {
             if found.match == "alike" { return refuse(Exit.notUniqueOrNotExact.rawValue, "not_exact") }
             return refuse((page.loading || page.truncated ? HeadlessRead.Exit.partial : HeadlessRead.Exit.notFound).rawValue,
