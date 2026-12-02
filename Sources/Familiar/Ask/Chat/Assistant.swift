@@ -537,17 +537,17 @@ final class Assistant: ObservableObject {
             let held = evidence == .none ? nil : FrozenScreen(scene: ctx)
             var seen = SeenScreen(kind: .screen, at: held?.at ?? Date(), place: SeenScreen.place(ctx))
             let maxEdge = config.maxImageLongEdge
-            let capturing = Task { () -> CGImage? in
-                guard let held else { return nil }
+            let capturing = Task { () -> (picture: CGImage?, failure: Error?) in
+                guard let held else { return (nil, nil) }
                 do {
                     let raw = try await captureDisplay(nil)
                     let picture = ScreenCapture.downscale(raw.image, maxLongEdge: maxEdge)
                     held.keep(picture: picture)
                     if generation == captureGeneration { onCaptured?(CaptureMoment(image: picture, screen: raw.screen)) }
-                    return picture
+                    return (picture, nil)
                 } catch {
                     Log.info("ask: no screenshot: \(error.localizedDescription)")
-                    return nil
+                    return (nil, error)
                 }
             }
             if evidence == .page, let bundle = ctx?.bundleID {
@@ -566,15 +566,20 @@ final class Assistant: ObservableObject {
                 }
             }
             Log.info("ask: screenshot \(attach ? "attached" : "skipped") (mode \(config.screenshotMode))")
-            let picture = await capturing.value
+            let (picture, failure) = await capturing.value
             guard generation == captureGeneration else { finishRequest(); return }
+            // Without Screen Recording the pad says so, as a pen pick's does; the question still goes.
+            if let failure, case ScreenCaptureError.notPermitted? = failure as? ScreenCaptureError {
+                transcript.append(ChatMessage(role: .error, text: failure.localizedDescription))
+            }
             if let picture, attach, needsFreshCapture(for: ctx), let shot = ScreenCapture.encode(picture) {
                 content.append(imageBlock(shot))
                 lastCapture = (Date(), ctx)
                 seen.pictures.append(picture)
                 Log.info("ask: screenshot \(shot.width)x\(shot.height) \(shot.sizeKB)KB")
             }
-            if held != nil {
+            // Held only when something of the screen was kept: a picture or the page's text.
+            if let held, held.picture != nil || held.pageText != nil {
                 seen.held = !controlsForeground
                 setSeen(seen, on: m.id)
             }

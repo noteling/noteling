@@ -82,6 +82,8 @@ struct ChatHeldChipTests {
         #expect(question.seen?.pageText?.contains("Add to cart") == true)
         #expect(question.seen?.pictures.isEmpty == true)
         #expect(fixture.client.sentText.contains("Add to cart"))
+        // Only a missing permission gets a row; other capture failures stay in the log, as before.
+        #expect(!fixture.assistant.transcript.contains { $0.role == .error })
     }
 
     @MainActor
