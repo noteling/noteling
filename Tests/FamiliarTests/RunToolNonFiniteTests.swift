@@ -48,6 +48,12 @@ struct RunToolNonFiniteTests {
         #expect(result?["d"] as? String == "NaN")
     }
 
+    @Test func ordinaryFloatsAreLeftAsTheyAre() throws {
+        let (json, output) = try Self.run("[0.1, -2.5, 0.0, 1e308, 5e-324, 7]")
+        let numbers = (json?["result"] as? [Any])?.compactMap { ($0 as? NSNumber)?.doubleValue }
+        #expect(numbers == [0.1, -2.5, 0.0, 1e308, 5e-324, 7], "\(output)")
+    }
+
     @Test func aNonFiniteKeyKeepsTheTextItAlwaysHad() throws {
         let (json, output) = try Self.run("{nan: 1, inf: 2, -inf: 3}")
         let result = json?["result"] as? [String: Any]
