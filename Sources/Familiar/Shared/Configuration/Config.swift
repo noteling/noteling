@@ -188,10 +188,11 @@ struct Config: Codable {
     final class SkippedKeys { var names: [String] = [] }
     static let skippedKeys = CodingUserInfoKey(rawValue: "noteling.config.skippedKeys")!
 
-    /// Reads config.json. Noteling never destroys a settings file it can't read: a value of the wrong kind costs only
-    /// that key and the file is left as it is; a file that can't be read at all is left as it is too, copied to
-    /// config.json.bad (owner-only: it may hold a key), and defaults are used for this run. Only a clean read is written
-    /// back, so new keys show up with their defaults. The log gets key names and the kind of error, never a value.
+    /// Reads config.json. Noteling never destroys a settings file it can't read. A value of the wrong kind costs only
+    /// that key: the original file is copied to config.json.bad (owner-only: it may hold a key) and then written back
+    /// with the readable values and defaults for the rest. A file that can't be read at all is left as it is, copied the
+    /// same way, and defaults are used for this run. If the copy fails nothing is written here. A clean read is written
+    /// back so new keys show up with their defaults. The log gets key names and the kind of error, never a value.
     static func read(file: URL = Config.file, log: (String) -> Void = { Log.info($0) },
                      keep: (Data, URL) -> Bool = { Config.keepCopy($0, at: $1) }) -> ConfigRead {
         let fm = FileManager.default
@@ -208,8 +209,13 @@ struct Config: Codable {
         do {
             let cfg = try decoder.decode(Config.self, from: data)
             guard skipped.names.isEmpty else {
-                log("config: \(file.lastPathComponent) has values of the wrong kind for \(skipped.names.joined(separator: ", ")); those use their defaults and the file was left as it is")
-                return ConfigRead(config: cfg, problem: .keysSkipped(skipped.names, kept: false))
+                // Ordinary use saves the settings (a bubble drag, a pad resize), so the file can't just be left alone:
+                // keep what the person had first, then write the file back so a later save has nothing left to lose.
+                let bad = file.appendingPathExtension("bad")
+                let kept = keep(data, bad)
+                if kept { cfg.save(to: file) }
+                log("config: \(file.lastPathComponent) has values of the wrong kind for \(skipped.names.joined(separator: ", ")); those use their defaults" + (kept ? ", the file was copied to \(bad.lastPathComponent) and written again" : "; copying it to \(bad.lastPathComponent) failed, so it was not written"))
+                return ConfigRead(config: cfg, problem: .keysSkipped(skipped.names, kept: kept))
             }
             cfg.save(to: file)   // rewrite so new keys show up with defaults
             return ConfigRead(config: cfg, problem: nil)
@@ -258,18 +264,23 @@ struct ConfigRead {
 
 /// What was wrong with config.json. Key names only: a value may be a secret.
 enum ConfigReadProblem: Equatable {
-    /// These keys held a value of the wrong kind and use their defaults; the rest of the file was used.
+    /// These keys held a value of the wrong kind and use their defaults; the rest of the file was used. `kept`: the
+    /// original went to config.json.bad and the file was written again; if not, the file wasn't written.
     case keysSkipped([String], kept: Bool)
-    /// The file couldn't be read at all: defaults are in use, the file was left alone and copied to config.json.bad.
+    /// The file couldn't be read at all: defaults are in use and the file was left alone; `kept`: copied to config.json.bad.
     case unreadable(kept: Bool)
 
     /// What the person is told, once per launch.
     var message: String {
         switch self {
-        case .unreadable:
+        case .unreadable(true):
             return "Your settings file couldn't be read, so Noteling is using defaults. Your file was kept as config.json.bad."
-        case .keysSkipped(let keys, _):
-            return "Some of your settings couldn't be read (\(keys.joined(separator: ", "))), so those use their defaults. Your settings file was left as it is."
+        case .unreadable(false):
+            return "Your settings file couldn't be read, so Noteling is using defaults. Noteling couldn't keep a copy of it."
+        case .keysSkipped(let keys, true):
+            return "Some of your settings couldn't be read (\(keys.joined(separator: ", "))), so those use their defaults. Your old file was kept as config.json.bad."
+        case .keysSkipped(let keys, false):
+            return "Some of your settings couldn't be read (\(keys.joined(separator: ", "))), so those use their defaults. Noteling couldn't keep a copy of your file."
         }
     }
 }

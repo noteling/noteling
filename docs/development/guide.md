@@ -512,7 +512,7 @@ in [Keeping a team's tools](../team/README.md); here is how the app keeps it.
   `watches/` folder still holds one.
 
 ## Config (`~/.noteling/config.json`)
-If a value has the wrong kind (say `"maxTokens": "4096"`), that key uses its default and the rest of the file is read. If the file can't be read at all, Noteling uses defaults for that run, leaves the file as it is, keeps a copy as `config.json.bad` (owner-only), and says so once on the pad. Either way the file is only written again when it reads cleanly or when you save Settings.
+If a value has the wrong kind (say `"maxTokens": "4096"`), that key uses its default and the rest of the file is read; the file is then written again with the default in that key. If the file can't be read at all, Noteling uses defaults for that run. Either way Noteling first keeps what you had as `config.json.bad` (owner-only, replacing any older copy) and says so once on the pad. Noteling writes config.json again as you use it (moving the note, resizing the pad, saving Settings), so after a problem `config.json.bad` is where your old values are. If the copy can't be made, the pad says so and Noteling doesn't write the file at launch.
 
 | key | default | meaning |
 |---|---|---|
