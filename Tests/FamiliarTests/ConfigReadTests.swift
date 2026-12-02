@@ -40,7 +40,7 @@ struct ConfigReadTests {
     }
 
     @Test(arguments: [
-        #"{"model": "kept-model", "apiKey": "PLACEHOLDER-KEY-123",}"#,   // a hand edit that left a trailing comma
+        #"{"model": "kept-model" "apiKey": "PLACEHOLDER-KEY-123"}"#,     // a hand edit that lost a comma
         #"{"model": "kept-model", "apiKey": "PLACEHOLDER-KEY-123""#,     // cut short
         #"["model", "PLACEHOLDER-KEY-123"]"#,                              // not settings at all
     ])
@@ -66,10 +66,10 @@ struct ConfigReadTests {
         let bad = dir.appendingPathComponent("config.json.bad")
         try Data("old".utf8).write(to: bad)
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: bad.path)
-        try Data(#"{"apiKey": "PLACEHOLDER",}"#.utf8).write(to: file)
+        try Data(#"{"apiKey": "PLACEHOLDER" "model": "x"}"#.utf8).write(to: file)
         _ = Config.read(file: file, log: { _ in })
         #expect((try? perms(bad)) == 0o600)
-        #expect(String(decoding: (try? Data(contentsOf: bad)) ?? Data(), as: UTF8.self) == #"{"apiKey": "PLACEHOLDER",}"#)
+        #expect(String(decoding: (try? Data(contentsOf: bad)) ?? Data(), as: UTF8.self) == #"{"apiKey": "PLACEHOLDER" "model": "x"}"#)
     }
 
     @Test func aGoodFileIsReadAndGainsNewKeys() throws {
