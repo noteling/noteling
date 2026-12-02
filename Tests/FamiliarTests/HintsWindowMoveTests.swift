@@ -51,6 +51,18 @@ struct HintsWindowMoveTests {
         }
     }
 
+    /// Holds a read until let go.
+    @MainActor final class Gate {
+        private var waiting: CheckedContinuation<Void, Never>?
+        private var opened = false
+        var isWaiting: Bool { waiting != nil }
+        func wait() async {
+            if opened { return }
+            await withCheckedContinuation { waiting = $0 }
+        }
+        func open() { opened = true; waiting?.resume(); waiting = nil }
+    }
+
     private let moved = kAXWindowMovedNotification as String
     private let resized = kAXWindowResizedNotification as String
     private let frame = NSRect(x: 100, y: 500, width: 120, height: 30)
@@ -264,5 +276,37 @@ struct HintsWindowMoveTests {
         later.advance(to: HintsController.settle)
         await hints.settle()
         #expect(hints.marks.count == 1)
+    }
+
+    // T11: a read under way as the window starts moving saw the page where the window was: it is dropped, and only the
+    // look after the move shows the marks.
+    @Test func aReadUnderWayWhenTheWindowMovesIsDropped() async {
+        let later = Later(), watch = Watch()
+        let hints = hints(later, watch)
+        await shown(hints)
+        let gate = Gate()
+        let there = frame.offsetBy(dx: 200, dy: 0)
+        let here = frame
+        var n = 0
+        hints.reader = { _, notes, _ in
+            n += 1
+            if n == 1 {
+                await gate.wait()
+                return .init(marks: notes.map { .init(note: $0, frame: here) })   // where the window was
+            }
+            return .init(marks: notes.map { .init(note: $0, frame: there) })
+        }
+        var told = 0
+        hints.onShown = { _ in told += 1 }
+        hints.read()
+        for _ in 0..<20 where !gate.isWaiting { await Task.yield() }
+        #expect(gate.isWaiting)
+        watch.post(moved)
+        later.advance(to: HintsController.settle)
+        gate.open()
+        await hints.settle()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(told == 1)
+        #expect(hints.marks.map(\.frame) == [there])
     }
 }
