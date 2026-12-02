@@ -253,9 +253,10 @@ final class DeckModel: ObservableObject {
         }
     }
 
-    /// The person took a Do it back: the card is back on the deck, nothing ran.
+    /// The person took a Do it back: the card is back on the deck, nothing ran. A press already under way can't be
+    /// taken back: it runs to its result.
     func undo() {
-        guard let pending else { return }
+        guard let pending, !running.contains(pending.id) else { return }
         pressTask?.cancel()
         pressTask = nil
         held.remove(pending.id)
@@ -269,6 +270,7 @@ final class DeckModel: ObservableObject {
         guard !running.contains(matter.id) else { return }
         running.insert(matter.id)
         defer { running.remove(matter.id) }
+        if pending?.id == matter.id { pending?.pressing = true }
         let result = await press?(matter, action)
         held.remove(matter.id)
         if pending?.id == matter.id { pending = nil }
@@ -366,10 +368,17 @@ struct StickersView: View {
             }
             if let pending = model.pending {
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    let left = max(0, Int(pending.until.timeIntervalSince(context.date).rounded(.up)))
-                    Button("\(pending.label) in \(left) s · undo") { model.undo() }
-                        .buttonStyle(PaperTabStyle())
-                        .help("Take it back: nothing runs")
+                    if pending.pressing {
+                        // Under way: it can't be taken back, so no undo; the result replaces this line.
+                        Button("\(pending.label)…") {}
+                            .buttonStyle(PaperTabStyle())
+                            .disabled(true)
+                    } else {
+                        let left = max(0, Int(pending.until.timeIntervalSince(context.date).rounded(.up)))
+                        Button("\(pending.label) in \(left) s · undo") { model.undo() }
+                            .buttonStyle(PaperTabStyle())
+                            .help("Take it back: nothing runs")
+                    }
                 }
                 .padding(.leading, 14 * scale).padding(.top, model.card == nil ? 0 : 6)
                 .transition(.opacity)
