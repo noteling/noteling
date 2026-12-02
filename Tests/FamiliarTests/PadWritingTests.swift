@@ -57,6 +57,47 @@ struct PadWritingTests {
         #expect(assistant.suggestions == ["Why is it the only one?", "Check another zip"])
     }
 
+
+    /// Clear while an answer is being written: the pad stays empty. What the connection writes after Clear belongs to a
+    /// turn that is gone, so none of it lands, and the pad takes a new question once that turn ends, as before.
+    @Test
+    func clearingWhileAnAnswerIsWrittenKeepsThePadEmpty() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        let assistant = fixture.assistant
+        let client = ClearedClient()
+        assistant.useConnection(client)
+
+        var cleared = false
+        var afterClear: [String] = []
+        let watching = assistant.$transcript.sink { transcript in
+            if cleared { afterClear += transcript.map(\.text) }
+        }
+        defer { watching.cancel() }
+        client.shown = { piece in
+            assistant.transcript.last(where: { $0.role == .assistant })?.text == Assistant.writingText(piece)
+        }
+        client.clear = {
+            assistant.clearConversation()
+            cleared = true
+        }
+
+        assistant.question = "whose offer wins here"
+        assistant.ask()
+
+        let end = Date().addingTimeInterval(30)
+        while Date() < end, assistant.chatBusy {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!assistant.chatBusy)
+        #expect(client.wroteAfterClear)
+        #expect(cleared)
+        let shownAfterClear = afterClear
+        #expect(shownAfterClear.isEmpty)
+        let left = assistant.transcript.count
+        #expect(left == 0)
+    }
+
     @MainActor
     private final class Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("pad-writing-\(UUID().uuidString)")
@@ -102,6 +143,37 @@ struct PadWritingTests {
                     while Date() < end, !(await MainActor.run { shown(piece) }) { try await Task.sleep(for: .milliseconds(20)) }
                 }
             }
+            messages.append(["role": "assistant", "content": [["type": "text", "text": final]]])
+            return ClaudeReply(text: final, inputTokens: 1, outputTokens: 1, cacheRead: 0, toolCalls: 0)
+        }
+    }
+
+    /// Writes one piece, waits until the pad shows it, has the test press Clear, then writes on as if nothing happened,
+    /// slowly enough that the pad would show it.
+    final class ClearedClient: ConversationClient, StreamsText {
+        var shown: (@MainActor (String) -> Bool)?
+        var clear: (@MainActor () -> Void)?
+        var wroteAfterClear = false
+        var effort = "medium"
+        var maxTokens = 1024
+        var maxToolRounds = 8
+        var shouldStop: () -> Bool = { false }
+        var onText: ((String) -> Void)?
+
+        func converse(system: String, tools: [[String: Any]], messages: inout [[String: Any]],
+                      executor: @escaping ToolExecutor, onStatus: @escaping (String) -> Void) async throws -> ClaudeReply {
+            onText?("It's")
+            if let shown {
+                let end = Date().addingTimeInterval(30)
+                while Date() < end, !(await MainActor.run { shown("It's") }) { try await Task.sleep(for: .milliseconds(20)) }
+            }
+            if let clear { await MainActor.run { clear() } }
+            for piece in ["It's ADS Inc's offer.", "It's ADS Inc's offer, the only one."] {
+                onText?(piece)
+                wroteAfterClear = true
+                try await Task.sleep(for: .milliseconds(300))
+            }
+            let final = "It's ADS Inc's offer, the only one for 07960."
             messages.append(["role": "assistant", "content": [["type": "text", "text": final]]])
             return ClaudeReply(text: final, inputTokens: 1, outputTokens: 1, cacheRead: 0, toolCalls: 0)
         }
