@@ -443,7 +443,12 @@ enum AXScan {
         /// on or above the top of the part of it in view (Chrome puts what scrolled away there). Nil with no page, or
         /// when the walk stopped short of the whole window.
         var atTop: Bool? {
-            nil
+            guard complete, let window = windowFrame, let page else { return nil }
+            let area = window.intersection(page)
+            guard !area.isNull, !area.isEmpty else { return nil }
+            // AppKit's y goes up: the top edge is the area's maxY.
+            let above = items.filter { $0.document == 0 && $0.label?.isEmpty == false && $0.frame.maxY >= area.maxY - PageReference.edgeTolerance }
+            return above.count < PageReference.fewest
         }
     }
 

@@ -28,7 +28,26 @@ struct PageReference: Equatable {
     /// above the top edge of the part of it in view. Chrome puts a thing scrolled above the view on that edge, others
     /// above it. Nil with no window or no frame for the page's document: where its top is isn't known.
     static func atTop(_ page: PageSnapshot) -> Bool? {
-        nil
+        guard let window = page.windowFrame, let frame = page.documents.first?.frame else { return nil }
+        let area = window.intersection(frame)
+        guard !area.isNull, !area.isEmpty else { return nil }
+        let above = page.elements.filter { element in
+            guard element.document == 0, element.label?.isEmpty == false, let f = element.frame, f.width > 0, f.height > 0 else { return false }
+            return f.minY <= area.minY + edgeTolerance
+        }
+        return above.count < fewest
+    }
+
+    /// Whether a hint guessed at its spot in the window may be drawn there: where the page is now is where it was
+    /// when the hint was kept. A hint kept partway down the page never is: how far down isn't known. With the page's
+    /// reference taken at its top (or with its top unknown), as #179 has it: drawn unless the page moved since. With
+    /// none (a fresh page still settling, the pen with hints off), or one taken with the page scrolled (it arrived
+    /// so): drawn only when the page is at its top now, or where its top is isn't known. A hint kept before the pen
+    /// knew (`atTop` nil) is judged by the page alone.
+    static func guessHolds(kept: Bool?, now: () -> Bool?, reference: PageReference?, moved: () -> Bool) -> Bool {
+        if kept == false { return false }
+        if let reference, reference.atTop != false { return !moved() }
+        return now() != false
     }
 
     /// How a thing of the page is known again: its role and its name.
