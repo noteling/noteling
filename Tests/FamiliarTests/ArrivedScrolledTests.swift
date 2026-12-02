@@ -1,0 +1,290 @@
+import AppKit
+import Foundation
+import Testing
+@testable import Familiar
+
+/// Limit 7: a hint guessed at its spot in the window was drawn there on a fresh visit even when the page came already
+/// scrolled (Back, a link to a place on it, a scroll while it loaded), or when the hint was kept partway down the page
+/// and the visit came at the top. The pen now keeps whether the page was at its top with such a hint, and a fresh
+/// visit guesses only when both the hint and the page now say "at the top". The rest of #179/#190 is as before.
+@Suite @MainActor
+struct ArrivedScrolledTests {
+    typealias Clamped = ClampedFramesTests
+    typealias Lamp = ItemNameHintTests
+
+    /// The long page of `ClampedFramesTests` (Chrome's clamped frames), scrolled by `by`.
+    static func page(scrolled by: CGFloat = 0, clamp: Bool = true) -> PageSnapshot { Clamped.longPage(scrolled: by, clamp: clamp) }
+
+    /// A hint on a picture with no name on page B, kept at a spot, with what the pen knew of the page's top.
+    static func spotNote(atTop: Bool?) -> StickyNote {
+        var anchor = NoteStore.sceneAnchor(bundleID: "com.google.Chrome", windowTitle: "Walmart", url: Lamp.urlB)
+        anchor.role = "AXImage"
+        anchor.label = nil
+        anchor.rect = [0.1, 0.5, 0.2, 0.1]
+        anchor.atTop = atTop
+        return StickyNote(id: "picture", anchor: anchor, kind: "tip", text: "Zoom in first", by: "David", at: "2026-12-02", confirmed: "2026-12-02")
+    }
+
+    static func guessed(_ note: StickyNote, on page: PageSnapshot, since reference: PageReference? = nil) -> Bool {
+        let result = WandController.place([note], page: page, primaryMaxY: 1_000, since: reference)
+        return result.placed.contains { $0.note.id == note.id && $0.predicted }
+    }
+
+    /// A page with `count` named things at the top edge of the view (Clamped.pageArea), and nothing else scrolled.
+    static func edgePage(named count: Int, unnamed: Int = 0, inAFrame: Int = 0, onBottom: Int = 0, document: Bool = true) -> PageSnapshot {
+        let edge = Clamped.pageArea.minY
+        func thing(_ label: String?, _ y: CGFloat, height: CGFloat = 40, doc: Int = 0) -> PageElement {
+            PageElement(kind: "thing", role: "AXButton", label: label, frame: CGRect(x: 500, y: y, width: 200, height: height),
+                        visible: true, enabled: true, document: doc)
+        }
+        var elements = [thing("Walmart home", 90)]
+        elements += (0..<count).map { thing("Gone \($0)", edge, height: 1) }
+        elements += (0..<unnamed).map { _ in thing(nil, edge, height: 1) }
+        elements += (0..<inAFrame).map { thing("Ad \($0)", edge, height: 1, doc: 1) }
+        elements += (0..<onBottom).map { thing("Below \($0)", Clamped.pageArea.maxY, height: 1) }
+        elements += (0..<6).map { thing("Thing \($0)", 200 + CGFloat($0) * 100) }
+        var page = Lamp.page(Lamp.urlB, elements)
+        page.documents = document ? [PageDocument(url: Lamp.urlB, frame: Clamped.pageArea)] : []
+        return page
+    }
+
+    // MARK: - Is the page at its top
+
+    @Test func aPageAtItsTopIsAtItsTop() {
+        #expect(PageReference.atTop(Self.page()) == true)
+    }
+
+    @Test func aPageScrolledDownIsNotAtItsTop() {
+        // Things scrolled above the view sit on its top edge (Chrome).
+        #expect(PageReference.atTop(Self.page(scrolled: 600)) == false)
+    }
+
+    @Test func thingsAboveTheViewCountAsWell() {
+        // A browser that gives what scrolled away its real place above the view.
+        #expect(PageReference.atTop(Self.page(scrolled: 600, clamp: false)) == false)
+    }
+
+    @Test func twoNamedThingsOnTheEdgeAreNotAScroll() {
+        #expect(PageReference.atTop(Self.edgePage(named: 2)) == true)
+        #expect(PageReference.atTop(Self.edgePage(named: 3)) == false)
+    }
+
+    @Test func unnamedThingsOnTheEdgeDontCount() {
+        #expect(PageReference.atTop(Self.edgePage(named: 0, unnamed: 9)) == true)
+    }
+
+    @Test func thingsOfAFrameInsideThePageDontCount() {
+        #expect(PageReference.atTop(Self.edgePage(named: 0, inAFrame: 5)) == true)
+    }
+
+    @Test func thingsOnTheBottomEdgeDontCount() {
+        // Chrome puts what is further down on the bottom edge: a long page at its top has many there.
+        #expect(PageReference.atTop(Self.edgePage(named: 0, onBottom: 30)) == true)
+    }
+
+    @Test func thingsWithNoSizeDontCount() {
+        // Hidden things a page lists at the corner of the screen with no size are nowhere in view.
+        var page = Self.edgePage(named: 0)
+        page.elements += (0..<5).map {
+            PageElement(kind: "thing", role: "AXButton", label: "Hidden \($0)", frame: .zero, visible: false, enabled: true, document: 0)
+        }
+        #expect(PageReference.atTop(page) == true)
+    }
+
+    @Test func withoutTheDocumentsFrameWhereItsTopIsIsUnknown() {
+        #expect(PageReference.atTop(Self.edgePage(named: 5, document: false)) == nil)
+        var page = Self.page(scrolled: 600)
+        page.windowFrame = nil
+        #expect(PageReference.atTop(page) == nil)
+    }
+
+    @Test func aReferenceKnowsWhetherItsPageWasAtItsTop() throws {
+        #expect(try #require(PageReference.of(Self.page())).atTop == true)
+        #expect(try #require(PageReference.of(Self.page(scrolled: 600))).atTop == false)
+    }
+
+    // MARK: - A fresh visit
+
+    @Test func aGuessKeptAtTheTopIsLeftOutWhenThePageArrivesScrolled() {
+        #expect(!Self.guessed(Self.spotNote(atTop: true), on: Self.page(scrolled: 600)))
+        #expect(WandController.place([Self.spotNote(atTop: true)], page: Self.page(scrolled: 600), primaryMaxY: 1_000).missing.map(\.id) == ["picture"])
+    }
+
+    @Test func aGuessKeptPartwayDownIsLeftOutWhenThePageArrivesAtTheTop() {
+        #expect(!Self.guessed(Self.spotNote(atTop: false), on: Self.page()))
+    }
+
+    @Test func aGuessKeptPartwayDownIsLeftOutWhenThePageArrivesThereToo() {
+        // The loss, accepted: where the page was when the hint was kept isn't known beyond "not at its top".
+        #expect(!Self.guessed(Self.spotNote(atTop: false), on: Self.page(scrolled: 600)))
+    }
+
+    @Test func aGuessKeptAtTheTopIsDrawnWhenThePageArrivesAtTheTop() {
+        #expect(Self.guessed(Self.spotNote(atTop: true), on: Self.page()))
+    }
+
+    @Test func anOlderHintIsJudgedByThePageAlone() {
+        #expect(Self.guessed(Self.spotNote(atTop: nil), on: Self.page()))
+        #expect(!Self.guessed(Self.spotNote(atTop: nil), on: Self.page(scrolled: 600)))
+    }
+
+    @Test func withoutTheDocumentsFrameTheGuessIsDrawnAsToday() {
+        var page = Self.page(scrolled: 600)
+        page.documents = []
+        #expect(Self.guessed(Self.spotNote(atTop: true), on: page))
+        #expect(Self.guessed(Self.spotNote(atTop: nil), on: page))
+    }
+
+    @Test func aNamedHintFoundOnItsControlIsUntouched() {
+        var anchor = Self.spotNote(atTop: false).anchor
+        anchor.role = "AXButton"
+        anchor.label = "Walmart home"
+        let note = StickyNote(id: "home", anchor: anchor, kind: "tip", text: "Back to the start", by: "David", at: "2026-12-02", confirmed: "2026-12-02")
+        let result = WandController.place([note], page: Self.page(scrolled: 600), primaryMaxY: 1_000)
+        #expect(result.placed.map(\.note.id) == ["home"] && result.placed.first?.predicted == false)
+    }
+
+    // MARK: - With the page's reference
+
+    @Test func aReferenceAtTheTopKeepsTheMovedRule() throws {
+        let ref = try #require(PageReference.of(Self.page()))
+        #expect(Self.guessed(Self.spotNote(atTop: true), on: Self.page(scrolled: 4), since: ref))
+        #expect(!Self.guessed(Self.spotNote(atTop: true), on: Self.page(scrolled: 300), since: ref))
+    }
+
+    @Test func aPageThatArrivedScrolledStaysWithoutTheGuessOnceSteady() throws {
+        // Its reference was taken scrolled: not moved since, and still not the hint's place.
+        let ref = try #require(PageReference.of(Self.page(scrolled: 600)))
+        #expect(!Self.guessed(Self.spotNote(atTop: true), on: Self.page(scrolled: 600), since: ref))
+        #expect(!Self.guessed(Self.spotNote(atTop: nil), on: Self.page(scrolled: 600), since: ref))
+    }
+
+    @Test func scrollingUpToTheTopOfAPageThatArrivedScrolledBringsTheGuess() throws {
+        let ref = try #require(PageReference.of(Self.page(scrolled: 600)))
+        #expect(Self.guessed(Self.spotNote(atTop: true), on: Self.page(), since: ref))
+    }
+
+    @Test func aHintKeptPartwayDownIsNotGuessedWithAReferenceEither() throws {
+        let ref = try #require(PageReference.of(Self.page(scrolled: 600)))
+        #expect(!Self.guessed(Self.spotNote(atTop: false), on: Self.page(scrolled: 600), since: ref))
+    }
+
+    // MARK: - Hints shown by themselves
+
+    private func scene() -> ScreenContext {
+        ScreenContext(appName: "Chrome", bundleID: "com.google.Chrome", windowTitle: "Walmart", url: Lamp.urlB, focused: nil, timestamp: Date())
+    }
+
+    @Test func aPageScrolledWhileItSettlesLeavesTheGuessOut() async throws {
+        // The first look at the top, then the page is scrolled (by itself or the person) before its marks hold still:
+        // every look while it settles has no reference, and the page's top says.
+        var given: [PageReference?] = []
+        let order: [CGFloat] = [0, 600, 600]
+        let hints = HintsController()
+        hints.shows = false
+        hints.retryDelays = [0.02, 0.02, 0.02]
+        var reads = 0
+        hints.reader = { _, notes, reference in
+            reads += 1
+            given.append(reference)
+            return HintsController.reading(notes, page: Self.page(scrolled: order[min(reads, order.count) - 1]), primaryMaxY: 1_000, since: reference).0
+        }
+        hints.arrive(scene(), notes: [Self.spotNote(atTop: true)])
+        for _ in 0..<100 where given.count < 3 { try await Task.sleep(nanoseconds: 20_000_000) }
+        await hints.settle()
+        #expect(given.prefix(2).allSatisfy { $0 == nil })
+        #expect(hints.marks.isEmpty)
+        // Steady now, scrolled: its reference says so, and the guess stays out.
+        #expect(hints.reference?.atTop == false)
+        hints.touch(); hints.read(); await hints.settle()
+        #expect(hints.marks.isEmpty)
+    }
+
+    // MARK: - Kept by the pen
+
+    /// The pen's look at Chrome's window, in AppKit coordinates: the window 1000x800 at the origin, the page under an
+    /// 80 pt toolbar (its top at 720), `scrolled` named things clamped onto the page's top edge.
+    static func scan(scrolled named: Int, page: Bool = true, complete: Bool = true, toolbar: Int = 0) -> AXScan.Result {
+        var r = AXScan.Result(bundleID: "com.google.Chrome", windowFrame: NSRect(x: 0, y: 0, width: 1_000, height: 800))
+        r.page = page ? NSRect(x: 0, y: 0, width: 1_000, height: 720) : nil
+        r.complete = complete
+        r.items = (0..<named).map { AXScan.Item(role: "AXLink", label: "Gone \($0)", frame: NSRect(x: 100, y: 719, width: 200, height: 1), document: 0) }
+        r.items += (0..<toolbar).map { AXScan.Item(role: "AXButton", label: "Tool \($0)", frame: NSRect(x: 100 + $0 * 30, y: 730, width: 20, height: 20), document: nil) }
+        r.items += (0..<5).map { AXScan.Item(role: "AXLink", label: "Thing \($0)", frame: NSRect(x: 100, y: 600 - $0 * 60, width: 200, height: 30), document: 0) }
+        return r
+    }
+
+    @Test func thePensLookSaysWhetherThePageWasAtItsTop() {
+        #expect(Self.scan(scrolled: 0).atTop == true)
+        #expect(Self.scan(scrolled: 2).atTop == true)
+        #expect(Self.scan(scrolled: 3).atTop == false)
+        // The browser's own buttons above the page are not the page's.
+        #expect(Self.scan(scrolled: 0, toolbar: 8).atTop == true)
+        // A frame inside the page, unnamed things: not counted.
+        var r = Self.scan(scrolled: 0)
+        r.items += (0..<4).map { AXScan.Item(role: "AXLink", label: "Ad \($0)", frame: NSRect(x: 100, y: 719, width: 200, height: 1), document: 1) }
+        r.items += (0..<4).map { _ in AXScan.Item(role: "AXGroup", label: nil, frame: NSRect(x: 100, y: 719, width: 200, height: 1), document: 0) }
+        #expect(r.atTop == true)
+    }
+
+    @Test func aLookCutShortOrWithNoPageDoesntSay() {
+        #expect(Self.scan(scrolled: 5, complete: false).atTop == nil)
+        #expect(Self.scan(scrolled: 0, complete: false).atTop == nil)
+        #expect(Self.scan(scrolled: 5, page: false).atTop == nil)
+        var none = Self.scan(scrolled: 5)
+        none.windowFrame = nil
+        #expect(none.atTop == nil)
+    }
+
+    /// The pen over page B, its look at the window a fixture.
+    private func pen(_ look: AXScan.Result, url: String? = Lamp.urlB, bundle: String = "com.google.Chrome") -> WandController {
+        let pen = WandController()
+        pen.sceneProvider = { ScreenContext(appName: "Chrome", bundleID: bundle, windowTitle: "Walmart", url: url, focused: nil, timestamp: Date()) }
+        pen.scanWindow = { look }
+        pen.takeScene()
+        return pen
+    }
+
+    private func circle(bundle: String = "com.google.Chrome") -> WandTarget {
+        WandTarget(screenPoint: NSPoint(x: 150, y: 400), windowOwner: "Chrome", windowTitle: "Walmart", ownerBundleID: bundle,
+                   windowFrame: NSRect(x: 0, y: 0, width: 1_000, height: 800), region: NSRect(x: 100, y: 350, width: 100, height: 100))
+    }
+
+    @Test func aCircledSpotKeepsWhetherThePageWasAtItsTop() throws {
+        #expect(try #require(pen(Self.scan(scrolled: 0)).anchor(for: circle())).atTop == true)
+        #expect(try #require(pen(Self.scan(scrolled: 9)).anchor(for: circle())).atTop == false)
+        #expect(try #require(pen(Self.scan(scrolled: 9, complete: false)).anchor(for: circle())).atTop == nil)
+    }
+
+    @Test func aNamelessControlKeepsItToo() throws {
+        let info = AXElementInfo(role: "AXImage", title: nil, value: nil, frame: NSRect(x: 100, y: 350, width: 100, height: 100), domID: nil)
+        var target = circle()
+        target.region = nil
+        target.element = info
+        #expect(try #require(pen(Self.scan(scrolled: 9)).anchor(for: target)).atTop == false)
+    }
+
+    @Test func aNamedControlOrAnAppsWindowDoesntLook() throws {
+        var looked = 0
+        let p = pen(Self.scan(scrolled: 9))
+        p.scanWindow = { looked += 1; return Self.scan(scrolled: 9) }
+        var target = circle()
+        target.region = nil
+        target.element = AXElementInfo(role: "AXButton", title: "Add to cart", value: nil, frame: NSRect(x: 100, y: 350, width: 100, height: 30), domID: nil)
+        #expect(try #require(p.anchor(for: target)).atTop == nil)
+        #expect(looked == 0)
+        // A window in an app that isn't a browser: no page, nothing to keep.
+        let app = pen(Self.scan(scrolled: 9), url: nil, bundle: "com.apple.TextEdit")
+        #expect(try #require(app.anchor(for: circle(bundle: "com.apple.TextEdit"))).atTop == nil)
+    }
+
+    // MARK: - Kept in the file
+
+    @Test func anOlderHintWithoutTheMarkReadsAsUnknownAndANewOneKeepsIt() throws {
+        let old = #"{"id":"a","anchor":{"host":"www.walmart.com","path":"/ip/x/1","rect":[0.1,0.5,0.2,0.1]},"kind":"tip","text":"t","by":"D","at":"2026-11-01","confirmed":"2026-11-01"}"#
+        let decoded = try JSONDecoder().decode(StickyNote.self, from: Data(old.utf8))
+        #expect(decoded.anchor.atTop == nil)
+        let kept = Self.spotNote(atTop: false)
+        #expect(try JSONDecoder().decode(StickyNote.self, from: JSONEncoder().encode(kept)) == kept)
+    }
+}

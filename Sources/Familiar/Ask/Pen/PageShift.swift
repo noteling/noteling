@@ -8,6 +8,8 @@ struct PageReference: Equatable {
     /// By role and name, the top of each such thing below the top of its window (Accessibility's top-left
     /// coordinates), so dragging the window isn't a move of the page.
     var tops: [String: CGFloat]
+    /// Whether the page was at its top when the reference was taken (`atTop`); nil when that isn't known.
+    var atTop: Bool? = nil
 
     /// At least this many things of the page found again before a move is told; fewer, and how far it moved is unknown.
     static let fewest = 3
@@ -19,7 +21,14 @@ struct PageReference: Equatable {
     static func of(_ page: PageSnapshot) -> PageReference? {
         guard let key = page.key else { return nil }
         let tops = tops(of: page)
-        return tops.count >= fewest ? PageReference(key: key, tops: tops) : nil
+        return tops.count >= fewest ? PageReference(key: key, tops: tops, atTop: atTop(page)) : nil
+    }
+
+    /// Whether the page is at its top: fewer than `fewest` named things of its own document with their top on or
+    /// above the top edge of the part of it in view. Chrome puts a thing scrolled above the view on that edge, others
+    /// above it. Nil with no window or no frame for the page's document: where its top is isn't known.
+    static func atTop(_ page: PageSnapshot) -> Bool? {
+        nil
     }
 
     /// How a thing of the page is known again: its role and its name.

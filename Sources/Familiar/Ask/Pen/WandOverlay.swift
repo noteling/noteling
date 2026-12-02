@@ -96,6 +96,8 @@ final class WandController {
     private(set) var sceneNotes: [StickyNote] = []
     private(set) var placed: [PlacedNote] = []
     private var scan: AXScan.Result?
+    /// The front window's controls, read once for the pen's time up; a fixture in tests.
+    var scanWindow: () -> AXScan.Result = { AXScan.frontmostWindow() }
     /// Panels showing notes only, after the badge was clicked, and what puts them away.
     private var shown: [WandPanel] = []
     private var dismissal: Any?
@@ -634,7 +636,7 @@ final class WandController {
     @discardableResult
     private func ensureScan() -> AXScan.Result {
         if let scan { return scan }
-        let s = AXScan.frontmostWindow()
+        let s = scanWindow()
         scan = s
         return s
     }
