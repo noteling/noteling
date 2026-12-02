@@ -285,7 +285,9 @@ enum Prompt {
     pick; leave it out otherwise. May be empty.
     """
 
-    static func context(_ ctx: ScreenContext?, recent: [ScreenContext]) -> String {
+    /// What is in front of the person and what they did lately, with what time it is for them, at the top of every
+    /// question's text (in the message, not the system prompt, so it reaches every connection as written).
+    static func context(_ ctx: ScreenContext?, recent: [ScreenContext], now: Date, zone: TimeZone) -> String {
         var s = "## Current context\n"
         if let c = ctx {
             s += "App: \(c.appName) (\(c.bundleID))\n"

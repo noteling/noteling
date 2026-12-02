@@ -75,7 +75,7 @@ func runHeadlessAsk() async {
         let element = AXElementInfo(role: "AXStaticText", title: args[p + 1], frame: .zero)
         ask = "\n" + Prompt.wandInstruction(target: WandTarget(screenPoint: .zero, element: element, windowOwner: "Google Chrome", windowTitle: title), ctx: ctx)
     }
-    let text = Prompt.context(ctx, recent: []) + packContext.promptSection + brief + ask
+    let text = Prompt.context(ctx, recent: [], now: Date(), zone: .current) + packContext.promptSection + brief + ask
     // --control: expose the computer toolset (no HUD in headless mode). Only meaningful when the user asked for it.
     let controlOn = args.contains("--control")
     let control = ComputerController()

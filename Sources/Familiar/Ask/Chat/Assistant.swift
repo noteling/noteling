@@ -584,7 +584,7 @@ final class Assistant: ObservableObject {
                 if let b = await briefs?.brief(for: ctx, wait: 10) { brief = Prompt.brief(b); facts = b.facts }
                 guard generation == captureGeneration else { finishRequest(); return }
             }
-            let context = Prompt.context(ctx, recent: watcher.history) + packsSection(ctx)
+            let context = Prompt.context(ctx, recent: watcher.history, now: clock(), zone: zone) + packsSection(ctx)
             let text = context + brief + page + "\n## Question\n\(q)\n"
             content.append(["type": "text", "text": text])
             diagnoseChat(.contextReady)
@@ -623,6 +623,9 @@ final class Assistant: ObservableObject {
     /// What is in front for a pick; tests replace it.
     lazy var sceneNow: () -> ScreenContext? = { [unowned self] in self.watcher.sample() ?? self.watcher.current }
     /// How the screen is taken; tests replace it so they never capture the real display.
+    /// What time it is, and where, for the "Now:" line of each question; tests replace them.
+    var clock: () -> Date = { Date() }
+    var zone: TimeZone = .current
     var captureDisplay: (_ containing: NSPoint?) async throws -> RawCapture = { try await ScreenCapture.captureDisplay(containing: $0) }
 
     /// Wand pick: the notes stuck on the target go on the pad at once, the screen is taken (a full screenshot ringed at
@@ -698,7 +701,7 @@ final class Assistant: ObservableObject {
             let target = pick.target, ctx = pick.ctx
             let sent = Set((target.notes + pick.off).map(\.id))
             let elsewhere = registry.notes(for: ctx).filter { !sent.contains($0.id) }
-            let text = Prompt.context(ctx, recent: watcher.history) + packsSection(ctx, notes: false) + brief + "\n"
+            let text = Prompt.context(ctx, recent: watcher.history, now: clock(), zone: zone) + packsSection(ctx, notes: false) + brief + "\n"
                 + Prompt.wandInstruction(target: target, ctx: ctx, question: asked)
                 + Prompt.notes(onTarget: target.notes, notOnScreen: pick.off, furtherDown: target.furtherDown, elsewhere: elsewhere,
                                checks: ready.checks)
