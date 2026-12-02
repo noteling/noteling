@@ -10,6 +10,7 @@ import importlib.util
 import inspect
 import io
 import json
+import math
 import os
 import sys
 import traceback
@@ -29,10 +30,10 @@ def main():
             result = function(mod, name, path)(**args)
         if isinstance(result, dict) and isinstance(result.get("findings"), list):
             result["_columns"] = columns(result["findings"])
-        out = {"result": result}
+        out = {"result": finite(result)}
         if buf.getvalue().strip():
             out["stdout"] = buf.getvalue()[-4000:]
-        print(json.dumps(out, default=str))
+        print(json.dumps(out, default=str, allow_nan=False))
         return 0
     except Exception as e:  # noqa: BLE001
         out = {"error": f"{type(e).__name__}: {e}", "traceback": traceback.format_exc()[-3000:]}
@@ -40,6 +41,18 @@ def main():
             out["stdout"] = buf.getvalue()[-4000:]
         print(json.dumps(out, default=str))
         return 1
+
+
+def finite(value):
+    """The result with NaN and ±Infinity as None (JSON null): JSON has no such numbers, and the app can't read a line
+    that has them, so one empty cell would lose the whole result."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: finite(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [finite(item) for item in value]
+    return value
 
 
 def columns(rows):
