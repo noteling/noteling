@@ -152,6 +152,15 @@ struct ArrivedScrolledTests {
         #expect(!Self.guessed(Self.spotNote(atTop: true), on: Self.page(scrolled: 300), since: ref))
     }
 
+    @Test func aReferenceWithItsTopUnknownKeepsTheMovedRule() throws {
+        // No frame for the page's document: where its top is isn't known, and the reference's move rule holds.
+        func bare(_ by: CGFloat) -> PageSnapshot { var p = Self.page(scrolled: by, clamp: false); p.documents = [PageDocument(url: Lamp.urlB, frame: nil)]; return p }
+        let ref = try #require(PageReference.of(bare(0)))
+        #expect(ref.atTop == nil)
+        #expect(!Self.guessed(Self.spotNote(atTop: true), on: bare(300), since: ref))
+        #expect(Self.guessed(Self.spotNote(atTop: true), on: bare(0), since: ref))
+    }
+
     @Test func aPageThatArrivedScrolledStaysWithoutTheGuessOnceSteady() throws {
         // Its reference was taken scrolled: not moved since, and still not the hint's place.
         let ref = try #require(PageReference.of(Self.page(scrolled: 600)))
@@ -225,6 +234,43 @@ struct ArrivedScrolledTests {
         r.items += (0..<4).map { AXScan.Item(role: "AXLink", label: "Ad \($0)", frame: NSRect(x: 100, y: 719, width: 200, height: 1), document: 1) }
         r.items += (0..<4).map { _ in AXScan.Item(role: "AXGroup", label: nil, frame: NSRect(x: 100, y: 719, width: 200, height: 1), document: 0) }
         #expect(r.atTop == true)
+    }
+
+    /// Chrome's window as the pen's walk meets it (top-left coordinates, primary screen 1000 tall): its toolbar, the
+    /// page's web area under it with `scrolled` named links clamped onto its top edge, and a frame inside the page.
+    static func chrome(scrolled named: Int, inAFrame: Int = 0) -> FakeNode {
+        func link(_ label: String, y: CGFloat, height: CGFloat = 30) -> FakeNode { FakeNode("AXLink", ["AXTitle": label], frame: CGRect(x: 100, y: y, width: 200, height: height)) }
+        let ad = FakeNode("AXWebArea", [:], frame: CGRect(x: 600, y: 300, width: 300, height: 200),
+                          (0..<inAFrame).map { _ in link("Ad", y: 280, height: 1) })
+        let page = FakeNode("AXWebArea", [:], frame: CGRect(x: 0, y: 280, width: 1_000, height: 720),
+                            (0..<named).map { link("Gone \($0)", y: 280, height: 1) } + (0..<5).map { link("Thing \($0)", y: 400 + CGFloat($0) * 60) } + [ad])
+        let toolbar = FakeNode("AXToolbar", [:], frame: CGRect(x: 0, y: 200, width: 1_000, height: 80),
+                               (0..<6).map { FakeNode("AXButton", ["AXTitle": "Tool \($0)"], frame: CGRect(x: 10 + CGFloat($0) * 30, y: 279, width: 20, height: 2)) })
+        return FakeNode("AXWindow", [:], frame: CGRect(x: 0, y: 200, width: 1_000, height: 800), [toolbar, FakeNode("AXScrollArea", [:], [page])])
+    }
+
+    static func walked(_ window: FakeNode, maxNodes: Int = 2_500) -> AXScan.Result {
+        var r = AXScan.Result(bundleID: "com.google.Chrome", windowFrame: NSRect(x: 0, y: 0, width: 1_000, height: 800))
+        AXScan.walk(window, primaryMaxY: 1_000, maxNodes: maxNodes, into: &r)
+        return r
+    }
+
+    @Test func theWalkFindsThePagesOwnDocument() {
+        let r = Self.walked(Self.chrome(scrolled: 0, inAFrame: 4))
+        #expect(r.page == NSRect(x: 0, y: 0, width: 1_000, height: 720))
+        #expect(r.complete)
+        #expect(r.items.filter { $0.label == "Ad" }.allSatisfy { ($0.document ?? 0) > 0 })
+        #expect(r.items.filter { $0.label?.hasPrefix("Tool") == true }.allSatisfy { $0.document == nil })
+        #expect(r.atTop == true)
+        #expect(Self.walked(Self.chrome(scrolled: 3)).atTop == false)
+    }
+
+    @Test func aWalkCutShortSaysSo() {
+        let r = Self.walked(Self.chrome(scrolled: 9), maxNodes: 12)
+        #expect(!r.complete)
+        #expect(r.atTop == nil)
+        // Exactly enough nodes: the whole window was looked at.
+        #expect(Self.walked(Self.chrome(scrolled: 9), maxNodes: 1 + 1 + 6 + 1 + 1 + 9 + 5 + 1).complete)
     }
 
     @Test func aLookCutShortOrWithNoPageDoesntSay() {

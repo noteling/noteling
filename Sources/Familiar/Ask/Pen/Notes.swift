@@ -464,32 +464,57 @@ enum AXScan {
         guard let win = AX.element(axApp, kAXFocusedWindowAttribute) ?? AX.element(axApp, kAXMainWindowAttribute) else { return out }
         let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? 0
         out.windowFrame = ScreenHitTester.axFrame(of: win, primaryMaxY: primaryMaxY)
-        // Each node with the document it is in: none above the first page, 0 for that page, more for frames inside it.
-        var stack: [(AXUIElement, Int?)] = [(win, nil)]
+        walk(Node(element: win), primaryMaxY: primaryMaxY, maxNodes: maxNodes, into: &out)
+        return out
+    }
+
+    /// The window's labelled controls, and its page's own document: each node with the document it is in (none above
+    /// the first page, 0 for that page, more for frames inside it), until `maxNodes` were looked at.
+    static func walk<N: PageNode>(_ window: N, primaryMaxY: CGFloat, maxNodes: Int, into out: inout Result) {
+        func appKit(_ f: CGRect) -> NSRect { NSRect(x: f.minX, y: primaryMaxY - f.maxY, width: f.width, height: f.height) }
+        var stack: [(N, Int?)] = [(window, nil)]
         var visited = 0, documents = 0
         while visited < maxNodes, let (el, inDocument) = stack.popLast() {
             visited += 1
-            let role = AX.string(el, kAXRoleAttribute) ?? "AXUnknown"
+            let role = el.string(kAXRoleAttribute) ?? "AXUnknown"
             var document = inDocument
             if role == "AXWebArea" {
                 if inDocument == nil, out.page == nil {
                     document = 0
-                    out.page = ScreenHitTester.axFrame(of: el, primaryMaxY: primaryMaxY)
+                    out.page = el.frame.map(appKit)
                 } else {
                     documents += 1
                     document = documents
                 }
             }
-            if !structural.contains(role), let frame = ScreenHitTester.axFrame(of: el, primaryMaxY: primaryMaxY), frame.width > 0, frame.height > 0 {
+            if !structural.contains(role), let frame = el.frame.map(appKit), frame.width > 0, frame.height > 0 {
                 // Plain text goes by its own words, when they can be a name, as the page reader lists it.
-                let label = role == "AXStaticText" ? PageWalk.nameOfText(AX.string(el, kAXValueAttribute))
-                    : [AX.string(el, kAXTitleAttribute), AX.string(el, kAXDescriptionAttribute), AX.string(el, kAXPlaceholderValueAttribute)]
+                let label = role == "AXStaticText" ? PageWalk.nameOfText(el.string(kAXValueAttribute))
+                    : [el.string(kAXTitleAttribute), el.string(kAXDescriptionAttribute), el.string(kAXPlaceholderValueAttribute)]
                         .compactMap { $0 }.first { !$0.isEmpty }
                 out.items.append(Item(role: role, label: label, frame: frame, document: document))
             }
-            for k in AX.children(el).reversed() { stack.append((k, document)) }
+            for k in el.children.reversed() { stack.append((k, document)) }
         }
         out.complete = stack.isEmpty
-        return out
+    }
+
+    /// An element of the front window as the scan reads it, under the app's own time limit.
+    struct Node: PageNode {
+        let element: AXUIElement
+        func string(_ attribute: String) -> String? { AX.string(element, attribute) }
+        func number(_ attribute: String) -> Int? { nil }
+        func flag(_ attribute: String) -> Bool? { nil }
+        var frame: CGRect? {
+            var position: CFTypeRef?, size: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &position) == .success,
+                  AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &size) == .success,
+                  let position, let size, CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+            var point = CGPoint.zero, extent = CGSize.zero
+            AXValueGetValue(position as! AXValue, .cgPoint, &point)
+            AXValueGetValue(size as! AXValue, .cgSize, &extent)
+            return CGRect(origin: point, size: extent)
+        }
+        var children: [Node] { AX.children(element).map(Node.init) }
     }
 }
