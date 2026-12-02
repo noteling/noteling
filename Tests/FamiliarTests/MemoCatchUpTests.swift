@@ -136,6 +136,25 @@ import Testing
         #expect(seen == [id])
     }
 
+    @Test func aWakePostedOffMainComesUpOnMain() async {
+        var now = at
+        var woken: [String] = []
+        var onMain: [Bool] = []
+        let wakes = NotificationCenter()
+        let store = store(nil, { now }, { woken.append($0); onMain.append(Thread.isMainThread) })
+        store.start(wakes: wakes)
+        let id = note(store, due: at.addingTimeInterval(60))
+
+        // The wake arrives on a background thread.
+        now = at.addingTimeInterval(200)
+        DispatchQueue.global().async { wakes.post(name: NSWorkspace.didWakeNotification, object: nil) }
+        for _ in 0..<200 where woken.isEmpty { try? await Task.sleep(nanoseconds: 10_000_000) }
+        let seen = woken
+        let main = onMain
+        #expect(seen == [id])
+        #expect(main == [true])
+    }
+
     @Test func aTimerThatFiresLateStillWakesTheNote() {
         var now = at
         var woken: [String] = []

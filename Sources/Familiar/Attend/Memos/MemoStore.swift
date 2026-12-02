@@ -166,7 +166,8 @@ final class MemoStore: ObservableObject {
     func start(wakes: NotificationCenter = NSWorkspace.shared.notificationCenter) {
         if let wakeObserver { self.wakes?.removeObserver(wakeObserver) }
         self.wakes = wakes
-        wakeObserver = wakes.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { [weak self] _ in
+        wakeObserver = wakes.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            // On main whichever thread posts it; assumeIsolated would trap off main.
             MainActor.assumeIsolated { self?.wakeDue() }
         }
         wakeDue()
