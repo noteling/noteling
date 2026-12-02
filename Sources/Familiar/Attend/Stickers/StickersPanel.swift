@@ -95,6 +95,10 @@ final class DeckModel: ObservableObject {
     /// Cards stamped Do it, off the deck while their press waits.
     private var held: Set<String> = []
     private var pressTask: Task<Void, Never>?
+    /// Presses under way: a press runs once, however it was started.
+    private var running: Set<String> = []
+    /// A waiting press a second Do it started at once.
+    private var earlier: Task<Void, Never>?
     private var subscriptions = Set<AnyCancellable>()
 
     init(matters: Matters) {
@@ -224,11 +228,20 @@ final class DeckModel: ObservableObject {
             cardWent()
         case .doIt:
             guard let action = matter.view?.action else { return }
+            // One press waits at a time: a second Do it runs the waiting one now, so nothing the person asked for is lost.
+            // A press already under way is left to finish.
+            if let waiting = pending, waiting.id != matter.id, !running.contains(waiting.id), let first = matters.matter(id: waiting.id), let firstAction = first.view?.action {
+                pressTask?.cancel()
+                let before = earlier
+                earlier = Task { [weak self] in
+                    await before?.value
+                    await self?.run(first, firstAction)
+                }
+            }
             held.insert(matter.id)
             pending = PendingPress(id: matter.id, label: action.label, until: clock().addingTimeInterval(undoSeconds))
             cardWent()
             matters.memory?.append(["matter": matter.id, "stamp": "do", "waiting": action.label])
-            pressTask?.cancel()
             pressTask = Task { [weak self] in
                 let nanoseconds = UInt64(max(0, self?.undoSeconds ?? 0) * 1_000_000_000)
                 try? await Task.sleep(nanoseconds: nanoseconds)
@@ -249,11 +262,19 @@ final class DeckModel: ObservableObject {
     }
 
     /// The seconds passed: the press runs, the matter goes quiet with what was done, and the result shows for a moment.
+    /// A press that failed leaves the matter open and its card back on the deck, logged as tried, not done.
     private func run(_ matter: Matter, _ action: MatterView.Action) async {
+        guard !running.contains(matter.id) else { return }
+        running.insert(matter.id)
+        defer { running.remove(matter.id) }
         let result = await press?(matter, action)
         held.remove(matter.id)
-        pending = nil
-        matters.did(matter.id, action.label)
+        if pending?.id == matter.id { pending = nil }
+        if result?.failed == true {
+            matters.memory?.append(["matter": matter.id, "stamp": "tried", "failed": action.label])
+        } else {
+            matters.did(matter.id, action.label)
+        }
         if let result {
             said = (result.failed ? "Couldn't \(action.label.lowercased()): \(JobWords.clip(result.said, 80))" : "\(action.label) · \(JobWords.clock(result.at))")
         } else {
@@ -276,8 +297,12 @@ final class DeckModel: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
+    /// Waits for a press a second Do it started at once (tests).
+    func settled() async { await earlier?.value }
+
     /// Runs a waiting press now, without waiting the seconds out (tests, quitting).
     func flush() async {
+        await settled()
         guard let pending, let matter = matters.matter(id: pending.id), let action = matter.view?.action else { return }
         pressTask?.cancel()
         pressTask = nil

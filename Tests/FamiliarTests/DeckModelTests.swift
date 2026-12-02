@@ -118,4 +118,102 @@ import Testing
         await model.flush()
         #expect(model.said == "Couldn't nudge warehouse: job.py failed: KeyError: 'order'")
     }
+
+    private func pressing(_ model: DeckModel, failed: Bool = false) -> () -> [String] {
+        var pressed: [String] = []
+        model.press = { matter, action in
+            pressed.append(matter.id)
+            return FindingPress(label: action.label, at: self.at, said: failed ? "job.py failed: KeyError: 'order'" : "Nudged.", failed: failed)
+        }
+        return { pressed }
+    }
+
+    // #239: a second Do it while one waits runs the waiting press at once, then waits its own seconds.
+    @Test func aSecondDoItRunsTheWaitingOneAtOnceAndUndoTakesBackOnlyTheSecond() async throws {
+        let (model, matters, _, dir) = fixture()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        matters.save(matter("m-1", "One"))
+        matters.save(matter("m-2", "Two", minutesAgo: 5))
+        let pressed = pressing(model)
+        model.undoSeconds = 60
+        model.stamp(.doIt, on: "m-1")
+        model.stamp(.doIt, on: "m-2")
+        await model.settled()
+        let first = matters.matter(id: "m-1")
+        #expect(pressed() == ["m-1"])
+        #expect(first?.state == .quiet && first?.why == Matter.done("Nudge warehouse"))
+        #expect(model.pending?.id == "m-2" && matters.matter(id: "m-2")?.state == .open && model.cards.isEmpty)
+        model.undo()
+        let back = model.cards.map(\.id)
+        #expect(back == ["m-2"] && model.pending == nil)
+        #expect(matters.matter(id: "m-1")?.state == .quiet && pressed() == ["m-1"])
+    }
+
+    @Test func aSecondDoItThenQuittingPressesBothOnce() async throws {
+        let (model, matters, _, dir) = fixture()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        matters.save(matter("m-1", "One"))
+        matters.save(matter("m-2", "Two", minutesAgo: 5))
+        let pressed = pressing(model)
+        model.undoSeconds = 60
+        model.stamp(.doIt, on: "m-1")
+        model.stamp(.doIt, on: "m-2")
+        await model.flush()
+        let ids = pressed().sorted()
+        #expect(ids == ["m-1", "m-2"] && model.pending == nil)
+        #expect(matters.matter(id: "m-1")?.state == .quiet && matters.matter(id: "m-2")?.state == .quiet)
+    }
+
+    @Test func theFirstDoItIsNeverPressedTwiceWhenItsSecondsRunOut() async throws {
+        let (model, matters, _, dir) = fixture()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        matters.save(matter("m-1", "One"))
+        matters.save(matter("m-2", "Two", minutesAgo: 5))
+        let pressed = pressing(model)
+        model.undoSeconds = 0.3
+        model.stamp(.doIt, on: "m-1")
+        model.stamp(.doIt, on: "m-2")
+        await model.settled()
+        // Wait well past both presses' seconds: m-2 runs once on its own, m-1 doesn't run again.
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        let ids = pressed()
+        #expect(ids.filter { $0 == "m-1" }.count == 1)
+        #expect(ids.filter { $0 == "m-2" }.count == 1)
+    }
+
+    // #240: a failed press leaves the card on the deck, not filed as done and not counted.
+    @Test func aFailedDoItPutsTheCardBackAndIsNotCountedAsDone() async throws {
+        let (model, matters, log, dir) = fixture()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        matters.save(matter("m-1", "One"))
+        let pressed = pressing(model, failed: true)
+        model.stamp(.doIt, on: "m-1")
+        await model.flush()
+        let kept = matters.matter(id: "m-1")
+        #expect(pressed() == ["m-1"] && model.pending == nil)
+        #expect(kept?.state == .open && kept?.why != Matter.done("Nudge warehouse"))
+        let deck = model.cards.map(\.id)
+        #expect(deck == ["m-1"])
+        #expect(model.said == "Couldn't nudge warehouse: job.py failed: KeyError: 'order'")
+        let receipt = Receipt.today(log: log, matters: matters, now: at)
+        #expect(receipt.did.isEmpty && receipt.decided == 0)
+        let logged = try lines(dir)
+        #expect(!logged.contains { $0["did"] != nil })
+        #expect(logged.contains { $0["stamp"] as? String == "tried" && $0["failed"] as? String == "Nudge warehouse" && $0["matter"] as? String == "m-1" })
+        // The person can still decide: Not now puts it away.
+        model.stamp(.notNow, on: "m-1")
+        #expect(matters.matter(id: "m-1")?.state == .quiet && matters.matter(id: "m-1")?.why == Matter.putAway)
+    }
+
+    @Test func aDoItWithNothingToPressStillGoesQuietAsDone() async throws {
+        let (model, matters, log, dir) = fixture()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        matters.save(matter("m-1", "One"))
+        model.stamp(.doIt, on: "m-1")
+        await model.flush()
+        let quiet = matters.matter(id: "m-1")
+        #expect(quiet?.state == .quiet && quiet?.why == Matter.done("Nudge warehouse") && model.cards.isEmpty)
+        let receipt = Receipt.today(log: log, matters: matters, now: at)
+        #expect(receipt.did.count == 1)
+    }
 }
