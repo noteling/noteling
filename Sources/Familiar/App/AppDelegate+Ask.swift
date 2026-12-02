@@ -386,5 +386,6 @@ extension BrowserHold {
     static let browsers = BrowserHold(
         name: "browsers",
         hold: { bundleID in RunningApp.named(bundleID).flatMap { BrowserAccessibility.hold($0) ? $0.processIdentifier : nil } },
-        release: { BrowserAccessibility.release($0) })
+        release: { BrowserAccessibility.release($0) },
+        nudge: { BrowserAccessibility.nudge(pid: $0) })
 }

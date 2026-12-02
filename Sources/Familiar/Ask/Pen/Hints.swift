@@ -174,6 +174,8 @@ final class HintsController {
         settling = nil
         reference = nil
         loading = false
+        nudged = nil
+        toldAgain = false
         for panel in panels { panel.orderOut(nil) }
         panels = []
         if let pid = heldBrowser { heldBrowser = nil; browserHold.release(pid) }
@@ -270,6 +272,7 @@ final class HintsController {
             }
             return
         }
+        if reading?.treeless == true { tellAgain() }
         let marks = reading?.marks ?? []
         let loading = reading?.loading == true
         onShown?(reading?.shown ?? marks.map(\.note))
@@ -309,6 +312,20 @@ final class HintsController {
             let delay = retryDelays[retries]
             retries += 1
             schedule(after: delay)
+        }
+    }
+
+    /// The held browser's page read with no tree: it may have missed being told someone listens as it was held (a
+    /// browser just launched can), so it is told again, at most every `nudgeSpacing`. The reads already asked for carry on.
+    private func tellAgain() {
+        guard let pid = heldBrowser, let scene else { return }
+        let now = now()
+        if let last = nudged, now.timeIntervalSince(last) < Self.nudgeSpacing { return }
+        nudged = now
+        browserHold.nudge(pid)
+        if !toldAgain {
+            toldAgain = true
+            Log.info("hints: page unreadable, told \(scene.bundleID) again")
         }
     }
 
@@ -492,7 +509,8 @@ final class HintsController {
                                            below: Set(placed.below.map(\.id)), window: window)
         return (Reading(marks: placed.placed.map { Mark(note: $0.note, frame: $0.frame) }, pageURL: page.url, missing: placed.missing.count,
                         notFound: placed.missing, loading: page.loading, shown: shown, reference: PageReference.of(page),
-                        windowMoved: page.windowMoved), placed.placed)
+                        windowMoved: page.windowMoved,
+                        treeless: page.elements.isEmpty && PageReader.treeWhenListened.contains(page.bundleID)), placed.placed)
     }
 
     /// Another app's window from its Accessibility tree, with the hints placed on it as the pen places them.
