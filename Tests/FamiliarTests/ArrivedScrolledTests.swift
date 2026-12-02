@@ -156,6 +156,14 @@ struct ArrivedScrolledTests {
         #expect(!Self.guessed(Self.spotNote(atTop: true), on: Self.page(scrolled: 300), since: ref))
     }
 
+    @Test func aReferenceAtTheTopKeepsTheMovedRuleWhenThePageIsAtItsTopNow() throws {
+        // The reference says the page was at its top; it moved since, so the spot isn't where it was, whatever the
+        // page's top reads now.
+        var ref = try #require(PageReference.of(Self.page(scrolled: 300)))
+        ref.atTop = true
+        #expect(!Self.guessed(Self.spotNote(atTop: true), on: Self.page(), since: ref))
+    }
+
     @Test func aReferenceWithItsTopUnknownKeepsTheMovedRule() throws {
         // No frame for the page's document: where its top is isn't known, and the reference's move rule holds.
         func bare(_ by: CGFloat) -> PageSnapshot { var p = Self.page(scrolled: by, clamp: false); p.documents = [PageDocument(url: Lamp.urlB, frame: nil)]; return p }
