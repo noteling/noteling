@@ -15,7 +15,7 @@ enum WatchLearnComposition {
         return WatchLearnSession(operations: .init(start: { onClick in
             let settings = config()
             recorder.config = settings
-            recorder.hotkeyLabel = HotKey.display(settings.hotkey.isEmpty ? "control+option+space" : settings.hotkey)
+            recorder.hotkeyLabel = HotKey.label(settings.hotkey)
             recorder.onClickCount = onClick
             lease = try activities.acquire(.recording)
             do { try recorder.start() } catch { release(); throw error }

@@ -83,7 +83,7 @@ struct BubbleView: View {
             Button("Hide bubble") { shell.onHideBubble?() }
             Button("Quit Noteling") { NSApp.terminate(nil) }
         }
-        .help("Click: your notes  ·  Double-click: chat  ·  Hold: pick up the pen  ·  ⌃⌥Space: pen")
+        .help("Click: your notes  ·  Double-click: chat  ·  Hold: pick up the pen  ·  \(state.hotkeyLabel): pen")
         // The lamp: off when nothing needs you, warm when something does, hot when it can't wait. A click opens the deck.
         .overlay(alignment: .topLeading) {
             if !shell.lampHidden {
@@ -297,7 +297,7 @@ struct BubbleView: View {
 
     /// The hand's tooltip describes the effective state: a fresh install (control off) never shows a purple hand that does nothing.
     private var handHelp: String {
-        if sense.controlActive && state.backgroundOn { return "Working in the background task screen — Stop is there, or ⌃⌥Space." }
+        if sense.controlActive && state.backgroundOn { return "Working in the background task screen — Stop is there, or \(state.hotkeyLabel)." }
         if !state.config.allowControl { return "Control is off. Click to let Noteling do things for you — it works in the window while you carry on." }
         if state.backgroundOn { return "Works in the window you asked about while you carry on — your mouse and keyboard stay yours. Click to have it take the mouse instead." }
         return "Takes the mouse when it does things for you. Click to have it work in the window while you carry on instead."
@@ -414,7 +414,7 @@ struct BubbleView: View {
             }
             .padding(.bottom, 1)
             Button { state.startWand() } label: { Image(systemName: "pencil.and.outline").font(.system(size: 17, weight: .medium)).foregroundStyle(Pad.penInk) }
-                .buttonStyle(.plain).disabled(state.busy).help("Pick up the pen (⌃⌥Space)")
+                .buttonStyle(.plain).disabled(state.busy).help("Pick up the pen (\(state.hotkeyLabel))")
                 .opacity(state.busy ? 0.4 : 1)
             Button { state.ask() } label: {   // the nib: ink on paper by day, a paper disc on the dark desk by night
                 ZStack {
@@ -500,6 +500,11 @@ struct BubbleView: View {
             .help("Drag to resize")
     }
 
+    /// The footer's words for the pen's key, with the key in effect.
+    static func footerKeyWords(watching: Bool, working: Bool, hotkey: String) -> String {
+        watching ? "⌃⌥Space stop watching" : working ? "⌃⌥Space stop" : "⌃⌥Space pen"   // STUB
+    }
+
     private var footer: some View {
         HStack {
             if !state.hasConnection {
@@ -509,7 +514,7 @@ struct BubbleView: View {
                 Text(state.status)
             }
             Spacer()
-            Text(state.watching ? "⌃⌥Space stop watching" : state.peek.isWorking ? "⌃⌥Space stop" : "⌃⌥Space pen")
+            Text(Self.footerKeyWords(watching: state.watching, working: state.peek.isWorking, hotkey: state.hotkeyLabel))
             resizeGrip
         }
         .font(.caption2).foregroundStyle(Pad.deskInkSoft(dark))

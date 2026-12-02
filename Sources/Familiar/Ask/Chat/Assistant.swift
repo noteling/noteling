@@ -207,6 +207,9 @@ final class Assistant: ObservableObject {
     }
     private var toldSettingsProblem = false
 
+    /// The pen's key as the pad and bubble name it ("⌃⌥Space" by default), from the settings in effect.
+    var hotkeyLabel: String { "⌃⌥Space" }   // STUB: the pad named the default
+
     /// Desktop work began on the request: the chat keeps the request and says the work is in the background, so the
     /// result has a place to land and the person knows they can follow up here. The task window shows the progress; the
     /// request continues in the coordinator, and clearing the chat does not stop it.
@@ -331,7 +334,7 @@ final class Assistant: ObservableObject {
     func toggleWatching() { if watching { stopWatching() } else { startWatching() } }
 
     private func recordingLine(_ clicks: Int) -> String {
-        let hotkey = HotKey.display(config.hotkey.isEmpty ? "control+option+space" : config.hotkey)
+        let hotkey = hotkeyLabel
         return "Recording — \(clicks) click\(clicks == 1 ? "" : "s") · \(hotkey) to stop"
     }
 
