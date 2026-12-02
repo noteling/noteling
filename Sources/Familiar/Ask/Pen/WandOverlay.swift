@@ -96,6 +96,9 @@ final class WandController {
     private(set) var sceneNotes: [StickyNote] = []
     private(set) var placed: [PlacedNote] = []
     private var scan: AXScan.Result?
+    /// The front window's controls, read once for the pen's time up, and afresh when a hint on a page is kept; a
+    /// fixture in tests.
+    var scanWindow: () -> AXScan.Result = { AXScan.frontmostWindow() }
     /// Panels showing notes only, after the badge was clicked, and what puts them away.
     private var shown: [WandPanel] = []
     private var dismissal: Any?
@@ -359,7 +362,9 @@ final class WandController {
         func appKit(_ frame: CGRect) -> NSRect { NSRect(x: frame.minX, y: primaryMaxY - frame.maxY, width: frame.width, height: frame.height) }
         var placed: [PlacedNote] = [], missing: [StickyNote] = [], below: [StickyNote] = []
         // Worked out only for a hint that would be guessed at its spot.
-        lazy var moved = reference.map { $0.key == page.key && PageReference.moved(from: $0, to: page) } ?? false
+        let reference = reference.flatMap { $0.key == page.key ? $0 : nil }
+        lazy var moved = reference.map { PageReference.moved(from: $0, to: page) } ?? false
+        lazy var atTop = PageReference.atTop(page)
         for note in notes {
             let anchor = note.anchor
             let spot = anchor.spot(in: page.windowFrame)
@@ -422,8 +427,11 @@ final class WandController {
             // pen's, on the words inside a button.
             if found == nil, anchor.label == nil || (anchor.isOnTheItemsName && (anchor.role != "AXStaticText" || anchor.near != nil)), let spot {
                 // The spot is a place in the window, not on the page: once the page moved since its hints showed
-                // steady, whatever sits there now is not the hint's control (#179).
-                if moved { missing.append(note); continue }
+                // steady (#179), or it isn't where it was when the hint was kept (it came scrolled, or the hint was
+                // kept partway down), whatever sits there now is not the hint's control.
+                guard PageReference.guessHolds(kept: anchor.atTop, now: { atTop }, reference: reference, moved: { moved }) else {
+                    missing.append(note); continue
+                }
                 found = spot
                 predicted = true
             }
@@ -634,7 +642,7 @@ final class WandController {
     @discardableResult
     private func ensureScan() -> AXScan.Result {
         if let scan { return scan }
-        let s = AXScan.frontmostWindow()
+        let s = scanWindow()
         scan = s
         return s
     }
@@ -731,6 +739,8 @@ final class WandController {
         if let region = target.region {
             guard let wf = target.windowFrame else { return nil }
             a.rect = NoteAnchor.fractions(of: region, in: wf)
+            // A fresh look, not the pen's own: the page may have scrolled since the pen came up.
+            if a.page != nil { a.atTop = scanWindow().atTop }
             return a
         }
         guard let e = target.element, !e.isSecure else { return nil }
@@ -743,7 +753,11 @@ final class WandController {
         // one's file says where it was.
         if let f = e.frame, let wf = target.windowFrame { a.rect = NoteAnchor.fractions(of: f, in: wf) }
         if let label = e.anchorLabel { a.label = String(label.prefix(120)); return a }
-        return a.rect == nil ? nil : a
+        guard a.rect != nil else { return nil }
+        // A control with no name is guessed at its spot on a later visit: whether the page was at its top goes with it,
+        // from a fresh look (the pen's own may be from before a scroll).
+        if a.page != nil { a.atTop = scanWindow().atTop }
+        return a
     }
 
     /// Keeps a note: on the scene, on screen as a sticker, and through `onNoteSave` into its pack.

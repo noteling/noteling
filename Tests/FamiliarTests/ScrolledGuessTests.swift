@@ -41,7 +41,7 @@ struct ScrolledGuessTests {
     }
 
     static func reference(_ page: PageSnapshot) -> PageReference {
-        PageReference(key: PageKey.of(page.url!)!, tops: PageReference.tops(of: page))
+        PageReference(key: PageKey.of(page.url!)!, tops: PageReference.tops(of: page), atTop: PageReference.atTop(page))
     }
 
     // MARK: - How far the page moved

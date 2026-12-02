@@ -22,6 +22,9 @@ struct NoteAnchor: Codable, Equatable {
     var near: NoteNear? = nil
     /// The page's class names for the control, the steady ones, to tell it from its neighbours on the next page.
     var classes: [String]? = nil
+    /// For a hint guessed at its spot: whether the page was at its top when the hint was kept. Nil when that wasn't
+    /// known (no page in view, a window too big to look through, a hint kept before this was), and the page alone says.
+    var atTop: Bool? = nil
 
     var isRegion: Bool { label == nil && rect != nil }
 
@@ -423,12 +426,30 @@ enum AXScan {
         let role: String
         let label: String?
         let frame: NSRect      // AppKit global coordinates
+        /// The page it is on, in a browser: 0 for the page's own document, more for a frame inside it; nil outside.
+        var document: Int? = nil
         var summary: String { label.map { "\(NoteAnchor.roleWord(role)) “\($0.prefix(60))”" } ?? NoteAnchor.roleWord(role) }
     }
     struct Result {
         var bundleID: String?
         var windowFrame: NSRect?
         var items: [Item] = []
+        /// The page's own document in a browser window, where it is (AppKit global coordinates); nil when none.
+        var page: NSRect? = nil
+        /// Every node of the window was looked at; false when the walk stopped at its cap.
+        var complete = true
+
+        /// Whether the page was at its top: fewer than `PageReference.fewest` named things of the page's own document
+        /// on or above the top of the part of it in view (Chrome puts what scrolled away there). Nil with no page, or
+        /// when the walk stopped short of the whole window.
+        var atTop: Bool? {
+            guard complete, let window = windowFrame, let page else { return nil }
+            let area = window.intersection(page)
+            guard !area.isNull, !area.isEmpty else { return nil }
+            // AppKit's y goes up: the top edge is the area's maxY.
+            let above = items.filter { $0.document == 0 && $0.label?.isEmpty == false && $0.frame.maxY >= area.maxY - PageReference.edgeTolerance }
+            return above.count < PageReference.fewest
+        }
     }
 
     static let structural: Set<String> = ["AXGroup", "AXUnknown", "AXSplitGroup", "AXScrollArea", "AXLayoutArea", "AXWebArea", "AXList", "AXTable", "AXOutline"]
@@ -443,20 +464,57 @@ enum AXScan {
         guard let win = AX.element(axApp, kAXFocusedWindowAttribute) ?? AX.element(axApp, kAXMainWindowAttribute) else { return out }
         let primaryMaxY = NSScreen.screens.first?.frame.maxY ?? 0
         out.windowFrame = ScreenHitTester.axFrame(of: win, primaryMaxY: primaryMaxY)
-        var stack: [AXUIElement] = [win]
-        var visited = 0
-        while let el = stack.popLast(), visited < maxNodes {
-            visited += 1
-            let role = AX.string(el, kAXRoleAttribute) ?? "AXUnknown"
-            if !structural.contains(role), let frame = ScreenHitTester.axFrame(of: el, primaryMaxY: primaryMaxY), frame.width > 0, frame.height > 0 {
-                // Plain text goes by its own words, when they can be a name, as the page reader lists it.
-                let label = role == "AXStaticText" ? PageWalk.nameOfText(AX.string(el, kAXValueAttribute))
-                    : [AX.string(el, kAXTitleAttribute), AX.string(el, kAXDescriptionAttribute), AX.string(el, kAXPlaceholderValueAttribute)]
-                        .compactMap { $0 }.first { !$0.isEmpty }
-                out.items.append(Item(role: role, label: label, frame: frame))
-            }
-            for k in AX.children(el).reversed() { stack.append(k) }
-        }
+        walk(Node(element: win), primaryMaxY: primaryMaxY, maxNodes: maxNodes, into: &out)
         return out
+    }
+
+    /// The window's labelled controls, and its page's own document: each node with the document it is in (none above
+    /// the first page, 0 for that page, more for frames inside it), until `maxNodes` were looked at.
+    static func walk<N: PageNode>(_ window: N, primaryMaxY: CGFloat, maxNodes: Int, into out: inout Result) {
+        func appKit(_ f: CGRect) -> NSRect { NSRect(x: f.minX, y: primaryMaxY - f.maxY, width: f.width, height: f.height) }
+        var stack: [(N, Int?)] = [(window, nil)]
+        var visited = 0, documents = 0
+        while visited < maxNodes, let (el, inDocument) = stack.popLast() {
+            visited += 1
+            let role = el.string(kAXRoleAttribute) ?? "AXUnknown"
+            var document = inDocument
+            if role == "AXWebArea" {
+                if inDocument == nil, out.page == nil {
+                    document = 0
+                    out.page = el.frame.map(appKit)
+                } else {
+                    documents += 1
+                    document = documents
+                }
+            }
+            if !structural.contains(role), let frame = el.frame.map(appKit), frame.width > 0, frame.height > 0 {
+                // Plain text goes by its own words, when they can be a name, as the page reader lists it.
+                let label = role == "AXStaticText" ? PageWalk.nameOfText(el.string(kAXValueAttribute))
+                    : [el.string(kAXTitleAttribute), el.string(kAXDescriptionAttribute), el.string(kAXPlaceholderValueAttribute)]
+                        .compactMap { $0 }.first { !$0.isEmpty }
+                out.items.append(Item(role: role, label: label, frame: frame, document: document))
+            }
+            for k in el.children.reversed() { stack.append((k, document)) }
+        }
+        out.complete = stack.isEmpty
+    }
+
+    /// An element of the front window as the scan reads it, under the app's own time limit.
+    struct Node: PageNode {
+        let element: AXUIElement
+        func string(_ attribute: String) -> String? { AX.string(element, attribute) }
+        func number(_ attribute: String) -> Int? { nil }
+        func flag(_ attribute: String) -> Bool? { nil }
+        var frame: CGRect? {
+            var position: CFTypeRef?, size: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &position) == .success,
+                  AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &size) == .success,
+                  let position, let size, CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+            var point = CGPoint.zero, extent = CGSize.zero
+            AXValueGetValue(position as! AXValue, .cgPoint, &point)
+            AXValueGetValue(size as! AXValue, .cgSize, &extent)
+            return CGRect(origin: point, size: extent)
+        }
+        var children: [Node] { AX.children(element).map(Node.init) }
     }
 }
