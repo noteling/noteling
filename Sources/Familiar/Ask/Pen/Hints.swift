@@ -459,7 +459,15 @@ final class HintsController {
         let bundle = scene.bundleID
         if ContextWatcher.browserBundles.contains(bundle) {
             guard let page = await Task.detached(priority: .utility, operation: { PageReader.read(bundleID: bundle) }).value else { return nil }
-            var (reading, marks) = Self.reading(notes, page: page, primaryMaxY: primaryMaxY, since: reference)
+            var placed = WandController.place(notes, page: page, primaryMaxY: primaryMaxY, since: reference)
+            // A page read only in part: what the live page has under the spot of a named hint the read never reached.
+            let candidates = WandController.rescueCandidates(placed, page: page)
+            if !candidates.isEmpty {
+                let hits = await Task.detached(priority: .utility, operation: { WandController.rescueHits(candidates, bundleID: bundle) }).value
+                placed = WandController.rescued(placed, candidates: candidates, hits: hits, page: page, primaryMaxY: primaryMaxY, since: reference)
+                if let line = WandController.rescueLog(candidates, hits: hits, result: placed) { Log.info(line) }
+            }
+            var (reading, marks) = Self.reading(placed, page: page, primaryMaxY: primaryMaxY)
             if marks.contains(where: \.predicted) {
                 // A hint on a control with no name, placed by where the control should be: the live page says what is there.
                 marks = await Task.detached(priority: .utility, operation: { WandController.snapped(marks, bundleID: bundle, primaryMaxY: primaryMaxY) }).value
@@ -476,7 +484,11 @@ final class HintsController {
     /// its control should be is checked on the live page; and the pen's marks, to check.
     static func reading(_ notes: [StickyNote], page: PageSnapshot, primaryMaxY: CGFloat,
                         since reference: PageReference? = nil) -> (Reading, [WandController.PlacedNote]) {
-        let placed = WandController.place(notes, page: page, primaryMaxY: primaryMaxY, since: reference)
+        reading(WandController.place(notes, page: page, primaryMaxY: primaryMaxY, since: reference), page: page, primaryMaxY: primaryMaxY)
+    }
+
+    /// A browser's page as read, with the hints as placed on it; and the pen's marks, to check.
+    static func reading(_ placed: WandController.Placement, page: PageSnapshot, primaryMaxY: CGFloat) -> (Reading, [WandController.PlacedNote]) {
         let window = page.windowFrame.map { NSRect(x: $0.minX, y: primaryMaxY - $0.maxY, width: $0.width, height: $0.height) }
         let shown = WandController.showing(placed: placed.placed.map(\.note), unplaced: placed.missing + placed.below,
                                            below: Set(placed.below.map(\.id)), window: window)
