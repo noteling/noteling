@@ -316,7 +316,7 @@ final class ShowTour {
             }
             let result = found.map { Looked(offset: $0.offset, element: $0.found.node.element, frame: $0.found.frame,
                                             visible: $0.found.visible, enabled: $0.found.enabled, area: $0.found.area,
-                                            unsure: $0.found.unsure,
+                                            guess: $0.found.guess,
                                             name: ShowFinder.name($0.found.node, role: $0.found.node.string(kAXRoleAttribute) ?? "")) }
             let readable = found != nil || ShowFinder.readable(app: target.app, window: target.window)
             let place = found == nil ? ShowTour.place(of: target.app, window: target.window) : nil
@@ -437,7 +437,7 @@ final class ShowTour {
         let visible: Bool
         let enabled: Bool
         let area: CGRect?
-        let unsure: Bool
+        let guess: ShowFinder.Guess?
         let name: String?
     }
 
@@ -497,13 +497,13 @@ final class ShowTour {
         enabled = result.enabled
         progress.disabled = !result.enabled
         progress.hint = path.steps[index].blocked
-        progress.unsure = result.unsure
+        progress.unsure = result.guess != nil
         inField = false
         fieldFocused = false
         progress.inField = false
         lastPoll = Date()
         if !result.enabled { Log.info("show: step \(index + 1) is disabled") }
-        if result.unsure { Log.info("show: step \(index + 1) is a guess: found by where it was, and it says nothing the card says") }
+        if let guess = result.guess { Log.info("show: step \(index + 1) is a guess, found by where it was (\(guess.rawValue))") }
         // What shows of the window: the page's own area in a browser, else the window; outside it is out of view.
         visibleArea = result.area.map(Self.appKit) ?? Self.windowFrame(of: result.element)
         if result.visible, let axFrame = result.frame {

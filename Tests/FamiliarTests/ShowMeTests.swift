@@ -221,10 +221,10 @@ struct ShowMeTests {
         // No row says Billing: the one at the spot is still the best guess, and a guess.
         let gone = try #require(ShowFinder.find(old, in: Self.menu(["Orders", "Shipping", "Returns"], top: 96), visibleArea: Self.window, windowFrame: Self.window))
         #expect(gone.frame == CGRect(x: 4, y: 142, width: 232, height: 40) && gone.unsure)
-        // A card that says nothing to go by is not second-guessed.
+        // A card that says nothing to go by can't confirm a row that has a name: the row at the spot, as a guess (#233).
         let vague = ShowStep(say: "Click here", role: "AXGroup", rect: Self.billingRect)
         let taken = try #require(ShowFinder.find(vague, in: Self.menu(["Orders", "Shipping"], top: 96), visibleArea: Self.window, windowFrame: Self.window))
-        #expect(!taken.unsure)
+        #expect(taken.frame == CGRect(x: 4, y: 142, width: 232, height: 40) && taken.unsure && taken.guess == .noWordsToCheck)
         #expect(ShowFinder.keyWords("Expand Billing in the left menu") == ["billing"])
         #expect(ShowFinder.keyWords("Open the Invoices tab") == ["invoice"] && ShowFinder.keyWords("Click here").isEmpty)
         // The card says so, and offers to go on.

@@ -23,8 +23,18 @@ enum ShowFinder {
         var enabled: Bool = true
         /// That part of the window: a browser's page area, else the window.
         var area: CGRect? = nil
-        /// Found by where it was alone, and it says nothing its card says: the best guess, not a sure match.
-        var unsure = false
+        /// Found by where it was alone, and not shown to be the step: the best guess, not a sure match. Why, as a code
+        /// for the log (never the page's words).
+        var guess: Guess? = nil
+        var unsure: Bool { guess != nil }
+    }
+
+    /// Why a match by place alone is only a guess.
+    enum Guess: String {
+        /// The card and the thing found each have words to go by, and they share none.
+        case saysOther = "says-other"
+        /// The thing found has a name, but it or the card has no words to check it by ("Next", "Click here").
+        case noWordsToCheck = "no-words-to-check"
     }
 
     /// Roles a person clicks. Text inside one of these is taken for the control itself.
@@ -131,16 +141,21 @@ enum ShowFinder {
         return nil
     }
 
-    /// A step kept only by where it was, checked against what its card says. The thing at the spot that says nothing
-    /// the card says, beside one of its kind and shape that does, is the neighbour of a page that moved: the one that
-    /// does is the step. When none does, the thing at the spot is still the best guess, and said to be a guess. A card
-    /// or a thing that says nothing to go by (an icon, "Click here") is taken as found.
+    /// A step with no name, kept only by where it was, checked against what its card says. A thing at the spot with no
+    /// name either is the step: nothing tells them apart. One that has a name is the step only if it says something the
+    /// card says; in a window of another size the spot can hold another control (#233). Beside it, one of its kind and
+    /// shape that does say what the card says is the neighbour of a page that moved: that one is the step. When none
+    /// does, the thing at the spot is still the best guess, and said to be a guess.
     private static func checked<N: PageNode>(_ found: Found<N>, at index: Int, in seen: [(node: N, parent: Int?)], say: String,
                                              was: CGPoint?, visibleArea: CGRect?) -> Found<N> {
+        let text = textOf(found.node)
+        guard NoteAnchor.norm(text) != nil else { return found }
         let card = keyWords(say)
-        guard !card.isEmpty, let frame = found.frame else { return found }
-        let own = keyWords(textOf(found.node))
-        guard !own.isEmpty, own.isDisjoint(with: card) else { return found }
+        let own = keyWords(text)
+        guard own.isDisjoint(with: card) else { return found }
+        var guess = found
+        guess.guess = card.isEmpty || own.isEmpty ? .noWordsToCheck : .saysOther
+        guard !card.isEmpty, let frame = found.frame else { return guess }
         let role = found.node.string(kAXRoleAttribute)
         // Beside it: the others in what holds it, and, for rows each wrapped in a part of their own, in what holds that.
         var beside: [N] = []
@@ -156,8 +171,6 @@ enum ShowFinder {
         }
         let spot = was ?? CGPoint(x: frame.midX, y: frame.midY)
         guard let (node, f) = alike.min(by: { hypot($0.1.midX - spot.x, $0.1.midY - spot.y) < hypot($1.1.midX - spot.x, $1.1.midY - spot.y) }) else {
-            var guess = found
-            guess.unsure = true
             return guess
         }
         let visible = visibleArea.map { $0.intersects(f) } ?? true
