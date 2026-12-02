@@ -197,8 +197,15 @@ final class Assistant: ObservableObject {
 
     var hasConnection: Bool { client != nil }
 
-    /// What was wrong with config.json at launch, said once on the pad.
-    func tellSettingsProblem(_ problem: ConfigReadProblem) {}
+    /// What was wrong with config.json at launch, said once on the pad as an error row, the way a refused
+    /// permission is; the pad opens so it is seen.
+    func tellSettingsProblem(_ problem: ConfigReadProblem) {
+        guard !toldSettingsProblem else { return }
+        toldSettingsProblem = true
+        transcript.append(ChatMessage(role: .error, text: problem.message))
+        shell.expanded = true
+    }
+    private var toldSettingsProblem = false
 
     /// Desktop work began on the request: the chat keeps the request and says the work is in the background, so the
     /// result has a place to land and the person knows they can follow up here. The task window shows the progress; the

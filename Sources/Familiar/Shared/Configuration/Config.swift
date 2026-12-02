@@ -120,72 +120,115 @@ struct Config: Codable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Config()
-        connectionMode = try c.decodeIfPresent(String.self, forKey: .connectionMode) ?? d.connectionMode
-        claudePath = try c.decodeIfPresent(String.self, forKey: .claudePath) ?? d.claudePath
-        claudeModel = try c.decodeIfPresent(String.self, forKey: .claudeModel) ?? d.claudeModel
-        apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? d.apiKey
-        apiBaseURL = try c.decodeIfPresent(String.self, forKey: .apiBaseURL) ?? d.apiBaseURL
-        apiHeaders = try c.decodeIfPresent([String: String].self, forKey: .apiHeaders) ?? d.apiHeaders
-        apiSecretScripts = (try? c.decodeIfPresent([String: String].self, forKey: .apiSecretScripts)) ?? d.apiSecretScripts
-        model = try c.decodeIfPresent(String.self, forKey: .model) ?? d.model
-        effort = try c.decodeIfPresent(String.self, forKey: .effort) ?? d.effort
-        maxTokens = try c.decodeIfPresent(Int.self, forKey: .maxTokens) ?? d.maxTokens
-        penModel = try c.decodeIfPresent(String.self, forKey: .penModel) ?? d.penModel
-        penEffort = try c.decodeIfPresent(String.self, forKey: .penEffort) ?? d.penEffort
-        watcherEnabled = try c.decodeIfPresent(Bool.self, forKey: .watcherEnabled) ?? d.watcherEnabled
-        watcherIntervalSeconds = try c.decodeIfPresent(Double.self, forKey: .watcherIntervalSeconds) ?? d.watcherIntervalSeconds
-        maxImageLongEdge = try c.decodeIfPresent(Int.self, forKey: .maxImageLongEdge) ?? d.maxImageLongEdge
-        attachScreenshotOnText = try c.decodeIfPresent(Bool.self, forKey: .attachScreenshotOnText) ?? d.attachScreenshotOnText
-        screenshotMode = try c.decodeIfPresent(String.self, forKey: .screenshotMode) ?? (attachScreenshotOnText ? d.screenshotMode : "never")
-        screenshotReuseSeconds = try c.decodeIfPresent(Double.self, forKey: .screenshotReuseSeconds) ?? d.screenshotReuseSeconds
-        hideFromScreenShare = try c.decodeIfPresent(Bool.self, forKey: .hideFromScreenShare) ?? d.hideFromScreenShare
-        notesShortcut = try c.decodeIfPresent(Bool.self, forKey: .notesShortcut) ?? d.notesShortcut
-        autoHints = try c.decodeIfPresent(Bool.self, forKey: .autoHints) ?? d.autoHints
-        toolsDir = try c.decodeIfPresent(String.self, forKey: .toolsDir) ?? d.toolsDir
-        toolsRepo = try c.decodeIfPresent(String.self, forKey: .toolsRepo) ?? d.toolsRepo
-        toolsRepoBranch = try c.decodeIfPresent(String.self, forKey: .toolsRepoBranch) ?? d.toolsRepoBranch
-        docsStuffLimitChars = try c.decodeIfPresent(Int.self, forKey: .docsStuffLimitChars) ?? d.docsStuffLimitChars
-        uvPath = try c.decodeIfPresent(String.self, forKey: .uvPath) ?? d.uvPath
-        wandHoldSeconds = try c.decodeIfPresent(Double.self, forKey: .wandHoldSeconds) ?? d.wandHoldSeconds
-        mascotStyle = try c.decodeIfPresent(String.self, forKey: .mascotStyle) ?? d.mascotStyle
-        hotkey = try c.decodeIfPresent(String.self, forKey: .hotkey) ?? d.hotkey
-        allowControl = try c.decodeIfPresent(Bool.self, forKey: .allowControl) ?? d.allowControl
-        controlInBackground = try c.decodeIfPresent(Bool.self, forKey: .controlInBackground) ?? d.controlInBackground
-        backgroundDirectClicks = try c.decodeIfPresent(Bool.self, forKey: .backgroundDirectClicks) ?? d.backgroundDirectClicks
-        backgroundAsksFirst = try c.decodeIfPresent(Bool.self, forKey: .backgroundAsksFirst) ?? d.backgroundAsksFirst
-        backgroundHintsShown = try c.decodeIfPresent(Int.self, forKey: .backgroundHintsShown) ?? d.backgroundHintsShown
-        env = try c.decodeIfPresent([String: String].self, forKey: .env) ?? d.env
-        bubbleX = try c.decodeIfPresent(Double.self, forKey: .bubbleX)
-        bubbleY = try c.decodeIfPresent(Double.self, forKey: .bubbleY)
-        cardWidth = try c.decodeIfPresent(Double.self, forKey: .cardWidth)
-        cardHeight = try c.decodeIfPresent(Double.self, forKey: .cardHeight)
-        stickersX = try c.decodeIfPresent(Double.self, forKey: .stickersX)
-        stickersY = try c.decodeIfPresent(Double.self, forKey: .stickersY)
-        stickerScale = try c.decodeIfPresent(Double.self, forKey: .stickerScale) ?? d.stickerScale
-        memoScale = try c.decodeIfPresent(Double.self, forKey: .memoScale) ?? d.memoScale
-        lampHidden = try c.decodeIfPresent(Bool.self, forKey: .lampHidden) ?? d.lampHidden
-        memosHidden = try c.decodeIfPresent(Bool.self, forKey: .memosHidden) ?? d.memosHidden
-        pokeHintsShown = try c.decodeIfPresent(Int.self, forKey: .pokeHintsShown) ?? 0
-        secretsStore = try c.decodeIfPresent(String.self, forKey: .secretsStore) ?? d.secretsStore
-        watchMaxImages = try c.decodeIfPresent(Int.self, forKey: .watchMaxImages) ?? d.watchMaxImages
-        watchCropWidth = try c.decodeIfPresent(Int.self, forKey: .watchCropWidth) ?? d.watchCropWidth
-        watchCropHeight = try c.decodeIfPresent(Int.self, forKey: .watchCropHeight) ?? d.watchCropHeight
-        recordingsDir = try c.decodeIfPresent(String.self, forKey: .recordingsDir) ?? d.recordingsDir
-        noteAuthor = try c.decodeIfPresent(String.self, forKey: .noteAuthor) ?? d.noteAuthor
+        let skipped = decoder.userInfo[Config.skippedKeys] as? SkippedKeys
+        // A value of the wrong kind costs only its own key: that key keeps its default, the rest are read.
+        func value<T: Decodable>(_ type: T.Type, _ key: CodingKeys) -> T? {
+            do { return try c.decodeIfPresent(type, forKey: key) } catch {
+                skipped?.names.append(key.stringValue)
+                return nil
+            }
+        }
+        connectionMode = value(String.self, .connectionMode) ?? d.connectionMode
+        claudePath = value(String.self, .claudePath) ?? d.claudePath
+        claudeModel = value(String.self, .claudeModel) ?? d.claudeModel
+        apiKey = value(String.self, .apiKey) ?? d.apiKey
+        apiBaseURL = value(String.self, .apiBaseURL) ?? d.apiBaseURL
+        apiHeaders = value([String: String].self, .apiHeaders) ?? d.apiHeaders
+        apiSecretScripts = value([String: String].self, .apiSecretScripts) ?? d.apiSecretScripts
+        model = value(String.self, .model) ?? d.model
+        effort = value(String.self, .effort) ?? d.effort
+        maxTokens = value(Int.self, .maxTokens) ?? d.maxTokens
+        penModel = value(String.self, .penModel) ?? d.penModel
+        penEffort = value(String.self, .penEffort) ?? d.penEffort
+        watcherEnabled = value(Bool.self, .watcherEnabled) ?? d.watcherEnabled
+        watcherIntervalSeconds = value(Double.self, .watcherIntervalSeconds) ?? d.watcherIntervalSeconds
+        maxImageLongEdge = value(Int.self, .maxImageLongEdge) ?? d.maxImageLongEdge
+        attachScreenshotOnText = value(Bool.self, .attachScreenshotOnText) ?? d.attachScreenshotOnText
+        screenshotMode = value(String.self, .screenshotMode) ?? (attachScreenshotOnText ? d.screenshotMode : "never")
+        screenshotReuseSeconds = value(Double.self, .screenshotReuseSeconds) ?? d.screenshotReuseSeconds
+        hideFromScreenShare = value(Bool.self, .hideFromScreenShare) ?? d.hideFromScreenShare
+        notesShortcut = value(Bool.self, .notesShortcut) ?? d.notesShortcut
+        autoHints = value(Bool.self, .autoHints) ?? d.autoHints
+        toolsDir = value(String.self, .toolsDir) ?? d.toolsDir
+        toolsRepo = value(String.self, .toolsRepo) ?? d.toolsRepo
+        toolsRepoBranch = value(String.self, .toolsRepoBranch) ?? d.toolsRepoBranch
+        docsStuffLimitChars = value(Int.self, .docsStuffLimitChars) ?? d.docsStuffLimitChars
+        uvPath = value(String.self, .uvPath) ?? d.uvPath
+        wandHoldSeconds = value(Double.self, .wandHoldSeconds) ?? d.wandHoldSeconds
+        mascotStyle = value(String.self, .mascotStyle) ?? d.mascotStyle
+        hotkey = value(String.self, .hotkey) ?? d.hotkey
+        allowControl = value(Bool.self, .allowControl) ?? d.allowControl
+        controlInBackground = value(Bool.self, .controlInBackground) ?? d.controlInBackground
+        backgroundDirectClicks = value(Bool.self, .backgroundDirectClicks) ?? d.backgroundDirectClicks
+        backgroundAsksFirst = value(Bool.self, .backgroundAsksFirst) ?? d.backgroundAsksFirst
+        backgroundHintsShown = value(Int.self, .backgroundHintsShown) ?? d.backgroundHintsShown
+        env = value([String: String].self, .env) ?? d.env
+        bubbleX = value(Double.self, .bubbleX)
+        bubbleY = value(Double.self, .bubbleY)
+        cardWidth = value(Double.self, .cardWidth)
+        cardHeight = value(Double.self, .cardHeight)
+        stickersX = value(Double.self, .stickersX)
+        stickersY = value(Double.self, .stickersY)
+        stickerScale = value(Double.self, .stickerScale) ?? d.stickerScale
+        memoScale = value(Double.self, .memoScale) ?? d.memoScale
+        lampHidden = value(Bool.self, .lampHidden) ?? d.lampHidden
+        memosHidden = value(Bool.self, .memosHidden) ?? d.memosHidden
+        pokeHintsShown = value(Int.self, .pokeHintsShown) ?? 0
+        secretsStore = value(String.self, .secretsStore) ?? d.secretsStore
+        watchMaxImages = value(Int.self, .watchMaxImages) ?? d.watchMaxImages
+        watchCropWidth = value(Int.self, .watchCropWidth) ?? d.watchCropWidth
+        watchCropHeight = value(Int.self, .watchCropHeight) ?? d.watchCropHeight
+        recordingsDir = value(String.self, .recordingsDir) ?? d.recordingsDir
+        noteAuthor = value(String.self, .noteAuthor) ?? d.noteAuthor
     }
 
     static func load() -> Config { read().config }
 
-    /// Reads config.json (today: falls back to defaults and writes them when it can't be decoded).
+    /// The keys `init(from:)` had to leave at their defaults, collected through the decoder.
+    final class SkippedKeys { var names: [String] = [] }
+    static let skippedKeys = CodingUserInfoKey(rawValue: "noteling.config.skippedKeys")!
+
+    /// Reads config.json. Noteling never destroys a settings file it can't read: a value of the wrong kind costs only
+    /// that key and the file is left as it is; a file that can't be read at all is left as it is too, copied to
+    /// config.json.bad (owner-only: it may hold a key), and defaults are used for this run. Only a clean read is written
+    /// back, so new keys show up with their defaults. The log gets key names and the kind of error, never a value.
     static func read(file: URL = Config.file, log: (String) -> Void = { Log.info($0) }) -> ConfigRead {
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let data = try? Data(contentsOf: file), let cfg = try? JSONDecoder().decode(Config.self, from: data) {
-            cfg.save(to: file)   // rewrite so new keys show up with defaults
+        let fm = FileManager.default
+        try? fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard let data = try? Data(contentsOf: file), !data.isEmpty else {
+            // Nothing there to lose: start from defaults and write them.
+            let cfg = Config()
+            cfg.save(to: file)
             return ConfigRead(config: cfg, problem: nil)
         }
-        let cfg = Config()
-        cfg.save(to: file)
-        return ConfigRead(config: cfg, problem: nil)
+        let decoder = JSONDecoder()
+        let skipped = SkippedKeys()
+        decoder.userInfo[skippedKeys] = skipped
+        do {
+            let cfg = try decoder.decode(Config.self, from: data)
+            guard skipped.names.isEmpty else {
+                log("config: \(file.lastPathComponent) has values of the wrong kind for \(skipped.names.joined(separator: ", ")); those use their defaults and the file was left as it is")
+                return ConfigRead(config: cfg, problem: .keysSkipped(skipped.names))
+            }
+            cfg.save(to: file)   // rewrite so new keys show up with defaults
+            return ConfigRead(config: cfg, problem: nil)
+        } catch {
+            let bad = file.appendingPathExtension("bad")
+            try? fm.removeItem(at: bad)
+            let kept = fm.createFile(atPath: bad.path, contents: data, attributes: [.posixPermissions: 0o600])
+            log("config: \(file.lastPathComponent) couldn't be read (\(describe(error))); using defaults, the file was left as it is" + (kept ? " and copied to \(bad.lastPathComponent)" : "; copying it to \(bad.lastPathComponent) failed"))
+            return ConfigRead(config: Config(), problem: .unreadable)
+        }
+    }
+
+    /// The kind of decoding error and where, never the text around it: the file may hold a key.
+    static func describe(_ error: Error) -> String {
+        guard let error = error as? DecodingError else { return "not settings" }
+        switch error {
+        case .dataCorrupted: return "not valid JSON"
+        case .typeMismatch, .valueNotFound, .keyNotFound: return "not a settings object"
+        @unknown default: return "not settings"
+        }
     }
 
     /// The configuration in effect holds the team's values (`applying`), so it is never written: only your own is.

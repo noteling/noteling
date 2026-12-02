@@ -11,7 +11,9 @@ import SwiftUI
 /// shared harness every product runs on (the scripts, the team's tools, the secrets).
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    var config = Config.load()
+    var config: Config
+    /// What was wrong with config.json at launch (`Config.read`), told once on the pad.
+    let configProblem: ConfigReadProblem?
     var statusItem: NSStatusItem!
     var hotKey: HotKey?
     var cancellables = Set<AnyCancellable>()
@@ -85,6 +87,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var tasksMenuItem: NSMenuItem!
     var origamiMenuItem: NSMenuItem!
 
+    override init() {
+        let read = Config.read()
+        config = read.config
+        configProblem = read.problem
+        super.init()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.info("Noteling launching (bundle: \(Bundle.main.bundleIdentifier ?? "none"), config: \(Config.file.path))")
         seedToolsIfMissing()
@@ -104,6 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupAttendHousekeeping()
         setupRunStickers()
         setupMemos()
+        if let configProblem { assistant.tellSettingsProblem(configProblem) }
         requestPermissionsOnFirstRun()
         Task {
             runner.networkEnv = await ScriptNetwork.current()   // before the first script: the Mac's proxy and certificates
