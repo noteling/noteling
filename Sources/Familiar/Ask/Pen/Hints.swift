@@ -29,6 +29,8 @@ final class HintsController {
         var reference: PageReference? = nil
         /// The window moved while the page was read (`PageSnapshot.windowMoved`).
         var windowMoved = false
+        /// A browser that builds a page's tree only when told someone listens gave none: nothing on the page at all.
+        var treeless = false
     }
 
     /// Hints show by themselves (Settings, and Noteling's menu).
@@ -97,6 +99,14 @@ final class HintsController {
     /// page starts the looks over.
     static let retryDelays: [TimeInterval] = [1, 2, 4]
     var retryDelays = HintsController.retryDelays
+    /// A browser held whose page reads with no tree is told again, at most this often (ShowTour's spacing).
+    static let nudgeSpacing: TimeInterval = 3
+    /// The clock the nudges are spaced by; tests hand in their own.
+    var now: () -> Date = Date.init
+    /// When the held browser was last told again on this visit.
+    private var nudged: Date?
+    /// Said in the log on this visit that the page couldn't be read.
+    private var toldAgain = false
 
     var isShowing: Bool { scene != nil }
 
