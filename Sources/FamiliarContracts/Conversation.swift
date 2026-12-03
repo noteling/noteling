@@ -81,7 +81,10 @@ package struct TurnEnd: Equatable {
 
     /// One log line, e.g. "turn: ended answer, 23 of 40 tool calls, 24 model turns, computer actions stopped after left_click failed".
     package var line: String {
-        ""
+        var parts = ["turn: ended \(kind.rawValue)", "\(calls) of \(cap) tool calls"]
+        if let modelTurns { parts.append("\(modelTurns) model turns") }
+        if let latchedBy { parts.append("computer actions stopped after \(latchedBy) failed") }
+        return parts.joined(separator: ", ")
     }
 }
 

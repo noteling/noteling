@@ -77,6 +77,7 @@ extension ClaudeCodeClient {
         self.init(options: ClaudeCodeOptions(executablePath: config.claudePath, model: config.claudeModel,
                                             effort: config.effort, maxTokens: config.maxTokens),
                   pythonRuntime: PythonRuntime(config: config))
+        logger = { Log.info($0) }
     }
 
     static func executable(config: Config) -> String? {
