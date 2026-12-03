@@ -502,10 +502,11 @@ extension ClaudeCodeClientTests {
         client.logger = { lines.append($0) }
         var messages: [[String: Any]] = [["role": "user", "content": "Fill in the form."]]
         let reply = try await client.converse(system: "Use the supplied computer tools.", tools: [["type": "computer_toolset_20260801"]],
-                                              messages: &messages, executor: { _, _, _ in
-            .text("Computer action failed: PAGE-TEXT-MUST-NOT-BE-LOGGED", isError: true)
+                                              messages: &messages, executor: { name, _, _ in
+            // The click works, the screenshot fails; the retried click is then refused but doesn't take the blame.
+            name == "screenshot" ? .text("Computer action failed: PAGE-TEXT-MUST-NOT-BE-LOGGED", isError: true) : .text("OK")
         }, onStatus: { _ in })
-        let expected = TurnEnd(kind: .answer, calls: 1, cap: 40, latchedBy: "left_click")
+        let expected = TurnEnd(kind: .answer, calls: 2, cap: 40, latchedBy: "screenshot")
         #expect(reply.ended == expected)
         #expect(lines == [expected.line])
         #expect(!lines.joined().contains("MUST-NOT-BE-LOGGED"))
@@ -560,6 +561,28 @@ extension ClaudeCodeClientTests {
         }
         #expect(lines == [TurnEnd(kind: .timeout, calls: 0, cap: 40).line])
         try await fixture.assertProcessTerminated()
+    }
+
+    @Test
+    func testAnOlderCLIAskedAgainLogsTheTurnOnce() async throws {
+        let fixture = try FakeClaude(script: #"""
+        if "--include-partial-messages" in args:
+            print("error: unknown option '--include-partial-messages'", file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1,
+                          "result": "Whole answer.", "usage": {}}))
+        """#)
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        client.maxToolRounds = 40
+        client.onText = { _ in }
+        var lines: [String] = []
+        client.logger = { lines.append($0) }
+        var messages: [[String: Any]] = [["role": "user", "content": "Hello"]]
+        let reply = try await client.converse(system: "Test", tools: [], messages: &messages,
+                                              executor: { _, _, _ in .text("unexpected") }, onStatus: { _ in })
+        #expect(reply.text == "Whole answer.")
+        #expect(lines == [TurnEnd(kind: .answer, calls: 0, cap: 40, modelTurns: 1).line])
     }
 
     @Test
