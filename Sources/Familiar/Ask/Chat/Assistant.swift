@@ -1200,7 +1200,8 @@ final class Assistant: ObservableObject {
             let text: String
             switch result.outcome {
             case .reply(let reply):
-                outcome = task.receipt?.stopped == true ? .stopped : .completed
+                // A turn whose computer actions a failed one stopped didn't finish, whatever the reply says (#268).
+                outcome = task.receipt?.stopped == true ? .stopped : reply.ended?.latchedBy != nil ? .failed : .completed
                 text = Self.splitSuggestions(reply.text).0
             case .cancelled: outcome = .stopped; text = "Stopped."
             case .failed(let error): outcome = .failed; text = error.localizedDescription

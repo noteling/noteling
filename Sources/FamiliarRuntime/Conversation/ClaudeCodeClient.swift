@@ -13,6 +13,8 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
     package var requestTimeout: TimeInterval = 300
     /// Set while someone watches the answer being written: the CLI then sends its partial messages, read as they come.
     package var onText: ((String) -> Void)?
+    /// Gets one line when each turn ends (`TurnEnd.line`): codes and counts only.
+    package var logger: (String) -> Void = { _ in }
     /// Claude Code executables too old for `--include-partial-messages`: their answers arrive whole.
     private static let withoutPartials = LockedPaths()
     private let options: ClaudeCodeOptions
@@ -79,6 +81,16 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
 
     package func converse(system: String, tools: [[String: Any]], messages: inout [[String: Any]],
                   executor: @escaping ToolExecutor, onStatus: @escaping (String) -> Void) async throws -> ClaudeReply {
+        // How the turn ended, logged once whichever way it leaves (codes and counts only).
+        var toolCalls = 0
+        var latchedBy: String?
+        var endKind = TurnEnd.Kind.failed
+        var modelTurns: Int?
+        var logsEnd = true
+        func ended() -> TurnEnd {
+            TurnEnd(kind: endKind, calls: toolCalls, cap: maxToolRounds, latchedBy: latchedBy, modelTurns: modelTurns)
+        }
+        defer { if logsEnd { logger(ended().line) } }
         guard let executable = Self.executable(path: options.executablePath) else {
             throw ClaudeError(message: "Claude Code was not found. Install it, sign in with claude auth login, then set its path in Noteling Settings if needed.")
         }
@@ -141,8 +153,6 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
             onStatus("Thinking with Claude Code…")
             let deadline = Date().addingTimeInterval(requestTimeout)
             var partial = partials ? CLIPartials(output: workspace.output) : nil
-            var toolCalls = 0
-            var computerFailed = false
             while process.isRunning {
                 if Task.isCancelled { throw CancellationError() }
                 if shouldStop() {
@@ -151,9 +161,11 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
                     Self.stop(process)
                     if let pending { await pending.task.value }
                     messages.append(["role": "assistant", "content": [["type": "text", "text": "Stopped."]]])
-                    return ClaudeReply(text: "Stopped.", inputTokens: 0, outputTokens: 0, cacheRead: 0, toolCalls: toolCalls)
+                    endKind = .stopped
+                    return ClaudeReply(text: "Stopped.", inputTokens: 0, outputTokens: 0, cacheRead: 0, toolCalls: toolCalls, ended: ended())
                 }
                 if Date() > deadline {
+                    endKind = .timeout
                     throw ClaudeError(message: "Claude Code timed out. Try again with a smaller request.")
                 }
                 let outputSize = (try? FileManager.default.attributesOfItem(atPath: workspace.output.path)[.size] as? NSNumber)?.intValue ?? 0
@@ -161,7 +173,7 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
 
                 if let active = pending, let result = active.result.take() {
                     Self.appendResult(result, pending: active, messages: &messages)
-                    if result.isError && active.binding.toolset == "computer" { computerFailed = true }
+                    if result.isError && active.binding.toolset == "computer" && latchedBy == nil { latchedBy = active.binding.originalName }
                     try workspace.writeJSON(Self.mcpResult(result), to: "responses/\(active.identifier).json")
                     pending = nil
                     onStatus("Thinking with Claude Code…")
@@ -183,7 +195,7 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
                     if let toolset = binding.toolset { use["toolset_name"] = toolset }
                     messages.append(["role": "assistant", "content": [use]])
                     let resultBox = CLIToolResultBox()
-                    let failed = computerFailed && binding.toolset == "computer"
+                    let failed = latchedBy != nil && binding.toolset == "computer"
                     let invalid = !Self.validComputerArguments(arguments, for: binding)
                     if !failed && !invalid { toolCalls += 1 }
                     onStatus("Running \(binding.originalName.replacingOccurrences(of: "__", with: "/"))…")
@@ -218,27 +230,32 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
                 if partials, (String(decoding: stdout, as: UTF8.self) + stderr).contains("include-partial-messages") {
                     // An older Claude Code: the answer comes whole from now on.
                     Self.withoutPartials.insert(executable)
+                    logsEnd = false   // the turn asked again logs its own end
                     return try await converse(system: system, tools: tools, messages: &messages, executor: executor, onStatus: onStatus)
                 }
                 throw ClaudeError(message: Self.failureMessage(String(decoding: stdout, as: UTF8.self) + stderr))
             }
+            modelTurns = result["num_turns"] as? Int
             guard process.terminationStatus == 0, result["is_error"] as? Bool != true,
                   result["subtype"] as? String == "success" else {
                 if result["subtype"] as? String == "error_max_turns" {
+                    endKind = .toolLimit
                     throw ClaudeError(message: "Claude Code reached Noteling's tool limit. Ask a follow-up to continue.")
                 }
                 throw ClaudeError(message: Self.failureMessage(String(decoding: stdout, as: UTF8.self)))
             }
             let answer = result["result"] as? String ?? ""
-            guard !answer.isEmpty else { throw ClaudeError(message: "Claude Code returned an empty answer. Try again.") }
+            guard !answer.isEmpty else { endKind = .emptyAnswer; throw ClaudeError(message: "Claude Code returned an empty answer. Try again.") }
             let usage = result["usage"] as? [String: Any] ?? [:]
             let read = usage["cache_read_input_tokens"] as? Int ?? 0
             let created = usage["cache_creation_input_tokens"] as? Int ?? 0
             messages.append(["role": "assistant", "content": [["type": "text", "text": answer]]])
+            endKind = .answer
             return ClaudeReply(text: answer,
                                inputTokens: (usage["input_tokens"] as? Int ?? 0) + read + created,
-                               outputTokens: usage["output_tokens"] as? Int ?? 0, cacheRead: read, toolCalls: toolCalls)
+                               outputTokens: usage["output_tokens"] as? Int ?? 0, cacheRead: read, toolCalls: toolCalls, ended: ended())
         } catch {
+            if error is CancellationError { endKind = .cancelled }
             Self.stop(process)
             pending?.task.cancel()
             // Existing native/script executors have their own bounded work.
