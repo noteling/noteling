@@ -100,7 +100,7 @@ struct OpenURLTargetTests {
     @Test
     func onlyWebAddressesAreOpened() async throws {
         let session = Session()
-        for url in ["file:///etc/hosts", "javascript:alert(1)", "example.test/register", "https://", "", "x-apple.systempreferences:"] {
+        for url in ["file:///etc/hosts", "file://localhost/etc/hosts", "ftp://example.test/file", "javascript:alert(1)", "example.test/register", "https://", "", "x-apple.systempreferences:"] {
             let result = await session.control.openURL(["url": url])
             #expect(result.isError, "\(url)")
         }
