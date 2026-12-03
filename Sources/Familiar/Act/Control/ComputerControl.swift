@@ -109,6 +109,8 @@ final class ComputerController {
     private var grantTask: Task<Void, Never>?
     private(set) var grantActive = false                // the human lent us the real mouse; foreground path for now
     var readMessageDraft: (TargetWindow) -> KeyboardMessageDraft? = KeyboardMessageDraft.capture
+    /// open_url in the background lane; replaced in tests so no real app is opened.
+    var linkOpener = TargetLinkOpener.live
     private var messageSendPending = false
     private var grantRevoked = false
     private let source: CGEventSource? = {
@@ -740,6 +742,11 @@ final class ComputerController {
         let current = ladder?.target.cgWindowID ?? target?.cgWindowID
         let lines = TargetWindow.list().map { ($0.id == Int(current ?? 0) ? "* " : "  ") + $0.line }
         return .text(lines.isEmpty ? "No windows found." : "Windows (* = current target):\n" + lines.joined(separator: "\n"))
+    }
+
+    /// Background lane: open a web address in the target's own app. Not yet offered (stub for the tests).
+    func openURL(_ input: [String: Any]) async -> ToolResult {
+        .text("open_url is not available.", isError: true)
     }
 
     /// The approval is consumed within this call; no model argument or later key
