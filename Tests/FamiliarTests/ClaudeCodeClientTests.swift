@@ -163,35 +163,7 @@ struct ClaudeCodeClientTests {
 
     @Test(arguments: [false, true])
     func testRecoverableNoticePreservesComputerToolSequence(hardFailure: Bool) async throws {
-        let fixture = try FakeClaude(script: #"""
-        config_file = Path(args[args.index("--mcp-config") + 1])
-        server = json.loads(config_file.read_text())["mcpServers"]["noteling"]
-        bridge_env = os.environ.copy()
-        bridge_env.update(server.get("env", {}))
-        bridge = subprocess.Popen([server["command"], *server.get("args", [])], stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=bridge_env)
-        def rpc(identifier, method, params):
-            bridge.stdin.write(json.dumps({"jsonrpc": "2.0", "id": identifier, "method": method, "params": params}) + "\n")
-            bridge.stdin.flush()
-            line = bridge.stdout.readline()
-            if not line:
-                raise RuntimeError("MCP bridge closed: " + bridge.stderr.read())
-            return json.loads(line)
-        results = {}
-        try:
-            rpc(1, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
-                                   "clientInfo": {"name": "test-cli", "version": "1"}})
-            click = {"name": "computer__left_click", "arguments": {"coordinate": [120, 80]}}
-            results["initial"] = rpc(2, "tools/call", click)
-            results["screenshot"] = rpc(3, "tools/call", {"name": "computer__screenshot", "arguments": {}})
-            results["retry"] = rpc(4, "tools/call", click)
-            (capture_file.parent / "relocation-results.json").write_text(json.dumps(results))
-        finally:
-            bridge.stdin.close()
-            bridge.wait(timeout=10)
-        print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
-                          "result": "Computer tool sequence complete.", "usage": {}}))
-        """#)
+        let fixture = try FakeClaude(script: relocationScript)
         defer { fixture.remove() }
         let client = ClaudeCodeClient(config: fixture.config)
         let definitions: [[String: Any]] = [["type": "computer_toolset_20260801"]]
@@ -229,6 +201,69 @@ struct ClaudeCodeClientTests {
                 #expect(content.first?["data"] as? String == "c2NyZWVuc2hvdA==")
             }
         }
+        try fixture.assertWorkingDirectoryRemoved()
+    }
+
+    /// #ISSUE: a new window or sheet during a background run is told to the next click as news.
+    /// The screenshot it asks for runs, then the click runs; nothing latches the hard computer-error guard.
+    @Test
+    func testWindowNoticeLetsTheScreenshotAndTheNextClickRun() async throws {
+        let fixture = try FakeClaude(script: relocationScript)
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        var notice = TargetNotice()
+        notice.windowAppeared(in: "Google Chrome")
+        var ran: [String] = []
+        var messages: [[String: Any]] = [["role": "user", "content": "Fill in the form."]]
+
+        let reply = try await client.converse(system: "Use the supplied computer tools.", tools: [["type": "computer_toolset_20260801"]],
+                                              messages: &messages, executor: { name, _, _ in
+            if let told = notice.take(before: name) { return told }
+            ran.append(name)
+            if name == "screenshot" {
+                return .blocks([["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": "c2NyZWVuc2hvdA=="]]])
+            }
+            return .text("OK")
+        }, onStatus: { _ in })
+
+        #expect(ran == ["screenshot", "left_click"], "The first click is told about the window; the screenshot and the retried click run")
+        #expect(reply.text == "Computer tool sequence complete.")
+        let results = try fixture.jsonFile("relocation-results.json")
+        for key in ["initial", "screenshot", "retry"] {
+            let result = try #require((results[key] as? [String: Any])?["result"] as? [String: Any])
+            #expect(result["isError"] as? Bool == false, "Unexpected MCP error status for \(key)")
+        }
+        let initial = try #require(((results["initial"] as? [String: Any])?["result"] as? [String: Any])?["content"] as? [[String: Any]])
+        #expect((initial.first?["text"] as? String)?.contains("new window") == true)
+        let shot = try #require(((results["screenshot"] as? [String: Any])?["result"] as? [String: Any])?["content"] as? [[String: Any]])
+        #expect(shot.first?["mimeType"] as? String == "image/png")
+        try fixture.assertWorkingDirectoryRemoved()
+    }
+
+    /// The guard itself stays: a real failed action after the notice still stops later computer actions.
+    @Test
+    func testARealActionErrorAfterTheWindowNoticeStillLatches() async throws {
+        let fixture = try FakeClaude(script: relocationScript)
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        var notice = TargetNotice()
+        notice.windowAppeared(in: "Google Chrome")
+        var ran: [String] = []
+        var messages: [[String: Any]] = [["role": "user", "content": "Fill in the form."]]
+
+        _ = try await client.converse(system: "Use the supplied computer tools.", tools: [["type": "computer_toolset_20260801"]],
+                                      messages: &messages, executor: { name, _, _ in
+            if let told = notice.take(before: name) { return told }
+            ran.append(name)
+            return .text("Computer action failed.", isError: true)
+        }, onStatus: { _ in })
+
+        #expect(ran == ["screenshot"], "After a real failure the retried click must not run")
+        let results = try fixture.jsonFile("relocation-results.json")
+        let retry = try #require((results["retry"] as? [String: Any])?["result"] as? [String: Any])
+        #expect(retry["isError"] as? Bool == true)
+        let content = try #require(retry["content"] as? [[String: Any]])
+        #expect(content.first?["text"] as? String == "Not executed: an earlier computer action failed. Stop and explain the failure.")
         try fixture.assertWorkingDirectoryRemoved()
     }
 
@@ -338,6 +373,37 @@ struct ClaudeCodeClientTests {
         try await fixture.assertProcessTerminated()
     }
 }
+
+/// A fake CLI that clicks, looks, and clicks again through the real MCP bridge.
+private let relocationScript = #"""
+        config_file = Path(args[args.index("--mcp-config") + 1])
+        server = json.loads(config_file.read_text())["mcpServers"]["noteling"]
+        bridge_env = os.environ.copy()
+        bridge_env.update(server.get("env", {}))
+        bridge = subprocess.Popen([server["command"], *server.get("args", [])], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=bridge_env)
+        def rpc(identifier, method, params):
+            bridge.stdin.write(json.dumps({"jsonrpc": "2.0", "id": identifier, "method": method, "params": params}) + "\n")
+            bridge.stdin.flush()
+            line = bridge.stdout.readline()
+            if not line:
+                raise RuntimeError("MCP bridge closed: " + bridge.stderr.read())
+            return json.loads(line)
+        results = {}
+        try:
+            rpc(1, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                   "clientInfo": {"name": "test-cli", "version": "1"}})
+            click = {"name": "computer__left_click", "arguments": {"coordinate": [120, 80]}}
+            results["initial"] = rpc(2, "tools/call", click)
+            results["screenshot"] = rpc(3, "tools/call", {"name": "computer__screenshot", "arguments": {}})
+            results["retry"] = rpc(4, "tools/call", click)
+            (capture_file.parent / "relocation-results.json").write_text(json.dumps(results))
+        finally:
+            bridge.stdin.close()
+            bridge.wait(timeout=10)
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                          "result": "Computer tool sequence complete.", "usage": {}}))
+        """#
 
 private struct FakeClaude {
     let directory: URL
