@@ -40,8 +40,18 @@ final class ComputerController {
         "description": "Background lane: hand the mouse back to the user as soon as the foreground part is done, and carry on in the background.",
         "input_schema": ["type": "object", "properties": [:]],
     ]
-    static var backgroundDefinitions: [[String: Any]] { [targetWindowDefinition, clickElementDefinition, sendMessageDefinition, askForMouseDefinition, giveMouseBackDefinition] }
-    static let backgroundToolNames: Set<String> = ["target_window", "click_element", "send_message", "ask_for_the_mouse", "give_the_mouse_back"]
+    /// Shadows any pack script named open_url in this lane: a pack's opens the default browser, this one the target's.
+    static let openURLDefinition: [String: Any] = [
+        "name": "open_url",
+        "description": "Background lane: open a web address in the app of the task's target window (the browser the task works in), without bringing it forward. The target window stays the same; take a screenshot afterwards, and if the page opened in another window of that browser, switch to it with target_window. http and https addresses only.",
+        "input_schema": ["type": "object", "properties": ["url": ["type": "string", "description": "Full address including https://"]], "required": ["url"]],
+    ]
+    static var backgroundDefinitions: [[String: Any]] { [targetWindowDefinition, clickElementDefinition, sendMessageDefinition, askForMouseDefinition, giveMouseBackDefinition, openURLDefinition] }
+    static let backgroundToolNames: Set<String> = ["target_window", "click_element", "send_message", "ask_for_the_mouse", "give_the_mouse_back", "open_url"]
+    /// A pack script with this short name gives way to the built-in in the background lane.
+    static func shadowedInBackground(scriptID: String) -> Bool {
+        (scriptID.components(separatedBy: "__").last ?? scriptID) == "open_url"
+    }
     nonisolated static let tag: Int64 = 0x5344_4B31   // marks our synthetic events (read from event monitors off the main actor)
 
     var maxLongEdge = 1568
@@ -744,9 +754,34 @@ final class ComputerController {
         return .text(lines.isEmpty ? "No windows found." : "Windows (* = current target):\n" + lines.joined(separator: "\n"))
     }
 
-    /// Background lane: open a web address in the target's own app. Not yet offered (stub for the tests).
+    /// Background lane: open a web address in the target's own app (the browser the task works in), not the default
+    /// browser. The target window is left as it is; the model looks and switches with target_window if needed.
     func openURL(_ input: [String: Any]) async -> ToolResult {
-        .text("open_url is not available.", isError: true)
+        guard !Task.isCancelled, !stopped else { return .text("Stopped.", isError: true) }
+        guard let t = ladder?.target ?? target else {
+            return .text("No target window. Select the browser window with target_window first.", isError: true)
+        }
+        let raw = (input["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let link = URL(string: raw), let scheme = link.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = link.host, !host.isEmpty else {
+            return .text("Give a full web address starting with https://.", isError: true)
+        }
+        guard let app = linkOpener.appURL(t.pid) else {
+            return .text("Couldn't find \(t.appName) to open the link in.", isError: true)
+        }
+        guard linkOpener.canOpen(app, link) else {
+            return .text("\(t.appName) doesn't open web pages. Switch to a browser window with target_window first.", isError: true)
+        }
+        // The browser may come forward by itself when it opens the page; that is ours, not the person's.
+        expectingActivation = true
+        let failure = await linkOpener.open(link, app)
+        Task { [weak self] in try? await Task.sleep(nanoseconds: 1_500_000_000); self?.expectingActivation = false }
+        if let failure {
+            return .text("Couldn't open the link in \(t.appName): \(failure.localizedDescription)", isError: true)
+        }
+        ladder?.viewportDirty = true
+        Log.info("control: opened a link in \(t.appName)")
+        return .text("Opened in \(t.appName). The task window is unchanged: take a screenshot. If the page opened in another \(t.appName) window or tab you can't see, switch to it with target_window.")
     }
 
     /// The approval is consumed within this call; no model argument or later key

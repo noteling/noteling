@@ -21,9 +21,12 @@ enum ExecutionTools {
         // The packs for this page, the ones they use here, and the ones for anywhere: a library nobody uses here and a
         // pack for other pages stay out. `packScripts: false` when the pack's brief already answered for them, so the
         // turn needs no round trips.
+        // In background control the built-in open_url (the target's browser) takes the place of any pack's, which only
+        // knows the default browser: the model sees one open_url.
+        let builtinOpenURL = background && control != nil
         for pack in packScripts ? selection.offered : [] {
             let scope = selection.scope(of: pack)
-            for script in pack.scripts {
+            for script in pack.scripts where !(builtinOpenURL && ComputerController.shadowedInBackground(scriptID: script.id)) {
                 let requirements = pack.requires
                 routes.append(ToolRoute(match: .tool(name: script.id), definition: script.definition(scope: scope)) { _, input, _ in
                     do { return .text(try await runner.run(script, args: input, context: context, secrets: requirements, env: env)) }
@@ -67,6 +70,7 @@ enum ExecutionTools {
                         case "send_message": return await control.sendMessage(input)
                         case "ask_for_the_mouse": return await control.askForMouse(input)
                         case "give_the_mouse_back": return control.giveMouseBack()
+                        case "open_url": return await control.openURL(input)
                         default: return .text("Unknown tool \(name)", isError: true)
                         }
                     })
