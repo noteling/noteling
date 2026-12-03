@@ -1,3 +1,4 @@
+import AppKit
 import FamiliarContracts
 @testable import FamiliarRuntime
 import Darwin
@@ -632,4 +633,102 @@ private final class LockedLines: @unchecked Sendable {
     private var lines: [String] = []
     func append(_ line: String) { lock.lock(); lines.append(line); lock.unlock() }
     var all: [String] { lock.lock(); defer { lock.unlock() }; return lines }
+}
+
+/// #270 r2: the built-in open_url in background control, through the Claude Code path. A refused link is advice
+/// the model can act on (switch with target_window, look again), so it must not stop later computer actions.
+private let openURLScript = #"""
+        config_file = Path(args[args.index("--mcp-config") + 1])
+        server = json.loads(config_file.read_text())["mcpServers"]["noteling"]
+        bridge_env = os.environ.copy()
+        bridge_env.update(server.get("env", {}))
+        bridge = subprocess.Popen([server["command"], *server.get("args", [])], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=bridge_env)
+        def rpc(identifier, method, params):
+            bridge.stdin.write(json.dumps({"jsonrpc": "2.0", "id": identifier, "method": method, "params": params}) + "\n")
+            bridge.stdin.flush()
+            line = bridge.stdout.readline()
+            if not line:
+                raise RuntimeError("MCP bridge closed: " + bridge.stderr.read())
+            return json.loads(line)
+        results = {}
+        try:
+            rpc(1, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                   "clientInfo": {"name": "test-cli", "version": "1"}})
+            results["open"] = rpc(2, "tools/call", {"name": "open_url", "arguments": {"url": os.environ.get("OPEN_URL_FIXTURE", "")}})
+            results["target"] = rpc(3, "tools/call", {"name": "target_window", "arguments": {"window_id": 7}})
+            results["screenshot"] = rpc(4, "tools/call", {"name": "computer__screenshot", "arguments": {}})
+            (capture_file.parent / "open-url-results.json").write_text(json.dumps(results))
+        finally:
+            bridge.stdin.close()
+            bridge.wait(timeout=10)
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                          "result": "Link sequence complete.", "usage": {}}))
+        """#
+
+extension ClaudeCodeClientTests {
+    /// Runs open_url → target_window → screenshot through the fake CLI. open_url goes to a real background
+    /// controller with a fixture opener; the other two are stubbed and recorded.
+    @MainActor
+    private func runOpenURLSequence(url: String, opensWeb: Bool = true, openError: Error? = nil,
+                                    withTarget: Bool = true) async throws -> (ran: [String], results: [String: Any]) {
+        let script = openURLScript.replacingOccurrences(of: "os.environ.get(\"OPEN_URL_FIXTURE\", \"\")",
+                                                        with: String(decoding: try JSONSerialization.data(withJSONObject: [url]), as: UTF8.self) + "[0]")
+        let fixture = try FakeClaude(script: script)
+        defer { fixture.remove() }
+        let control: ComputerController
+        if withTarget {
+            let ax = AXUIElementCreateApplication(-23458)
+            let target = TargetWindow(pid: -23458, bundleID: "test.browser", appName: "Fixture Browser", cgWindowID: 14,
+                                      axApp: ax, axWindow: ax, toolkit: .chromium, backingScale: 1,
+                                      scWindow: nil, frameCG: CGRect(x: 20, y: 20, width: 800, height: 600), title: "Form")
+            control = ComputerController(backgroundSession: ActionLadder(target: target, maxLongEdge: 800), mouseGranted: false)
+        } else {
+            control = ComputerController()
+            control.lane = .background
+        }
+        control.linkOpener = TargetLinkOpener(appURL: { _ in URL(fileURLWithPath: "/Applications/Fixture Browser.app") },
+                                              canOpen: { _, _ in opensWeb }, open: { _, _ in openError })
+        let client = ClaudeCodeClient(config: fixture.config)
+        var ran: [String] = []
+        var messages: [[String: Any]] = [["role": "user", "content": "Open the register page."]]
+        _ = try await client.converse(system: "Use the supplied tools.", tools: [["type": "computer_toolset_20260801"], ComputerController.openURLDefinition,
+                                                                                 ComputerController.targetWindowDefinition], messages: &messages,
+                                      executor: { name, input, _ in
+            ran.append(name)
+            switch name {
+            case "open_url": return await control.openURL(input)
+            case "screenshot":
+                return .blocks([["type": "image", "source": ["type": "base64", "media_type": "image/png", "data": "c2NyZWVuc2hvdA=="]]])
+            default: return .text("OK")
+            }
+        }, onStatus: { _ in })
+        return (ran, try fixture.jsonFile("open-url-results.json"))
+    }
+
+    private static func isError(_ results: [String: Any], _ key: String) -> Bool? {
+        ((results[key] as? [String: Any])?["result"] as? [String: Any])?["isError"] as? Bool
+    }
+
+    @Test(arguments: ["file:///etc/hosts", "ftp://example.test/file", "example.test/register", "", "no target", "not a browser"])
+    @MainActor
+    func testARefusedLinkLetsTargetWindowAndTheScreenshotRun(case refusal: String) async throws {
+        let url = ["no target", "not a browser"].contains(refusal) ? "https://example.test/" : refusal
+        let (ran, results) = try await runOpenURLSequence(url: url, opensWeb: refusal != "not a browser",
+                                                          withTarget: refusal != "no target")
+        #expect(ran == ["open_url", "target_window", "screenshot"], "\(refusal)")
+        #expect(Self.isError(results, "open") == false, "A refusal the model can act on is not an error: \(refusal)")
+        #expect(Self.isError(results, "screenshot") == false, "\(refusal)")
+    }
+
+    /// open_url is its own tool, not part of the computer toolset, so even a real open failure is reported as an
+    /// error without stopping later computer actions (the computer-error guard covers the computer toolset only).
+    @Test
+    @MainActor
+    func testARealOpenFailureIsAnErrorAndLeavesTheComputerGuardAlone() async throws {
+        let (ran, results) = try await runOpenURLSequence(url: "https://example.test/", openError: CocoaError(.fileNoSuchFile))
+        #expect(Self.isError(results, "open") == true)
+        #expect(ran == ["open_url", "target_window", "screenshot"])
+        #expect(Self.isError(results, "screenshot") == false)
+    }
 }

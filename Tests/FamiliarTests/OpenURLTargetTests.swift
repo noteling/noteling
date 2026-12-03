@@ -102,10 +102,11 @@ struct OpenURLTargetTests {
         let session = Session()
         for url in ["file:///etc/hosts", "file://localhost/etc/hosts", "ftp://example.test/file", "javascript:alert(1)", "example.test/register", "https://", "", "x-apple.systempreferences:"] {
             let result = await session.control.openURL(["url": url])
-            #expect(result.isError, "\(url)")
+            #expect(!result.isError, "A refusal is advice, not an error: \(url)")
+            #expect((result.content as? String)?.contains("https://") == true, "\(url)")
         }
         let missing = await session.control.openURL([:])
-        #expect(missing.isError)
+        #expect(!missing.isError)
         #expect(session.opened.isEmpty)
 
         let plain = await session.control.openURL(["url": "http://example.test/"])
@@ -120,7 +121,7 @@ struct OpenURLTargetTests {
 
         let result = await session.control.openURL(["url": "https://example.test/"])
 
-        #expect(result.isError)
+        #expect(!result.isError)
         #expect((result.content as? String)?.contains("target_window") == true)
         #expect(session.opened.isEmpty)
     }
@@ -135,7 +136,7 @@ struct OpenURLTargetTests {
 
         let result = await control.openURL(["url": "https://example.test/"])
 
-        #expect(result.isError)
+        #expect(!result.isError)
         #expect((result.content as? String)?.contains("No target window") == true)
         #expect(opened == 0)
         #expect(!control.active)
@@ -150,6 +151,18 @@ struct OpenURLTargetTests {
 
         #expect(result.isError)
         #expect((result.content as? String)?.contains("Couldn't open") == true)
+    }
+
+    @Test
+    func aTargetAppThatIsGoneIsAnError() async throws {
+        let session = Session()
+        session.control.linkOpener = TargetLinkOpener(appURL: { _ in nil }, canOpen: { _, _ in true },
+                                                      open: { _, _ in Issue.record("nothing may open"); return nil })
+
+        let result = await session.control.openURL(["url": "https://example.test/"])
+
+        #expect(result.isError)
+        #expect((result.content as? String)?.contains("Couldn't find Fixture Browser") == true)
     }
 
     /// Two packs for anywhere that each ship an open_url, plus another script that must stay.
