@@ -75,6 +75,27 @@ struct BackgroundTaskPresentationTests {
         #expect(assistant.transcript[2].text == "Connection failed" && assistant.transcript[3].text.hasPrefix("Couldn't finish in the background"))
     }
 
+    /// #268: a task whose computer actions were stopped by a failed one didn't finish; it isn't filed as done.
+    /// The model's explanation stays its text, and the existing "Couldn't finish" line says how it went.
+    @Test func aTaskStoppedByAFailedComputerActionIsFiledAsNotFinished() throws {
+        let (assistant, desktop) = fixture()
+        let latched = try desktop.executor.begin(TaskRequest(id: UUID(), title: "Fill the form"))
+        let ended = TurnEnd(kind: .answer, calls: 12, cap: 40, latchedBy: "left_click")
+        assistant.completeExecution(.init(outcome: .reply(.init(text: "The click on Register failed, so I stopped at the Description field.",
+                                                                inputTokens: 1, outputTokens: 1, cacheRead: 0, toolCalls: 12, ended: ended)),
+                                          accepted: true, elapsed: 3), task: latched)
+        #expect(desktop.tasks.history.first?.outcome == .failed)
+        #expect(desktop.tasks.history.first?.text == "The click on Register failed, so I stopped at the Description field.")
+        #expect(assistant.transcript.map(\.role) == [.assistant, .receipt])
+        #expect(assistant.transcript.last?.text.hasPrefix("Couldn't finish in the background") == true)
+
+        let clean = try desktop.executor.begin(TaskRequest(id: UUID(), title: "Fill the form"))
+        assistant.completeExecution(.init(outcome: .reply(.init(text: "Done.", inputTokens: 1, outputTokens: 1, cacheRead: 0, toolCalls: 12,
+                                                                ended: TurnEnd(kind: .answer, calls: 12, cap: 40))),
+                                          accepted: true, elapsed: 3), task: clean)
+        #expect(desktop.tasks.history.first?.outcome == .completed)
+    }
+
     @Test func ordinaryConversationStillReceivesItsAnswer() throws {
         let (assistant, desktop) = fixture()
         let task = try desktop.executor.begin(TaskRequest(id: UUID(), title: "Explain this",
