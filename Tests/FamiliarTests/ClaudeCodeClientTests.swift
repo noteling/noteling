@@ -671,9 +671,10 @@ extension ClaudeCodeClientTests {
     /// controller with a fixture opener; the other two are stubbed and recorded.
     @MainActor
     private func runOpenURLSequence(url: String, opensWeb: Bool = true, openError: Error? = nil,
-                                    withTarget: Bool = true) async throws -> (ran: [String], results: [String: Any]) {
+                                    withTarget: Bool = true) async throws -> (ran: [String], results: [String: Any], asked: [URL]) {
         let script = openURLScript.replacingOccurrences(of: "os.environ.get(\"OPEN_URL_FIXTURE\", \"\")",
-                                                        with: String(decoding: try JSONSerialization.data(withJSONObject: [url]), as: UTF8.self) + "[0]")
+                                                        with: String(decoding: try JSONSerialization.data(withJSONObject: [url], options: [.withoutEscapingSlashes]),
+                                                                      as: UTF8.self) + "[0]")
         let fixture = try FakeClaude(script: script)
         defer { fixture.remove() }
         let control: ComputerController
@@ -687,8 +688,9 @@ extension ClaudeCodeClientTests {
             control = ComputerController()
             control.lane = .background
         }
+        var asked: [URL] = []
         control.linkOpener = TargetLinkOpener(appURL: { _ in URL(fileURLWithPath: "/Applications/Fixture Browser.app") },
-                                              canOpen: { _, _ in opensWeb }, open: { _, _ in openError })
+                                              canOpen: { _, link in asked.append(link); return opensWeb }, open: { _, _ in openError })
         let client = ClaudeCodeClient(config: fixture.config)
         var ran: [String] = []
         var messages: [[String: Any]] = [["role": "user", "content": "Open the register page."]]
@@ -703,7 +705,7 @@ extension ClaudeCodeClientTests {
             default: return .text("OK")
             }
         }, onStatus: { _ in })
-        return (ran, try fixture.jsonFile("open-url-results.json"))
+        return (ran, try fixture.jsonFile("open-url-results.json"), asked)
     }
 
     private static func isError(_ results: [String: Any], _ key: String) -> Bool? {
@@ -714,8 +716,10 @@ extension ClaudeCodeClientTests {
     @MainActor
     func testARefusedLinkLetsTargetWindowAndTheScreenshotRun(case refusal: String) async throws {
         let url = ["no target", "not a browser"].contains(refusal) ? "https://example.test/" : refusal
-        let (ran, results) = try await runOpenURLSequence(url: url, opensWeb: refusal != "not a browser",
-                                                          withTarget: refusal != "no target")
+        let (ran, results, asked) = try await runOpenURLSequence(url: url, opensWeb: refusal != "not a browser",
+                                                                 withTarget: refusal != "no target")
+        // Each case is refused by the check it names: only "not a browser" gets as far as asking the app.
+        #expect(asked == (refusal == "not a browser" ? [URL(string: "https://example.test/")!] : []), "\(refusal)")
         #expect(ran == ["open_url", "target_window", "screenshot"], "\(refusal)")
         #expect(Self.isError(results, "open") == false, "A refusal the model can act on is not an error: \(refusal)")
         #expect(Self.isError(results, "screenshot") == false, "\(refusal)")
@@ -726,7 +730,8 @@ extension ClaudeCodeClientTests {
     @Test
     @MainActor
     func testARealOpenFailureIsAnErrorAndLeavesTheComputerGuardAlone() async throws {
-        let (ran, results) = try await runOpenURLSequence(url: "https://example.test/", openError: CocoaError(.fileNoSuchFile))
+        let (ran, results, asked) = try await runOpenURLSequence(url: "https://example.test/", openError: CocoaError(.fileNoSuchFile))
+        #expect(asked == [URL(string: "https://example.test/")!], "The address must reach the opener intact")
         #expect(Self.isError(results, "open") == true)
         #expect(ran == ["open_url", "target_window", "screenshot"])
         #expect(Self.isError(results, "screenshot") == false)
