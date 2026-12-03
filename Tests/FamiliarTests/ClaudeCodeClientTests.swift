@@ -204,7 +204,7 @@ struct ClaudeCodeClientTests {
         try fixture.assertWorkingDirectoryRemoved()
     }
 
-    /// #ISSUE: a new window or sheet during a background run is told to the next click as news.
+    /// #266: a new window or sheet during a background run is told to the next click as news.
     /// The screenshot it asks for runs, then the click runs; nothing latches the hard computer-error guard.
     @Test
     func testWindowNoticeLetsTheScreenshotAndTheNextClickRun() async throws {

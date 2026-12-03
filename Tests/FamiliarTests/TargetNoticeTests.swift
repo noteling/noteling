@@ -2,7 +2,7 @@ import FamiliarContracts
 import Testing
 @testable import Familiar
 
-/// A new window or sheet in the target is news for the model, not a failed action (#ISSUE).
+/// A new window or sheet in the target is news for the model, not a failed action (#266).
 /// On the Claude Code path an error result stops every later computer action in the turn,
 /// so this notice must not be one.
 struct TargetNoticeTests {
