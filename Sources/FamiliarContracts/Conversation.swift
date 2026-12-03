@@ -40,13 +40,48 @@ package struct ClaudeReply {
     package let outputTokens: Int
     package let cacheRead: Int
     package let toolCalls: Int
+    /// How the turn ended, when the connection records it (Claude Code does).
+    package var ended: TurnEnd?
 
-    package init(text: String, inputTokens: Int, outputTokens: Int, cacheRead: Int, toolCalls: Int) {
+    package init(text: String, inputTokens: Int, outputTokens: Int, cacheRead: Int, toolCalls: Int, ended: TurnEnd? = nil) {
         self.text = text
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
         self.cacheRead = cacheRead
         self.toolCalls = toolCalls
+        self.ended = ended
+    }
+}
+
+/// How one conversation turn ended, in codes and counts only. It never holds reply, tool or page text: the reply can
+/// quote what the person typed or what was on their screen, and this goes to the log.
+package struct TurnEnd: Equatable {
+    package enum Kind: String {
+        case answer, stopped, cancelled, timeout, failed
+        case toolLimit = "tool-limit"
+        case emptyAnswer = "empty-answer"
+    }
+
+    package var kind: Kind
+    /// Tool calls run, and the cap the turn had.
+    package var calls: Int
+    package var cap: Int
+    /// The computer action whose failure stopped every later computer action in the turn; nil when none did.
+    package var latchedBy: String?
+    /// Model turns as the Claude Code CLI counts them (`num_turns`), when it said.
+    package var modelTurns: Int?
+
+    package init(kind: Kind, calls: Int, cap: Int, latchedBy: String? = nil, modelTurns: Int? = nil) {
+        self.kind = kind
+        self.calls = calls
+        self.cap = cap
+        self.latchedBy = latchedBy
+        self.modelTurns = modelTurns
+    }
+
+    /// One log line, e.g. "turn: ended answer, 23 of 40 tool calls, 24 model turns, computer actions stopped after left_click failed".
+    package var line: String {
+        ""
     }
 }
 

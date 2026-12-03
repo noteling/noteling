@@ -461,3 +461,121 @@ private struct FakeClaude {
 
     func remove() { try? FileManager.default.removeItem(at: directory) }
 }
+
+/// stall33 F2: every Claude Code turn leaves one log line saying how it ended, in codes and counts only.
+extension ClaudeCodeClientTests {
+    @Test
+    func testTurnEndLineIsCodesAndCountsOnly() {
+        #expect(TurnEnd(kind: .answer, calls: 23, cap: 40, modelTurns: 24).line
+                == "turn: ended answer, 23 of 40 tool calls, 24 model turns")
+        #expect(TurnEnd(kind: .toolLimit, calls: 40, cap: 40, latchedBy: "left_click").line
+                == "turn: ended tool-limit, 40 of 40 tool calls, computer actions stopped after left_click failed")
+    }
+
+    @Test
+    func testAnsweredTurnLogsOneLineWithoutReplyOrTypedText() async throws {
+        let fixture = try FakeClaude(script: #"""
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 4,
+                          "result": "REPLY-TEXT-MUST-NOT-BE-LOGGED", "usage": {}}))
+        """#)
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        client.maxToolRounds = 40
+        var lines: [String] = []
+        client.logger = { lines.append($0) }
+        var messages: [[String: Any]] = [["role": "user", "content": "TYPED-TEXT-MUST-NOT-BE-LOGGED"]]
+        let reply = try await client.converse(system: "Test", tools: [], messages: &messages,
+                                              executor: { _, _, _ in .text("unexpected") }, onStatus: { _ in })
+        let expected = TurnEnd(kind: .answer, calls: 0, cap: 40, modelTurns: 4)
+        #expect(reply.ended == expected)
+        #expect(lines == [expected.line])
+        #expect(!lines.joined().contains("MUST-NOT-BE-LOGGED"))
+    }
+
+    @Test
+    func testLatchedTurnNamesTheActionWhoseFailureStoppedTheRest() async throws {
+        let fixture = try FakeClaude(script: relocationScript)
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        client.maxToolRounds = 40
+        var lines: [String] = []
+        client.logger = { lines.append($0) }
+        var messages: [[String: Any]] = [["role": "user", "content": "Fill in the form."]]
+        let reply = try await client.converse(system: "Use the supplied computer tools.", tools: [["type": "computer_toolset_20260801"]],
+                                              messages: &messages, executor: { _, _, _ in
+            .text("Computer action failed: PAGE-TEXT-MUST-NOT-BE-LOGGED", isError: true)
+        }, onStatus: { _ in })
+        let expected = TurnEnd(kind: .answer, calls: 1, cap: 40, latchedBy: "left_click")
+        #expect(reply.ended == expected)
+        #expect(lines == [expected.line])
+        #expect(!lines.joined().contains("MUST-NOT-BE-LOGGED"))
+    }
+
+    @Test
+    func testUnlatchedTurnHasNoLatch() async throws {
+        let fixture = try FakeClaude(script: relocationScript)
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        var messages: [[String: Any]] = [["role": "user", "content": "Fill in the form."]]
+        let reply = try await client.converse(system: "Use the supplied computer tools.", tools: [["type": "computer_toolset_20260801"]],
+                                              messages: &messages, executor: { _, _, _ in .text("OK") }, onStatus: { _ in })
+        #expect(reply.ended?.latchedBy == nil)
+        #expect(reply.ended?.calls == 3)
+    }
+
+    @Test(arguments: [
+        (#"print(json.dumps({"type": "result", "subtype": "error_max_turns", "is_error": True, "num_turns": 9, "result": "", "usage": {}}))"#, "tool-limit", 9),
+        (#"print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 2, "result": "", "usage": {}}))"#, "empty-answer", 2),
+        (#"print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "x", "usage": {}}))"#, "failed", nil),
+    ] as [(String, String, Int?)])
+    func testATurnThatThrowsStillLogsHowItEnded(script: String, kind: String, turns: Int?) async throws {
+        let fixture = try FakeClaude(script: script)
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        client.maxToolRounds = 40
+        var lines: [String] = []
+        client.logger = { lines.append($0) }
+        var messages: [[String: Any]] = [["role": "user", "content": "Hello"]]
+        await #expect(throws: (any Error).self) {
+            _ = try await client.converse(system: "Test", tools: [], messages: &messages,
+                                          executor: { _, _, _ in .text("unexpected") }, onStatus: { _ in })
+        }
+        let kindCode = try #require(TurnEnd.Kind(rawValue: kind))
+        #expect(lines == [TurnEnd(kind: kindCode, calls: 0, cap: 40, modelTurns: turns).line])
+    }
+
+    @Test
+    func testTimedOutTurnLogsTimeout() async throws {
+        let fixture = try FakeClaude(script: "signal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(30)")
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        client.requestTimeout = 1
+        client.maxToolRounds = 40
+        var lines: [String] = []
+        client.logger = { lines.append($0) }
+        var messages: [[String: Any]] = [["role": "user", "content": "Hello"]]
+        await #expect(throws: (any Error).self) {
+            _ = try await client.converse(system: "Test", tools: [], messages: &messages,
+                                          executor: { _, _, _ in .text("unexpected") }, onStatus: { _ in })
+        }
+        #expect(lines == [TurnEnd(kind: .timeout, calls: 0, cap: 40).line])
+        try await fixture.assertProcessTerminated()
+    }
+
+    @Test
+    func testTurnStoppedByThePersonLogsStopped() async throws {
+        let fixture = try FakeClaude(script: "time.sleep(30)")
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        client.maxToolRounds = 40
+        client.shouldStop = { true }
+        var lines: [String] = []
+        client.logger = { lines.append($0) }
+        var messages: [[String: Any]] = [["role": "user", "content": "Hello"]]
+        let reply = try await client.converse(system: "Test", tools: [], messages: &messages,
+                                              executor: { _, _, _ in .text("unexpected") }, onStatus: { _ in })
+        #expect(reply.ended == TurnEnd(kind: .stopped, calls: 0, cap: 40))
+        #expect(lines == [TurnEnd(kind: .stopped, calls: 0, cap: 40).line])
+        try await fixture.assertProcessTerminated()
+    }
+}

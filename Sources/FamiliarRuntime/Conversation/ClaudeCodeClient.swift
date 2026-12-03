@@ -13,6 +13,8 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
     package var requestTimeout: TimeInterval = 300
     /// Set while someone watches the answer being written: the CLI then sends its partial messages, read as they come.
     package var onText: ((String) -> Void)?
+    /// Gets one line when each turn ends (`TurnEnd.line`): codes and counts only.
+    package var logger: (String) -> Void = { _ in }
     /// Claude Code executables too old for `--include-partial-messages`: their answers arrive whole.
     private static let withoutPartials = LockedPaths()
     private let options: ClaudeCodeOptions
