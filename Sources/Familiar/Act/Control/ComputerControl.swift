@@ -756,21 +756,23 @@ final class ComputerController {
 
     /// Background lane: open a web address in the target's own app (the browser the task works in), not the default
     /// browser. The target window is left as it is; the model looks and switches with target_window if needed.
+    /// A refusal the model can act on (no target, not a web address, not a browser) is advice, not an error;
+    /// only a missing app or a failed open is an error.
     func openURL(_ input: [String: Any]) async -> ToolResult {
         guard !Task.isCancelled, !stopped else { return .text("Stopped.", isError: true) }
         guard let t = ladder?.target ?? target else {
-            return .text("No target window. Select the browser window with target_window first.", isError: true)
+            return .text("No target window. Select the browser window with target_window first.")
         }
         let raw = (input["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard let link = URL(string: raw), let scheme = link.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = link.host, !host.isEmpty else {
-            return .text("Give a full web address starting with https://.", isError: true)
+            return .text("Give a full web address starting with https://.")
         }
         guard let app = linkOpener.appURL(t.pid) else {
             return .text("Couldn't find \(t.appName) to open the link in.", isError: true)
         }
         guard linkOpener.canOpen(app, link) else {
-            return .text("\(t.appName) doesn't open web pages. Switch to a browser window with target_window first.", isError: true)
+            return .text("\(t.appName) doesn't open web pages. Switch to a browser window with target_window first.")
         }
         // The browser may come forward by itself when it opens the page; that is ours, not the person's.
         expectingActivation = true
