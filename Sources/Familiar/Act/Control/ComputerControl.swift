@@ -101,7 +101,7 @@ final class ComputerController {
     private var taskActivation = BackgroundTaskActivation()
     private var awake: StayAwake.Lease?                 // the display stays on while the background lane works
     private let actionApproval = BackgroundActionApproval()
-    private var pendingNotice: String?                  // told to the model on its next action
+    private var notice = TargetNotice()                 // told to the model on its next action
     private var pendingGrantNotice: String?             // a recoverable hand-back, separate from a task failure
     private var handoff: CheckedContinuation<Bool, Never>?
     private var handoffID: UUID?
@@ -285,7 +285,7 @@ final class ComputerController {
             ladder?.viewportDirty = true
         case .resized, .sheetCreated, .windowCreated, .minimized, .deminiaturized:
             ladder?.viewportDirty = true
-            if ev == .sheetCreated || ev == .windowCreated { pendingNotice = "A new window or sheet appeared in \(ladder?.target.appName ?? "the app"). Take a screenshot before continuing." }
+            if ev == .sheetCreated || ev == .windowCreated { notice.windowAppeared(in: ladder?.target.appName) }
         case .moved:
             if let f = ladder?.target.frameCG { ghost?.attach(targetFrameCG: f) }
         case .appActivated, .appHidden, .spaceChanged:
@@ -342,7 +342,7 @@ final class ComputerController {
         warmUp = nil
         if let peek, lane == .background, ladder != nil { peek.phase = stopped ? .stopped : .done }
         ladder = nil
-        pendingNotice = nil
+        notice.clear()
         onEnd?()
         Log.info("control: ended\(stopped ? " (stopped: \(stopReason))" : "")")
     }
@@ -602,7 +602,7 @@ final class ComputerController {
         if !active { begin() }
         if let notice = takeGrantNotice() { return notice }
         if interrupted { return .text("Stopped.", isError: true) }
-        if let n = pendingNotice { pendingNotice = nil; return .text(n, isError: true) }
+        if let told = notice.take(before: name) { return told }
         if lane == .background, !grantActive {
             guard let ladder else { return .text("No target window. Call target_window to list the windows and pick one.", isError: true) }
             beginBackgroundTaskIfNeeded(for: name)
