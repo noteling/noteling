@@ -563,6 +563,29 @@ extension ClaudeCodeClientTests {
     }
 
     @Test
+    func testCancelledTurnLogsCancelled() async throws {
+        let fixture = try FakeClaude(script: "time.sleep(30)")
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        client.maxToolRounds = 40
+        let lines = LockedLines()
+        client.logger = { lines.append($0) }
+        let task = Task {
+            var messages: [[String: Any]] = [["role": "user", "content": "Hello"]]
+            return try await client.converse(system: "Test", tools: [], messages: &messages,
+                                             executor: { _, _, _ in .text("unexpected") }, onStatus: { _ in })
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while !FileManager.default.fileExists(atPath: fixture.captureFile.path), Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        task.cancel()
+        _ = try? await task.value
+        #expect(lines.all == [TurnEnd(kind: .cancelled, calls: 0, cap: 40).line])
+        try await fixture.assertProcessTerminated()
+    }
+
+    @Test
     func testTurnStoppedByThePersonLogsStopped() async throws {
         let fixture = try FakeClaude(script: "time.sleep(30)")
         defer { fixture.remove() }
@@ -579,4 +602,11 @@ extension ClaudeCodeClientTests {
         #expect(lines == [TurnEnd(kind: .stopped, calls: 0, cap: 40).line])
         try await fixture.assertProcessTerminated()
     }
+}
+
+private final class LockedLines: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+    func append(_ line: String) { lock.lock(); lines.append(line); lock.unlock() }
+    var all: [String] { lock.lock(); defer { lock.unlock() }; return lines }
 }
