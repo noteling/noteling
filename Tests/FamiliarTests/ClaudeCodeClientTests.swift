@@ -568,7 +568,8 @@ extension ClaudeCodeClientTests {
         defer { fixture.remove() }
         let client = ClaudeCodeClient(config: fixture.config)
         client.maxToolRounds = 40
-        client.shouldStop = { true }
+        let started = fixture.captureFile.path
+        client.shouldStop = { FileManager.default.fileExists(atPath: started) }   // once the CLI is running
         var lines: [String] = []
         client.logger = { lines.append($0) }
         var messages: [[String: Any]] = [["role": "user", "content": "Hello"]]
