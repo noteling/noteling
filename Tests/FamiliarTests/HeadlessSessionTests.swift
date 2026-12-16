@@ -264,4 +264,54 @@ struct HeadlessSessionTests {
         #expect(rig.reads == 1, "the refused line read nothing")
         #expect(asked.count == 3, "stdin is read only by the session: two lines, then EOF")
     }
+
+    // MARK: - Framing: one whole JSON object per line, nothing partial on a cut
+    @Test func everyStdoutLineOfAMixedSessionIsOneJSONObject() {
+        let rig = Rig(pages: [HeadlessClickTests.shop(), HeadlessReadTests.empty])
+        let lines = ["not json", Self.find, Self.json(["--ensure", "audio"]), "[]", #"["--find","Checkout","--json"]"#,
+                     Self.json(["--read-page"]), Self.json(["--session"])]
+        let (code, out, _) = rig.run(lines)
+        #expect(code == 0)
+        #expect(out.count == lines.count, "one stdout item per stdin line, in order")
+        for item in out {
+            #expect(!item.contains("\n"), "\(item)")
+            #expect((try? JSONSerialization.jsonObject(with: Data(item.utf8))) is [String: Any], "\(item)")
+        }
+        #expect(out.map(Self.exit) == [2, 0, 2, 2, 1, 2, 2])
+    }
+
+    @Test nonisolated func outWritesEachLineWholeWithItsNewlineAndNothingAfterClose() {
+        let box = Chunks()
+        let out = HeadlessSession.Out(write: { box.add($0) })
+        out.say(#"{"ok":true}"#)
+        out.say(#"{"ok":false}"#)
+        out.close()
+        out.say(#"{"late":true}"#)
+        #expect(box.all == [Data("{\"ok\":true}\n".utf8), Data("{\"ok\":false}\n".utf8)])
+    }
+
+    @Test nonisolated func closeWaitsForALineBeingWrittenSoACutNeverSplitsIt() {
+        let box = Chunks()
+        let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0), closed = DispatchSemaphore(value: 0)
+        let out = HeadlessSession.Out(write: { data in
+            box.mark("begin"); started.signal(); release.wait(); box.add(data); box.mark("end")
+        })
+        Thread.detachNewThread { out.say(#"{"ok":true}"#) }
+        started.wait()
+        Thread.detachNewThread { out.close(); box.mark("closed"); closed.signal() }
+        #expect(closed.wait(timeout: .now() + 0.2) == .timedOut, "close must wait for the line in flight")
+        release.signal()
+        #expect(closed.wait(timeout: .now() + 5) == .success)
+        #expect(box.marks == ["begin", "end", "closed"])
+        #expect(box.all == [Data("{\"ok\":true}\n".utf8)])
+    }
+
+    final class Chunks: @unchecked Sendable {
+        private let lock = NSLock()
+        private var chunks: [Data] = [], events: [String] = []
+        func add(_ d: Data) { lock.lock(); chunks.append(d); lock.unlock() }
+        func mark(_ m: String) { lock.lock(); events.append(m); lock.unlock() }
+        var all: [Data] { lock.lock(); defer { lock.unlock() }; return chunks }
+        var marks: [String] { lock.lock(); defer { lock.unlock() }; return events }
+    }
 }

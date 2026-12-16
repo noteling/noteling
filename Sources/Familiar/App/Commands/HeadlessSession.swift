@@ -65,7 +65,7 @@ enum HeadlessSession {
 
     static func run(hands: HeadlessClick.Hands = .live, limits: Limits = .fixed,
                     next: (TimeInterval) -> Next, now: () -> TimeInterval = Timing.now,
-                    print say: (String) -> Void = { print($0); fflush(stdout) }, note: (String) -> Void = Timing.line) -> Int32 {
+                    print say: (String) -> Void = { out.say($0) }, note: (String) -> Void = Timing.line) -> Int32 {
         let start = now()
         linesRun = 0
         var inner = hands
@@ -112,6 +112,40 @@ enum HeadlessSession {
         return reason == "eof" ? 0 : boundExit
     }
 
+    /// stdout for a session: whole lines only. Each line and its newline go out in one locked write; `close` waits for
+    /// a line being written and then lets no more out. A signal closes it before the process exits, so a cut lands
+    /// between two lines, never inside one, and nothing is printed for the command the cut interrupted.
+    final class Out: @unchecked Sendable {
+        private let lock = NSLock()
+        private var closed = false
+        private let write: (Data) -> Void
+
+        init(write: @escaping (Data) -> Void = Out.writeAll) { self.write = write }
+
+        func say(_ line: String) {
+            lock.lock(); defer { lock.unlock() }
+            if !closed { write(Data((line + "\n").utf8)) }
+        }
+
+        func close() { lock.lock(); closed = true; lock.unlock() }
+
+        /// All of `data` to fd 1, through short writes and EINTR; a reader that went away just ends the writing.
+        static func writeAll(_ data: Data) {
+            data.withUnsafeBytes { (buf: UnsafeRawBufferPointer) in
+                guard var p = buf.baseAddress else { return }
+                var left = buf.count
+                while left > 0 {
+                    let n = Darwin.write(STDOUT_FILENO, p, left)
+                    if n < 0 { if errno == EINTR { continue }; return }
+                    p += n; left -= n
+                }
+            }
+        }
+    }
+
+    /// The live session's stdout.
+    static let out = Out()
+
     /// stdin, one line at a time, waited for at most so long: read on its own thread so a wait can time out.
     final class Feed: @unchecked Sendable {
         private let lock = NSLock()
@@ -137,12 +171,15 @@ enum HeadlessSession {
         }
     }
 
-    /// SIGINT, SIGTERM and SIGHUP end the session as a bound does: settled once, `boundExit`. Kept alive by the caller.
+    /// SIGINT, SIGTERM and SIGHUP end the session as a bound does: settled once, `boundExit`, after `out` is closed so
+    /// no line is left half-written. SIGPIPE is ignored so a reader that went away ends the writing, not the process
+    /// before it settles. Kept alive by the caller.
     static func endOnSignals(browser: HeadlessRead.Browser = .live) -> [DispatchSourceSignal] {
-        [SIGINT, SIGTERM, SIGHUP].map { sig in
+        signal(SIGPIPE, SIG_IGN)
+        return [SIGINT, SIGTERM, SIGHUP].map { sig in
             signal(sig, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-            source.setEventHandler { exit(end("signal", commands: linesRun, browser: browser, note: Timing.line)) }
+            source.setEventHandler { out.close(); exit(end("signal", commands: linesRun, browser: browser, note: Timing.line)) }
             source.resume()
             return source
         }
