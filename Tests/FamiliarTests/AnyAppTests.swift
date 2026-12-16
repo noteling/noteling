@@ -181,7 +181,11 @@ struct AnyAppTests {
 
     // MARK: - --click in a native window
 
-    final class Log { var pressed = 0, spent = 0, resolvedAt: [CGRect] = [] }
+    final class Log {
+        var pressed = 0, spent = 0, resolvedAt: [CGRect] = []
+        /// What the press checked and pressed, and what `--prepare` reported.
+        var picked: [LivePress.Seen] = [], prepared: HeadlessClick.Report?
+    }
 
     /// A window laid out as `layout` at press time: what is under a point is the one control whose frame holds it.
     static func pressAgainst(_ layout: PageSnapshot?, log: Log) -> (NSRunningApplication, PageElement) -> (() -> Bool)? {
@@ -192,8 +196,8 @@ struct AnyAppTests {
             let chain = (layout?.elements ?? []).filter { $0.frame?.contains(point) == true }.map {
                 LivePress.Seen(role: $0.role, title: $0.label, description: nil, enabled: $0.enabled, pressable: $0.kind == "button")
             }
-            guard LivePress.pick(chain, for: hit) != nil else { return nil }
-            return { log.pressed += 1; return true }
+            guard let i = LivePress.pick(chain, for: hit) else { return nil }
+            return { log.pressed += 1; log.picked.append(chain[i]); return true }
         }
     }
 
@@ -202,6 +206,7 @@ struct AnyAppTests {
         let told = HeadlessReadTests.Told()
         let log = Log()
         let r = Self.prepare(prepareOn, name)
+        log.prepared = r
         let hands = HeadlessClick.Hands(browser: HeadlessReadTests.browser(told, pages: [nil], windows: fireReads),
                                         isFront: { _ in true }, spend: { _ in log.spent += 1; return true },
                                         resolve: Self.pressAgainst(layout, log: log), idle: { 999 })
@@ -247,15 +252,24 @@ struct AnyAppTests {
         let moved = Self.snapshot(at: Self.frameA.offsetBy(dx: 200, dy: 50))
         let (code, r, log, _) = runClick(prepareOn: Self.snapshot(), fireReads: [moved, moved], layout: moved)
         #expect(code == 0 && r.pressed == true && log.pressed == 1)
-        #expect(log.resolvedAt.first == moved.elements.first { $0.label == "7" }?.frame)
+        // The same control: same role and name, in the same window (same page token), at its new frame.
+        #expect(log.picked == [LivePress.Seen(role: "AXButton", title: "7", description: nil, enabled: true, pressable: true)])
+        #expect(r.page_token != nil && r.page_token == log.prepared?.page_token && r.hit_token == log.prepared?.hit_token)
+        let newFrame = moved.elements.first { $0.label == "7" }?.frame
+        #expect(newFrame != nil && newFrame != Self.snapshot().elements.first { $0.label == "7" }?.frame)
+        #expect(log.resolvedAt == [newFrame!])
     }
 
-    /// The window moved after fire's read, before the press: the press looks at a stale centre, finds another control
-    /// (or nothing) there, and refuses: exit 6 "control_changed", nothing pressed.
+    /// The window changed after fire's read, before the press: the press looks at the old centre and finds another
+    /// control, nothing, or the same control now disabled, and refuses: exit 6 "control_changed", nothing pressed.
     @Test func aWindowMovedUnderThePressIsControlChangedAndNotPressed() {
         let page = Self.snapshot()
-        for dx in [-50.0, 1_000.0] {   // Clear now under 7's old centre; nothing there at all
-            let later = Self.snapshot(at: Self.frameA.offsetBy(dx: dx, dy: 0))
+        var disabled = page
+        disabled.elements = disabled.elements.map { var e = $0; if e.label == "7" { e.enabled = false }; return e }
+        let layouts = [Self.snapshot(at: Self.frameA.offsetBy(dx: -50, dy: 0)),   // Clear now under 7's old centre
+                       Self.snapshot(at: Self.frameA.offsetBy(dx: 1_000, dy: 0)), // nothing there at all
+                       disabled]                                                  // the same 7, now disabled
+        for later in layouts {
             let (code, r, log, _) = runClick(prepareOn: page, fireReads: [page], layout: later)
             #expect(code == 6 && r.reason == "control_changed" && r.pressed == false && log.pressed == 0)
         }
@@ -266,7 +280,8 @@ struct AnyAppTests {
     @Test func aWindowStillMovingDuringFiresReadIsNotPressed() {
         let page = Self.snapshot()
         let (code, r, log, _) = runClick(prepareOn: page, fireReads: [Self.snapshot(moved: true)], layout: page)
-        #expect(code == 6 && r.reason == "control_changed" && log.spent == 0 && log.pressed == 0 && log.resolvedAt.isEmpty)
+        // Told apart from a changed control in the logs; same exit.
+        #expect(code == 6 && r.reason == "window_moved" && r.pressed != true && log.spent == 0 && log.pressed == 0 && log.resolvedAt.isEmpty)
     }
 
     @Test func aBrowserPageThatMovedDuringItsReadIsDecidedAsBefore() {
