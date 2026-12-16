@@ -187,7 +187,8 @@ struct HeadlessClickTests {
 
     /// A `--fire` with `extra` flags; `idle` stands in for the seconds since the person's last input.
     func runQuiet(_ extra: [String], idle: TimeInterval, spend: Bool = true, named: String = "Add to cart",
-                  page: PageSnapshot = HeadlessClickTests.shop()) -> (Int32, HeadlessClick.Report, Counts, Int) {
+                  page given: PageSnapshot? = nil) -> (Int32, HeadlessClick.Report, Counts, Int) {
+        let page = given ?? Self.shop()
         let told = HeadlessReadTests.Told()
         let n = Counts()
         let r = Self.prepare(page, name: page.elements.first?.label ?? "Add to cart")
