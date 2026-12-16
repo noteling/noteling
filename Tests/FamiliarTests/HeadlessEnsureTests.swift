@@ -45,12 +45,19 @@ struct HeadlessEnsureTests {
         var onWait: ((World) -> Void)? = nil
         /// Where each call reads Noteling's key; a key-file test points this at `EnsureKey.hex(at:)`.
         var keyRead: () -> String = { HeadlessEnsureTests.secret }
+        /// This world's own data folder for the binding file (separate calls share it, as processes share Config.dir).
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ensure-world-\(UUID().uuidString)")
+        var store: URL { dir.appendingPathComponent("ensure-bindings.json") }
+        /// Called on each `alive` check (a lock probe uses it).
+        var onAlive: (() -> Void)? = nil
+
+        deinit { try? FileManager.default.removeItem(at: dir) }
 
         func hands() -> HeadlessEnsure.Hands {
             HeadlessEnsure.Hands(
                 trusted: { true },
                 copies: { self.copies },
-                alive: { self.alive.contains($0.pid) },
+                alive: { self.onAlive?(); return self.alive.contains($0.pid) },
                 windows: { copy in self.windows.filter { $0.pid == copy.pid } },
                 press: { copy, windowID, element in
                     guard self.windows.contains(where: { $0.id == windowID && $0.pid == copy.pid
@@ -65,6 +72,7 @@ struct HeadlessEnsureTests {
                 },
                 spend: { self.spent.insert($0).inserted },
                 secret: { self.keyRead() },
+                store: store,
                 now: { self.clock },
                 wait: { seconds in
                     self.clock = self.clock.addingTimeInterval(seconds)
@@ -80,10 +88,8 @@ struct HeadlessEnsureTests {
         return (code, report, printed)
     }
 
-    static func args(_ state: String, bind: String? = nil, baseline: String? = nil, numberStdin: Bool = false,
-                     key: String = key) -> [String] {
+    static func args(_ state: String, baseline: String? = nil, numberStdin: Bool = false, key: String = key) -> [String] {
         var a = ["--ensure", state, "--profile", "zoom", "--json", "--token", key]
-        if let bind { a += ["--bind", bind] }
         if let baseline { a += ["--baseline", baseline] }
         if numberStdin { a += ["--number-stdin"] }
         return a
@@ -117,6 +123,13 @@ struct HeadlessEnsureTests {
         #expect(world.pressed.isEmpty)
     }
 
+    @Test func thereIsNoBindFlag() {
+        let (world, baseline) = Self.joined(muted: false)
+        let (code, report, _) = Self.run(world, Self.args("muted", baseline: baseline) + ["--bind", baseline])
+        #expect(code == HeadlessRead.Exit.usage.rawValue && report.error?.contains("--baseline") == true)
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
     @Test func numberIsNeverAFlag() {
         let world = World()
         let (code, _, _) = Self.run(world, Self.args("muted") + ["--number", Self.number])
@@ -140,7 +153,7 @@ struct HeadlessEnsureTests {
         #expect(Self.run(world, ["--ensure", "baseline", "--profile", "zoom", "--json"]).1.reason == "meeting_open")
     }
 
-    @Test func noBaselineAndNoBindIsRefused() {
+    @Test func noBaselineIsRefused() {
         let world = World()
         world.windows.append(Self.meeting(muted: false))
         let (code, report, _) = Self.run(world, Self.args("muted"))
@@ -175,7 +188,7 @@ struct HeadlessEnsureTests {
         let (code, report, _) = Self.run(world, Self.args("muted", baseline: baseline))
         #expect(code == 0 && report.ok && report.pressed == false && report.state_before == "muted" && report.state_after == "muted")
         #expect(world.pressed.isEmpty && world.spent.isEmpty)
-        #expect(report.binding == "token-only" && report.bind != nil)
+        #expect(report.binding == "token-only" && report.baseline == nil)
     }
 
     @Test func muteIsDoneOnlyOnPositiveReadback() {
@@ -236,9 +249,9 @@ struct HeadlessEnsureTests {
 
     @Test func aTokenPressesAtMostOnce() {
         let (world, baseline) = Self.joined(muted: false)
-        let first = Self.run(world, Self.args("muted", baseline: baseline)).1
+        _ = Self.run(world, Self.args("muted", baseline: baseline))
         world.windows = world.windows.map { $0.id == 77 ? Self.meeting(muted: false) : $0 }
-        let (code, report, _) = Self.run(world, Self.args("muted", bind: first.bind))
+        let (code, report, _) = Self.run(world, Self.args("muted", baseline: baseline))
         #expect(code == HeadlessClick.Exit.pageChanged.rawValue && report.reason == "token_used" && report.pressed == false)
         #expect(world.pressed.count == 1)
     }
@@ -260,43 +273,44 @@ struct HeadlessEnsureTests {
         #expect(code == HeadlessEnsure.Exit.ambiguous.rawValue && report.reason == "two_meetings" && world.pressed.isEmpty)
     }
 
-    @Test func aBindTokenHoldsAcrossCallsAndCanNotBeForged() throws {
+    @Test func theBaselineHoldsAcrossCallsAndCanNotBeForged() throws {
         let (world, baseline) = Self.joined(muted: false)
         Self.mutes(world)
-        let first = Self.run(world, Self.args("muted", baseline: baseline)).1
-        let bind = try #require(first.bind)
-        let (code, report, _) = Self.run(world, Self.args("unmuted", bind: bind, key: String(repeating: "cd", count: 32)))
+        #expect(Self.run(world, Self.args("muted", baseline: baseline)).0 == 0)
+        let (code, report, _) = Self.run(world, Self.args("unmuted", baseline: baseline, key: String(repeating: "cd", count: 32)))
         #expect(code == 0 && report.ok && report.state_after == "unmuted")
-        let forged = String(bind.dropLast()) + (bind.hasSuffix("0") ? "1" : "0")
-        #expect(Self.run(world, Self.args("muted", bind: forged, key: String(repeating: "ef", count: 32))).1.reason == "binding_invalid")
+        let forged = String(baseline.dropLast()) + (baseline.hasSuffix("0") ? "1" : "0")
+        let (fcode, freport, _) = Self.run(world, Self.args("muted", baseline: forged, key: String(repeating: "ef", count: 32)))
+        #expect(fcode == HeadlessEnsure.Exit.ambiguous.rawValue && freport.reason == "no_baseline")
+        #expect(world.pressed == ["Mute audio", "Unmute audio"])
     }
 
     @Test func aChangedWindowIDIsBindingLost() {
         let (world, baseline) = Self.joined(muted: false)
-        let bind = Self.run(world, Self.args("unmuted", baseline: baseline)).1.bind
+        _ = Self.run(world, Self.args("unmuted", baseline: baseline))
         world.windows = [Self.home, Self.meeting(91, muted: false)]
-        let (code, report, _) = Self.run(world, Self.args("muted", bind: bind))
+        let (code, report, _) = Self.run(world, Self.args("muted", baseline: baseline))
         #expect(code == HeadlessEnsure.Exit.bindingLost.rawValue && report.reason == "window_gone" && world.pressed.isEmpty)
     }
 
     @Test func anotherWindowIdentityUnderTheSameIDIsBindingLost() {
         let (world, baseline) = Self.joined(muted: false)
-        let bind = Self.run(world, Self.args("unmuted", baseline: baseline)).1.bind
+        _ = Self.run(world, Self.args("unmuted", baseline: baseline))
         world.windows = world.windows.map { w in
             guard w.id == 77 else { return w }
             var other = w
             other.subrole = "AXDialog"
             return other
         }
-        let (code, report, _) = Self.run(world, Self.args("muted", bind: bind))
+        let (code, report, _) = Self.run(world, Self.args("muted", baseline: baseline))
         #expect(code == HeadlessEnsure.Exit.bindingLost.rawValue && report.reason == "window_changed" && world.pressed.isEmpty)
     }
 
     @Test func aRestartedPidIsBindingLost() {
         let (world, baseline) = Self.joined(muted: false)
-        let bind = Self.run(world, Self.args("unmuted", baseline: baseline)).1.bind
+        _ = Self.run(world, Self.args("unmuted", baseline: baseline))
         world.copies = [HeadlessEnsure.Copy(pid: 501, started: 1500)]
-        let (code, report, _) = Self.run(world, Self.args("muted", bind: bind))
+        let (code, report, _) = Self.run(world, Self.args("muted", baseline: baseline))
         #expect(code == HeadlessEnsure.Exit.bindingLost.rawValue && report.reason == "pid_changed" && world.pressed.isEmpty)
     }
 
@@ -324,7 +338,7 @@ struct HeadlessEnsureTests {
         Self.mutes(world)
         let (code, report, out) = Self.run(world, Self.args("muted", baseline: baseline, numberStdin: true), stdin: Self.number + "\n")
         #expect(code == 0 && report.binding == "verified number")
-        #expect(!out.contains(Self.number) && !out.contains("812 3456") && !(report.bind ?? "").contains(Self.number))
+        #expect(!out.contains(Self.number) && !out.contains("812 3456"))
     }
 
     @Test func aDifferentNumberIsMismatch() {
@@ -404,10 +418,14 @@ struct HeadlessEnsureTests {
 
     @Test func alreadyLeftWithABindIsOkWithoutAPress() {
         let (world, baseline) = Self.joined(muted: false)
-        let bind = Self.run(world, Self.args("unmuted", baseline: baseline)).1.bind
+        _ = Self.run(world, Self.args("unmuted", baseline: baseline))
         world.windows = [Self.home]
-        let (code, report, _) = Self.run(world, Self.args("left", bind: bind))
+        let (code, report, _) = Self.run(world, Self.args("left", baseline: baseline))
         #expect(code == 0 && report.ok && report.pressed == false && report.state_after == "left")
+        // That left is confirmed, so B is spent for good: left again is binding_left too, not a second ok.
+        let again = Self.run(world, Self.args("left", baseline: baseline, key: String(repeating: "9a", count: 32)))
+        #expect(again.0 == HeadlessEnsure.Exit.bindingLost.rawValue && again.1.reason == "binding_left")
+        #expect(world.pressed.isEmpty)
     }
 
     // MARK: - Output
@@ -433,14 +451,14 @@ struct HeadlessEnsureTests {
         let keys = ["a1", "b2", "c3", "d4"].map { String(repeating: $0, count: 32) }
         let first = Self.run(world, Self.args("muted", baseline: baseline, key: keys[0]))
         #expect(first.0 == 0 && first.1.state_after == "muted")
-        let bind = try #require(first.1.bind)
         world.clock = world.clock.addingTimeInterval(HeadlessEnsure.baselineFresh * 3)   // later calls don't need a fresh baseline
-        let second = Self.run(world, Self.args("unmuted", bind: bind, key: keys[1]))
+        let second = Self.run(world, Self.args("unmuted", baseline: baseline, key: keys[1]))
         #expect(second.0 == 0 && second.1.state_after == "unmuted")
-        let third = Self.run(world, Self.args("muted", bind: bind, key: keys[2]))
+        let third = Self.run(world, Self.args("muted", baseline: baseline, key: keys[2]))
         #expect(third.0 == 0 && third.1.state_after == "muted")
-        let fourth = Self.run(world, Self.args("left", bind: bind, key: keys[3]))
+        let fourth = Self.run(world, Self.args("left", baseline: baseline, key: keys[3]))
         #expect(fourth.0 == 0 && fourth.1.state_after == "left")
+        for call in [first, second, third, fourth] { #expect(call.1.baseline == nil && !call.2.contains(baseline)) }
         #expect(world.pressed == ["Mute audio", "Unmute audio", "Mute audio", "Leave", "Leave meeting"])
         #expect(world.spent == Set(keys))
     }
@@ -451,12 +469,13 @@ struct HeadlessEnsureTests {
             w.windows = w.windows.map { $0.id == 77 ? Self.window(77, ["Mute audio", "Leave meeting"]) : $0 }
         }
         world.onPress["Leave meeting"] = { w in w.windows = w.windows.filter { $0.id != 77 } }
-        let bind = try #require(Self.run(world, Self.args("left", baseline: baseline)).1.bind)
-        // A new meeting opens later in the same copy; the old token must not reach it.
+        #expect(Self.run(world, Self.args("left", baseline: baseline)).0 == 0)
+        // A new meeting opens soon after, still inside B's 180 s, in the same copy; the old token must not reach it.
         world.windows.append(Self.meeting(80, muted: false))
-        for state in ["muted", "unmuted"] {
-            let (code, report, _) = Self.run(world, Self.args(state, bind: bind, key: String(repeating: "7e", count: 32)))
-            #expect(code == HeadlessEnsure.Exit.bindingLost.rawValue && report.reason == "window_gone")
+        for (i, state) in ["muted", "unmuted", "left"].enumerated() {
+            let key = String(repeating: "7" + String(i), count: 32)
+            let (code, report, _) = Self.run(world, Self.args(state, baseline: baseline, key: key))
+            #expect(code == HeadlessEnsure.Exit.bindingLost.rawValue && report.reason == "binding_left")
         }
         #expect(world.pressed == ["Leave", "Leave meeting"])
     }
@@ -499,9 +518,19 @@ struct HeadlessEnsureTests {
             ("3 no app", { w, b in w.copies = []; return with("muted", b) }),
             ("6 token used", { w, b in with("muted", b) }),   // run twice: the first spends the token (13), the second is 6
             ("11 window gone", { w, b in
-                let bind = run(w, args("unmuted", baseline: b)).1.bind ?? ""
+                _ = run(w, args("unmuted", baseline: b))
                 w.windows = [home, meeting(91, muted: false, numberShown: shown2)]
-                return args("muted", bind: bind, numberStdin: true) }),
+                return with("muted", b) }),
+            ("11 left", { w, b in
+                _ = run(w, args("unmuted", baseline: b))
+                w.windows = [home]
+                _ = run(w, args("left", baseline: b, key: String(repeating: "4c", count: 32)))
+                w.windows = [home, meeting(91, muted: false, numberShown: shown2)]
+                return with("muted", b) }),
+            ("11 corrupt", { w, b in
+                _ = run(w, args("unmuted", baseline: b))
+                try? Data("{}".utf8).write(to: w.store)
+                return with("muted", b) }),
             ("12 no baseline", { _, _ in s("muted") }),
             ("12 stale", { w, b in w.clock = w.clock.addingTimeInterval(HeadlessEnsure.baselineFresh + 1); return with("muted", b) }),
             ("12 two meetings", { w, b in w.windows.append(meeting(78, muted: false, numberShown: shown2)); return with("muted", b) }),
@@ -527,6 +556,13 @@ struct HeadlessEnsureTests {
             if name == "6 token used" { _ = Self.captured(world, args, stdin: Self.number2, dir: dir) }
             let r = Self.captured(world, args, stdin: Self.number2 + "\n", dir: dir)
             codes.insert(r.code)
+            // The binding file and its lock, in the world's own data folder: no number, no T, no B.
+            for file in (try? FileManager.default.contentsOfDirectory(atPath: world.dir.path)) ?? [] {
+                let bytes = (try? String(contentsOf: world.dir.appendingPathComponent(file), encoding: .utf8)) ?? ""
+                for secret in [Self.number2, "9012", Self.other, Self.key, baseline] + args.filter(HeadlessClick.isToken) {
+                    #expect(!bytes.contains(secret), "\(name): \(file) holds a secret")
+                }
+            }
             let t = try #require(args.firstIndex(of: "--token").map { args[$0 + 1] })
             for text in [r.out, r.err] {
                 #expect(!text.contains(t), "\(name): T leaked")
@@ -617,19 +653,171 @@ struct HeadlessEnsureTests {
         let keys = ["c1", "c2", "c3", "c4"].map { String(repeating: $0, count: 32) }
         let muted = Self.run(world, Self.args("muted", baseline: baseline, key: keys[0]))
         #expect(muted.0 == 0 && muted.1.state_after == "muted" && reads == 2)
-        let bind = try #require(muted.1.bind)
 
         // Another key in the file: the bind made under the old one doesn't verify, and nothing is pressed.
         let real = try Data(contentsOf: file)
         try Data(String(repeating: "0f", count: 32).utf8).write(to: file)
-        let swapped = Self.run(world, Self.args("unmuted", bind: bind, key: keys[1]))
+        let swapped = Self.run(world, Self.args("unmuted", baseline: baseline, key: keys[1]))
         #expect(swapped.0 == HeadlessEnsure.Exit.bindingLost.rawValue && swapped.1.reason == "binding_invalid" && reads == 3)
         try real.write(to: file)
 
-        let unmuted = Self.run(world, Self.args("unmuted", bind: bind, key: keys[2]))
+        let unmuted = Self.run(world, Self.args("unmuted", baseline: baseline, key: keys[2]))
         #expect(unmuted.0 == 0 && unmuted.1.state_after == "unmuted" && reads == 4)
-        let left = Self.run(world, Self.args("left", bind: bind, key: keys[3]))
+        let left = Self.run(world, Self.args("left", baseline: baseline, key: keys[3]))
         #expect(left.0 == 0 && left.1.state_after == "left" && reads == 5)
         #expect(world.pressed == ["Mute audio", "Unmute audio", "Leave", "Leave meeting"])
+    }
+
+    // MARK: - One token, kept by Noteling (Quill's ruling on question-f6b665c4, review r2)
+
+    /// The token is printed once, on stdout, by the baseline call; no later call, stderr or file carries it.
+    @Test func onlyTheBaselineCallPrintsAToken() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ensure-tok-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let world = World()
+        let base = Self.captured(world, ["--ensure", "baseline", "--profile", "zoom", "--json"], stdin: nil, dir: dir)
+        let token = try #require(try JSONDecoder().decode(HeadlessEnsure.Report.self, from: Data(base.out.utf8)).baseline)
+        #expect(base.out.components(separatedBy: token).count == 2 && !base.err.contains(token))
+        world.windows.append(Self.meeting(muted: false))
+        world.clock = world.clock.addingTimeInterval(5)
+        Self.mutes(world)
+        for (i, state) in ["muted", "unmuted"].enumerated() {
+            let call = Self.captured(world, Self.args(state, baseline: token, key: String(repeating: "6" + String(i), count: 32)),
+                                     stdin: nil, dir: dir)
+            #expect(call.code == 0)
+            #expect(!call.out.contains(token) && !call.err.contains(token))
+            #expect(!call.out.contains("\"bind\"") && !call.out.contains("\"baseline\""), "a later call prints no token of its own")
+        }
+        for folder in [dir, world.dir] {
+            for file in try FileManager.default.contentsOfDirectory(atPath: folder.path) {
+                let bytes = try String(contentsOf: folder.appendingPathComponent(file), encoding: .utf8)
+                #expect(!bytes.contains(token), "\(file) holds B")
+            }
+        }
+    }
+
+    @Test func theBindingFileIsOwnerOnlyAndHoldsNeitherBNorTheNumber() throws {
+        let (world, baseline) = Self.joined(muted: false, numberShown: Self.shown2)
+        Self.mutes(world)
+        #expect(Self.run(world, Self.args("muted", baseline: baseline, numberStdin: true), stdin: Self.number2).0 == 0)
+        let mode = try FileManager.default.attributesOfItem(atPath: world.store.path)[.posixPermissions] as? NSNumber
+        #expect(mode?.intValue == 0o600)
+        let bytes = try String(contentsOf: world.store, encoding: .utf8)
+        for secret in [baseline, Self.number2, "9012", Self.key, Self.secret] { #expect(!bytes.contains(secret)) }
+        guard case .records(let records) = EnsureBindings.read(world.store, secret: Self.secret) else {
+            Issue.record("the file doesn't verify"); return
+        }
+        let record = try #require(records[EnsureBindings.slot(baseline, secret: Self.secret)])
+        #expect(record.pid == 501 && record.window == 77 && record.left == nil)
+        #expect(record.number == EnsureBindings.numberMac(Self.number2, secret: Self.secret))
+        // Written whole through a temp file: nothing but the file and its lock is left in the folder.
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: world.dir.path)) == ["ensure-bindings.json", "ensure-bindings.json.lock"])
+    }
+
+    /// Between two calls the file is damaged or removed: the later call is binding lost, presses nothing, and leaves
+    /// the file as it found it (never repaired, never rebound).
+    @Test func aCorruptOrMissingBindingFileBetweenCallsIsBindingLost() throws {
+        let damage: [(String, (URL) throws -> Void)] = [
+            ("garbage", { try Data("not json".utf8).write(to: $0) }),
+            ("empty", { try Data().write(to: $0) }),
+            ("no mac", { try Data("{\"v\":1,\"records\":{}}".utf8).write(to: $0) }),
+            ("edited", { url in
+                var text = try String(contentsOf: url, encoding: .utf8)
+                text = text.replacingOccurrences(of: "\"window\":77", with: "\"window\":78")
+                try Data(text.utf8).write(to: url) }),
+            ("other key", { url in
+                _ = EnsureBindings.write([:], to: url, secret: String(repeating: "0f", count: 32)) }),
+            ("removed", { try FileManager.default.removeItem(at: $0) }),
+        ]
+        for (name, harm) in damage {
+            let (world, baseline) = Self.joined(muted: false)
+            Self.mutes(world)
+            #expect(Self.run(world, Self.args("muted", baseline: baseline)).0 == 0, "\(name)")
+            try harm(world.store)
+            let before = try? Data(contentsOf: world.store)
+            let (code, report, _) = Self.run(world, Self.args("unmuted", baseline: baseline, key: String(repeating: "5d", count: 32)))
+            #expect(code == HeadlessEnsure.Exit.bindingLost.rawValue, "\(name)")
+            #expect(report.reason == (name == "removed" ? "binding_missing" : "binding_invalid"), "\(name)")
+            #expect(world.pressed == ["Mute audio"], "\(name): pressed after the damage")
+            #expect((try? Data(contentsOf: world.store)) == before, "\(name): the file was changed")
+        }
+    }
+
+    @Test func aDamagedFileRefusesANewBaseline() throws {
+        let world = World()
+        try FileManager.default.createDirectory(at: world.dir, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: world.store)
+        let (code, report, _) = Self.run(world, ["--ensure", "baseline", "--profile", "zoom", "--json"])
+        #expect(code == HeadlessRead.Exit.usage.rawValue && report.reason == "no_store" && report.baseline == nil)
+        #expect(try Data(contentsOf: world.store) == Data("x".utf8))
+    }
+
+    /// Once B is bound, a second new meeting window, even inside B's 180 s, is never bound in its place.
+    @Test func aBoundBaselineIsNeverRebound() {
+        let (world, baseline) = Self.joined(muted: false)
+        #expect(Self.run(world, Self.args("unmuted", baseline: baseline)).0 == 0)
+        world.windows = [Self.home, Self.meeting(78, muted: false)]
+        let (code, report, _) = Self.run(world, Self.args("muted", baseline: baseline))
+        #expect(code == HeadlessEnsure.Exit.bindingLost.rawValue && report.reason == "window_gone" && world.pressed.isEmpty)
+    }
+
+    /// The first bind is decided and written while the file's lock is held, so a second call can't decide in between.
+    @Test func theFirstBindIsMadeUnderTheLock() {
+        let (world, baseline) = Self.joined(muted: true)
+        var heldDuringBind: [Bool] = []
+        world.onAlive = {
+            let fd = open(world.store.appendingPathExtension("lock").path, O_RDWR | O_CREAT, 0o600)
+            defer { close(fd) }
+            let free = flock(fd, LOCK_EX | LOCK_NB) == 0
+            if free { flock(fd, LOCK_UN) }
+            heldDuringBind.append(!free)
+        }
+        #expect(Self.run(world, Self.args("muted", baseline: baseline)).0 == 0)
+        #expect(heldDuringBind.first == true)
+        // And after the call the lock is free again.
+        let fd = open(world.store.appendingPathExtension("lock").path, O_RDWR)
+        defer { close(fd) }
+        #expect(flock(fd, LOCK_EX | LOCK_NB) == 0)
+    }
+
+    /// The first call verified the number; a later call checks it against the record, even where Zoom no longer shows it.
+    @Test func aVerifiedNumberIsCheckedAgainstTheRecordLater() {
+        let (world, baseline) = Self.joined(muted: false, numberShown: Self.shown2)
+        Self.mutes(world)
+        #expect(Self.run(world, Self.args("muted", baseline: baseline, numberStdin: true), stdin: Self.number2).0 == 0)
+        world.windows = [Self.home, Self.meeting(muted: true)]   // the Meeting ID text is gone
+        let wrong = Self.run(world, Self.args("unmuted", baseline: baseline, numberStdin: true, key: String(repeating: "3e", count: 32)),
+                             stdin: Self.number)
+        #expect(wrong.0 == HeadlessEnsure.Exit.numberMismatch.rawValue && wrong.1.reason == "number_mismatch")
+        let right = Self.run(world, Self.args("unmuted", baseline: baseline, numberStdin: true, key: String(repeating: "3f", count: 32)),
+                             stdin: Self.number2)
+        #expect(right.0 == 0 && right.1.binding == "verified number")
+        #expect(world.pressed == ["Mute audio", "Unmute audio"])
+    }
+
+    /// A mismatched number on the first call binds nothing: B stays unbound for a right first call.
+    @Test func aMismatchedFirstCallBindsNothing() {
+        let (world, baseline) = Self.joined(muted: false, numberShown: Self.shown2)
+        #expect(Self.run(world, Self.args("muted", baseline: baseline, numberStdin: true), stdin: Self.number).0
+                == HeadlessEnsure.Exit.numberMismatch.rawValue)
+        guard case .records(let records) = EnsureBindings.read(world.store, secret: Self.secret) else { Issue.record("unread"); return }
+        #expect(records[EnsureBindings.slot(baseline, secret: Self.secret)]?.pid == nil)
+    }
+
+    @Test func tombstonesOutliveTheBaselineWindowAndBoundRecordsOutliveTime() {
+        let now = Date(timeIntervalSince1970: 10_000_000)
+        func at(_ age: TimeInterval) -> Int64 { Int64((now.timeIntervalSince1970 - age) * 1000) }
+        let records: [String: EnsureBindings.Record] = [
+            "left-fresh": .init(at: at(HeadlessEnsure.baselineFresh + 1), pid: 1, started: "1000", window: 7, identity: "i", left: true),
+            "left-old": .init(at: at(EnsureBindings.keep + 1), pid: 1, started: "1000", window: 7, identity: "i", left: true),
+            "unbound-fresh": .init(at: at(HeadlessEnsure.baselineFresh + 1)),
+            "unbound-old": .init(at: at(EnsureBindings.keep + 1)),
+            "bound-old-alive": .init(at: at(EnsureBindings.keep * 5), pid: 2, started: "2000", window: 8, identity: "i"),
+            "bound-old-dead": .init(at: at(EnsureBindings.keep * 5), pid: 3, started: "3000", window: 9, identity: "i"),
+        ]
+        #expect(EnsureBindings.keep > HeadlessEnsure.baselineFresh)
+        let kept = EnsureBindings.pruned(records, now: now, alive: { $0.pid == 2 && HeadlessEnsure.ms($0.started) == "2000" })
+        #expect(Set(kept.keys) == ["left-fresh", "unbound-fresh", "bound-old-alive"])
     }
 }
