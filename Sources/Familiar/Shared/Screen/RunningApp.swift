@@ -30,6 +30,13 @@ enum RunningApp {
         return apps.first { $0.processIdentifier == pid }
     }
 
+    /// Every running copy with this bundle id a person could work in (not background-only), with no choice made:
+    /// for a caller that must refuse when there is more than one (`--ensure`) rather than take the front one.
+    static func all(_ bundleID: String) -> [NSRunningApplication] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { $0.activationPolicy != .prohibited && !$0.isTerminated }
+    }
+
     /// The owners of on-screen ordinary (layer 0) windows, front first.
     static func onScreenWindowOwners() -> [pid_t] {
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []

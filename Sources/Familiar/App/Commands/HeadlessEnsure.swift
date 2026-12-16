@@ -398,8 +398,7 @@ enum LiveZoom {
     }
 
     static func copies() -> [HeadlessEnsure.Copy] {
-        NSRunningApplication.runningApplications(withBundleIdentifier: HeadlessEnsure.Zoom.bundle)
-            .filter { $0.activationPolicy != .prohibited && !$0.isTerminated }
+        RunningApp.all(HeadlessEnsure.Zoom.bundle)
             .compactMap { app in startTime(app.processIdentifier).map { HeadlessEnsure.Copy(pid: app.processIdentifier, started: $0) } }
     }
 

@@ -254,6 +254,19 @@ struct HeadlessEnsureTests {
         #expect(code == HeadlessEnsure.Exit.bindingLost.rawValue && report.reason == "window_gone" && world.pressed.isEmpty)
     }
 
+    @Test func anotherWindowIdentityUnderTheSameIDIsBindingLost() {
+        let (world, baseline) = Self.joined(muted: false)
+        let bind = Self.run(world, Self.args("unmuted", baseline: baseline)).1.bind
+        world.windows = world.windows.map { w in
+            guard w.id == 77 else { return w }
+            var other = w
+            other.subrole = "AXDialog"
+            return other
+        }
+        let (code, report, _) = Self.run(world, Self.args("muted", bind: bind))
+        #expect(code == HeadlessEnsure.Exit.bindingLost.rawValue && report.reason == "window_changed" && world.pressed.isEmpty)
+    }
+
     @Test func aRestartedPidIsBindingLost() {
         let (world, baseline) = Self.joined(muted: false)
         let bind = Self.run(world, Self.args("unmuted", baseline: baseline)).1.bind
