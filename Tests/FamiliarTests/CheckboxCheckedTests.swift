@@ -121,5 +121,20 @@ struct CheckboxCheckedTests {
         #expect(gone.0 == 0 && gone.1.pressed == true && gone.1.checked == nil)
         let mixed = fire(before: Self.box(false), after: Self.box(nil))
         #expect(mixed.1.checked == nil)
+        var twin = Self.box(true)
+        twin.frame = CGRect(x: 10, y: 60, width: 16, height: 16)
+        let told = HeadlessReadTests.Told()
+        let r = HeadlessClick.decide(Self.page(Self.box(false)), HeadlessClick.Ask(name: "Remember me", role: nil, key: Self.key),
+                                     front: true).0
+        var after = Self.page(Self.box(true))
+        after.elements.append(twin)
+        let hands = HeadlessClick.Hands(browser: HeadlessReadTests.browser(told, fresh: false, pages: [Self.page(Self.box(false)), after]),
+                                        isFront: { _ in true }, spend: { _ in true }, resolve: { _, _ in { true } })
+        var out: [String] = []
+        _ = HeadlessClick.run(["--click", "Remember me", "--fire", "--json", "--token", Self.key,
+                               "--expect", (r.page_token ?? "") + "," + (r.hit_token ?? ""), "--named-approval", "Remember me"],
+                              hands: hands) { out.append($0) }
+        let two = try! JSONDecoder().decode(HeadlessClick.Report.self, from: Data(out[0].utf8))
+        #expect(two.pressed == true && two.checked == nil)
     }
 }

@@ -333,7 +333,17 @@ enum PageWalk {
         return PageElement(kind: kind, role: role, label: label.map { String($0.prefix(200)) }, value: value, domID: domID,
             link: role == "AXLink" ? node.string("AXURL") : nil,
             level: role == "AXHeading" ? node.number(kAXValueAttribute).flatMap { (1...6).contains($0) ? $0 : nil } : nil,
-            frame: frame, visible: visible, enabled: enabled, document: document, subrole: subrole)
+            frame: frame, visible: visible, enabled: enabled, document: document, subrole: subrole,
+            checked: role == "AXCheckBox" ? checked(node.number(kAXValueAttribute)) : nil)
+    }
+
+    /// A checkbox's AXValue as its state: 1 ticked, 0 not; anything else (2 is mixed) or nothing is unknown.
+    static func checked(_ value: Int?) -> Bool? {
+        switch value {
+        case 1: true
+        case 0: false
+        default: nil
+        }
     }
 
     /// The text inside a control that has no name of its own, as a person reads it: up to 120 characters.
