@@ -109,9 +109,10 @@ struct TaskHandbackTests {
 
     /// A Watch Me draft waiting for review takes the chat's next words, so Keep going is refused there: nothing is sent,
     /// no window is left behind for the person's next ordinary question, and the tap says why (#310 review).
-    @Test(arguments: [false, true])
-    func keepGoingIsRefusedWhileAWatchMeDraftIsPending(draftParsed: Bool) async throws {
-        let (assistant, desktop) = fixture(draft: draftParsed ? Self.parsedDraft : nil)
+    /// `stage`: 0 Watch Me is asking what the recording was for, 1 writing it up failed, 2 a draft waits for review.
+    @Test(arguments: [0, 1, 2])
+    func keepGoingIsRefusedWhileAWatchMeDraftIsPending(stage: Int) async throws {
+        let (assistant, desktop) = fixture(draft: stage == 2 ? Self.parsedDraft : nil)
         let client = RecordingClient()
         assistant.useConnection(client)
         let task = try desktop.executor.begin(TaskRequest(id: UUID(), title: "Fill the form"))
@@ -121,9 +122,13 @@ struct TaskHandbackTests {
 
         #expect(try assistant.learning.start())
         await assistant.learning.stop()?.value
-        #expect(assistant.learning.submitDescription(nil))
-        await assistant.learning.submitContext(nil)?.value
-        #expect(assistant.pendingDraft != nil || assistant.learning.draftFailed)
+        if stage == 0 {
+            #expect(assistant.learning.awaitingPurpose)
+        } else {
+            #expect(assistant.learning.submitDescription(nil))
+            await assistant.learning.submitContext(nil)?.value
+            #expect(stage == 2 ? assistant.pendingDraft != nil : assistant.learning.draftFailed)
+        }
         let before = assistant.transcript.count
 
         #expect(!assistant.keepGoing(report))
@@ -132,6 +137,7 @@ struct TaskHandbackTests {
         #expect(client.requests.isEmpty && !assistant.chatBusy)
         #expect(assistant.transcript.count == before)
         #expect(!assistant.transcript.contains { $0.role == .user && $0.text == Assistant.keepGoingText })
+        if stage == 0 { #expect(assistant.learning.awaitingPurpose) }   // "Keep going." didn't become the description
     }
 
     /// While an answer is still coming, Keep going waits for it and says so instead of doing nothing.
