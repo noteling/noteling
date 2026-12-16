@@ -115,11 +115,15 @@ enum HeadlessClick {
         var requireFront = false
         /// `--quiet-for`: seconds the person's input must have been still before `--fire` presses; nil never reads it.
         var quietFor: TimeInterval? = nil
+        /// `--click-at X,Y`: the point in window-capture pixels from the window's top-left; nil for a named click.
+        var at: CGPoint? = nil
+        /// `--window X,Y,W,H` with `--click-at`: the frame (points) the caller's capture was taken at.
+        var window: [Double]? = nil
 
         static func == (a: Ask, b: Ask) -> Bool {
             a.name == b.name && a.role == b.role && a.key == b.key && a.fire == b.fire && a.expect?.page == b.expect?.page
                 && a.expect?.hit == b.expect?.hit && a.namedApproval == b.namedApproval && a.requireFront == b.requireFront
-                && a.quietFor == b.quietFor
+                && a.quietFor == b.quietFor && a.at == b.at && a.window == b.window
         }
     }
 
@@ -227,6 +231,10 @@ enum HeadlessClick {
         var resolve: (NSRunningApplication, PageElement) -> (() -> Bool)?
         /// Seconds since the person last touched the mouse or keyboard (any event, whole session).
         var idle: () -> TimeInterval = { HeadlessClick.liveIdle() }
+        /// `--click-at`: what is at a point (screen points, top-left) in the app's window, and the press of it.
+        var hitTest: (NSRunningApplication, PageSnapshot, CGPoint) -> (Probe, (() -> Bool)?) = { LiveHit.probe($0, $1, $2) }
+        /// `--click-at`: the backing scale of the screen showing most of a frame, for a browser page's read.
+        var scale: (CGRect) -> Double? = { PageReader.scale(of: $0) }
 
         static let live = Hands(
             browser: .live,
@@ -303,6 +311,269 @@ enum HeadlessClick {
                 || exact(ask.name, role: ask.role, in: after).first.map { $0.enabled != hit.enabled || $0.value != hit.value } == true
         }
         return out(report)
+    }
+}
+
+// MARK: - --click-at (#283)
+
+/// `--click-at X,Y [--app BUNDLE] [--window X,Y,W,H] --json --token T --prepare` and
+/// `--click-at X,Y ... --json --token T --fire --expect PAGE,HIT [--named-approval NAME] [--require-front] [--quiet-for SECONDS]`:
+/// the control at a point of a window capture (pixels from the window's top-left; divided by `scale` for points),
+/// found by an Accessibility hit-test at that point and pressed at most once under the same guards as a named click.
+/// Its page token also covers the window's frame, so a window moved since `--prepare` is exit 6 "window_moved".
+/// The report names what it hit (clipped to 80 characters, left out when it looks like a secret; never a value).
+extension HeadlessClick {
+    /// What a hit-test at a point found: nothing, an element with nothing pressable up its chain, an element of
+    /// another window or app (something on top of the window), or the pressable control.
+    enum Probe: Equatable { case nothing, notPressable, otherWindow, hit(PageElement) }
+
+    /// Capture pixels from the window's top-left, as screen points (Accessibility's top-left coordinates). Nil when
+    /// the read has no window frame or no usable scale.
+    static func point(_ page: PageSnapshot, at: CGPoint) -> CGPoint? {
+        guard let frame = page.windowFrame, let scale = page.scale, scale > 0, scale.isFinite else { return nil }
+        return CGPoint(x: frame.minX + at.x / scale, y: frame.minY + at.y / scale)
+    }
+
+    /// Two halves of 32 hex characters: the window (or page) as a named click's page token sees it, and the window's
+    /// frame. So fire can say which changed: "page_changed" or "window_moved". Neither half equals a named click's token.
+    static func atPageToken(_ page: PageSnapshot, key: String) -> String? {
+        guard let base = pageToken(page, key: key), let f = page.windowFrame else { return nil }
+        let frame = [f.minX, f.minY, f.width, f.height].map { String(format: "%.1f", Double($0)) }.joined(separator: ",")
+        return String(mac(key, "at|" + base).prefix(32)) + String(mac(key, "at-frame|" + frame).prefix(32))
+    }
+
+    /// A named click's hit token, under its own prefix: a named click's tokens never fire a `--click-at`.
+    static func atHitToken(_ e: PageElement, key: String) -> String { mac(key, "at-hit|" + hitToken(e, key: key)) }
+
+    /// The hit's name as the report may carry it: clipped to 80 characters; nil for a secure field or a name that
+    /// looks like a secret. Also what `--named-approval` must equal, so a withheld name can't be approved.
+    static func shownName(_ e: PageElement) -> String? {
+        guard let label = e.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty,
+              e.subrole != "AXSecureTextField", e.kind != "password field",
+              !SecretWords.looksSecret(label), !PageWalk.looksLikeSecretValue(label) else { return nil }
+        return String(label.prefix(80))
+    }
+
+    /// Everything `--click-at --prepare` reports, and for `--fire` whether it may press. `probe` is what the hit-test
+    /// at the point found (nil: not probed, as for a point outside the window). Pure.
+    static func decideAt(_ page: PageSnapshot, _ ask: Ask, probe: Probe?, front: Bool) -> (Report, PageElement?) {
+        var counts = HeadlessRead.counts(page)
+        if counts.window == nil, let f = page.windowFrame {
+            counts.window = [f.minX, f.minY, f.width, f.height].map(Double.init)
+            counts.scale = page.scale
+        }
+        var report = Report(ok: false, exit: HeadlessRead.Exit.ok.rawValue, page: counts, host: page.key?.host)
+        func refuse(_ exit: Int32, _ reason: String) -> (Report, PageElement?) {
+            report.ok = false; report.exit = exit; report.reason = reason
+            return (report, nil)
+        }
+        guard let at = ask.at, let pageToken = atPageToken(page, key: ask.key), let frame = page.windowFrame,
+              let p = point(page, at: at) else {
+            return refuse(HeadlessRead.Exit.noWindow.rawValue, "no_page")
+        }
+        if ask.fire, let expect = ask.expect, expect.page != pageToken {
+            return refuse(Exit.pageChanged.rawValue, expect.page.prefix(32) != pageToken.prefix(32) ? "page_changed" : "window_moved")
+        }
+        // Where the point is depends on where the window is: one still moving, or not where the caller's capture
+        // saw it (to within a point), is refused before anything is hit-tested or spent.
+        if page.windowMoved { return refuse(Exit.pageChanged.rawValue, "window_moved") }
+        if let seen = ask.window {
+            let now = [frame.minX, frame.minY, frame.width, frame.height].map(Double.init)
+            if zip(seen, now).contains(where: { abs($0 - $1) > 1 }) { return refuse(Exit.pageChanged.rawValue, "window_moved") }
+        }
+        guard frame.contains(p) else { return refuse(Exit.notUniqueOrNotExact.rawValue, "not_in_window") }
+        report.find = HeadlessRead.Found(name: "", role: nil, match: "none", count: 0, unique: false, visible: 0, hits: [])
+        let hit: PageElement
+        switch probe {
+        case .none, .some(.nothing): return refuse(HeadlessRead.Exit.notFound.rawValue, "no_element")
+        case .some(.notPressable): return refuse(Exit.notUniqueOrNotExact.rawValue, "not_pressable")
+        case .some(.otherWindow): return refuse(Exit.notUniqueOrNotExact.rawValue, "not_in_window")
+        case .some(.hit(let e)): hit = e
+        }
+        let shown = shownName(hit)
+        report.find = HeadlessRead.Found(name: shown ?? "", role: hit.role, match: "point", count: 1, unique: true, visible: 1,
+                                         hits: [HeadlessRead.Hit(role: hit.role, kind: hit.kind, label: shown, visible: true,
+                                                                 enabled: hit.enabled,
+                                                                 frame: hit.frame.map { [$0.minX, $0.minY, $0.width, $0.height].map(Double.init) })])
+        if !hit.enabled { return refuse(Exit.notUniqueOrNotExact.rawValue, "disabled") }
+        let atHit = atHitToken(hit, key: ask.key)
+        report.page_token = pageToken
+        report.hit_token = atHit
+        if page.sheet != nil {
+            return refuse(ask.fire ? Exit.pageChanged.rawValue : Exit.guardRefused.rawValue, "sheet_open")
+        }
+        let verdict = guardWord(hit, inSheet: false)
+        report.guard = verdict.word
+        if verdict.word == "forbidden" { return refuse(Exit.guardRefused.rawValue, "guard_forbidden") }
+        guard ask.fire else {
+            report.ok = true
+            return (report, nil)
+        }
+        if let expect = ask.expect, expect.hit != atHit { return refuse(Exit.pageChanged.rawValue, "control_changed") }
+        if verdict.word == "confirm",
+           NoteAnchor.norm(ask.namedApproval) == nil || NoteAnchor.norm(ask.namedApproval) != NoteAnchor.norm(shown) {
+            return refuse(Exit.guardRefused.rawValue, "guard_confirm")
+        }
+        if ask.requireFront && !front { return refuse(Exit.notFront.rawValue, "not_front") }
+        report.ok = true
+        return (report, hit)
+    }
+
+    // MARK: Arguments
+
+    static func numbers(_ text: String, count: Int) -> [Double]? {
+        let parts = text.split(separator: ",", omittingEmptySubsequences: false).map { Double($0.trimmingCharacters(in: .whitespaces)) }
+        guard parts.count == count, parts.allSatisfy({ $0?.isFinite == true }) else { return nil }
+        return parts.compactMap { $0 }
+    }
+
+    static func askAt(_ args: [String]) -> Result<Ask, Usage> {
+        let v = HeadlessRead.value
+        let at = v("--click-at", args), token = v("--token", args), app = v("--app", args), window = v("--window", args)
+        let expect = v("--expect", args), named = v("--named-approval", args), quiet = v("--quiet-for", args)
+        for case .some(nil) in [at, token, app, window, expect, named, quiet] { return .failure(Usage(message: "A flag is missing its value.")) }
+        if args.contains("--click") { return .failure(Usage(message: "Give one of --click and --click-at.")) }
+        if args.contains("--role") { return .failure(Usage(message: "--role goes with --click only.")) }
+        guard let xy = (at ?? nil).flatMap({ numbers($0, count: 2) }), xy.allSatisfy({ $0 >= 0 }) else {
+            return .failure(Usage(message: "--click-at takes X,Y: window-capture pixels from the window's top-left."))
+        }
+        let prepare = args.contains("--prepare"), fire = args.contains("--fire")
+        guard prepare != fire else { return .failure(Usage(message: "Give exactly one of --prepare and --fire.")) }
+        guard args.contains("--json") else { return .failure(Usage(message: "--click-at speaks JSON only: add --json.")) }
+        guard let key = token ?? nil, isToken(key) else { return .failure(Usage(message: "--token takes 64 lowercase hex characters.")) }
+        var ask = Ask(name: "", role: nil, key: key, fire: fire, namedApproval: named ?? nil, requireFront: args.contains("--require-front"))
+        ask.at = CGPoint(x: xy[0], y: xy[1])
+        if let window = window ?? nil {
+            guard let w = numbers(window, count: 4), w[2] > 0, w[3] > 0 else {
+                return .failure(Usage(message: "--window takes X,Y,W,H in points, as --read-page reported the window."))
+            }
+            ask.window = w
+        }
+        if fire {
+            let parts = (expect ?? nil)?.split(separator: ",").map(String.init) ?? []
+            guard parts.count == 2, parts.allSatisfy({ isToken($0) }) else {
+                return .failure(Usage(message: "--fire needs --expect PAGE,HIT: the two tokens --prepare gave."))
+            }
+            ask.expect = (parts[0], parts[1])
+            if let quiet = quiet ?? nil {
+                guard let seconds = TimeInterval(quiet), seconds.isFinite, seconds > 0 else {
+                    return .failure(Usage(message: "--quiet-for takes a positive number of seconds."))
+                }
+                ask.quietFor = seconds
+            }
+        } else if expect != nil {
+            return .failure(Usage(message: "--expect goes with --fire only."))
+        } else if quiet != nil {
+            return .failure(Usage(message: "--quiet-for goes with --fire only."))
+        }
+        return .success(ask)
+    }
+
+    // MARK: Running
+
+    static func runAt(_ args: [String], hands: Hands = .live, print say: (String) -> Void = { print($0) }) -> Int32 {
+        let browser = hands.browser
+        defer { browser.settle() }
+        func out(_ report: Report) -> Int32 { say(json(report)); return report.exit }
+        let ask: Ask
+        switch askAt(args) {
+        case .failure(let usage): return out(Report(ok: false, exit: HeadlessRead.Exit.usage.rawValue, error: usage.message))
+        case .success(let a): ask = a
+        }
+        let app = HeadlessRead.value(after: "--app", in: args) ?? nil
+        let native = HeadlessRead.isNative(app)
+        guard browser.trusted() else {
+            return out(Report(ok: false, exit: HeadlessRead.Exit.noPermission.rawValue,
+                              error: "Accessibility permission isn't granted to the app running this."))
+        }
+        func read(_ running: NSRunningApplication, first: Bool) -> PageSnapshot? {
+            var page = native ? browser.readWindow(running)
+                : first ? ReadPageCommand.read(running, with: browser) : browser.read(running)
+            if page?.scale == nil, let f = page?.windowFrame { page?.scale = hands.scale(f) }
+            return page
+        }
+        let running = browser.app(app)
+        guard let running, let page = read(running, first: true) else {
+            if native {
+                return out(Report(ok: false, exit: HeadlessRead.Exit.noWindow.rawValue,
+                                  error: "No window of that app answered Accessibility.", reason: "no_app_window"))
+            }
+            return out(Report(ok: false, exit: HeadlessRead.Exit.noWindow.rawValue, error: "No browser window with a page was found."))
+        }
+        // Hit-test only a point inside the window: outside it, whatever is there isn't this window's.
+        func probe(_ page: PageSnapshot) -> (Probe, (() -> Bool)?)? {
+            guard let at = ask.at, let p = point(page, at: at), page.windowFrame?.contains(p) == true else { return nil }
+            return hands.hitTest(running, page, p)
+        }
+        let first = probe(page)
+        var (report, hit) = decideAt(page, ask, probe: first?.0, front: hands.isFront(running))
+        guard ask.fire, hit != nil else { return out(report) }
+        if let quiet = ask.quietFor, hands.idle() < quiet {
+            report.ok = false; report.exit = Exit.userActive.rawValue; report.reason = "user_active"; report.pressed = false
+            return out(report)
+        }
+        guard hands.spend(ask.key) else {
+            report.ok = false; report.exit = Exit.pageChanged.rawValue; report.reason = "token_used"; report.pressed = false
+            return out(report)
+        }
+        func stopped(_ reason: String) -> Int32 {
+            report.ok = false; report.exit = Exit.pageChanged.rawValue; report.reason = reason; report.pressed = false
+            return out(report)
+        }
+        // Hit-test once more past the spend: the same control must still be at the point, and its press is the one used.
+        guard let again = probe(page), case .hit(let now) = again.0,
+              atHitToken(now, key: ask.key) == report.hit_token, now.enabled,
+              let press = again.1 else { return stopped("control_changed") }
+        if let quiet = ask.quietFor, hands.idle() < quiet { return stopped("user_active_after_spend") }
+        guard press() else { return stopped("control_changed") }
+        report.pressed = true
+        browser.wait(0.5)
+        if let after = read(running, first: false) {
+            let look = probe(after)?.0
+            var nowHit: String?
+            if case .hit(let e) = look { nowHit = atHitToken(e, key: ask.key) }
+            report.changed = atPageToken(after, key: ask.key) != report.page_token || nowHit != report.hit_token
+        }
+        return out(report)
+    }
+}
+
+/// `--click-at`'s hit-test: the topmost element at a point, system-wide (what a click there would meet), which must
+/// be the app's and in the window that was read; then the first pressable element up from it, as `LivePress` climbs.
+enum LiveHit {
+    static func probe(_ app: NSRunningApplication, _ page: PageSnapshot, _ p: CGPoint) -> (HeadlessClick.Probe, (() -> Bool)?) {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.5)
+        var found: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &found) == .success, var el = found else {
+            return (.nothing, nil)
+        }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(el, &pid) == .success, pid == app.processIdentifier else { return (.otherWindow, nil) }
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(axApp, 0.5)
+        if let window = AX.element(axApp, kAXFocusedWindowAttribute) ?? AX.element(axApp, kAXMainWindowAttribute),
+           let its = AX.element(el, kAXWindowAttribute), !CFEqual(window, its) {
+            return (.otherWindow, nil)
+        }
+        for _ in 0..<LivePress.climb {
+            if LivePress.actions(el).contains(kAXPressAction) {
+                let node = AXPageNode(element: el)
+                let role = node.string(kAXRoleAttribute) ?? ""
+                let e = PageWalk.element(node, role: role, document: 0, visibleArea: page.windowFrame)
+                    ?? PageElement(kind: "control", role: role,
+                                   label: [node.string(kAXTitleAttribute), node.string(kAXDescriptionAttribute)]
+                                       .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+                                       .map { String($0.prefix(200)) },
+                                   frame: node.frame, visible: true, enabled: node.flag(kAXEnabledAttribute) ?? true,
+                                   document: 0, subrole: node.string(kAXSubroleAttribute))
+                let target = el
+                return (.hit(e), { AXUIElementPerformAction(target, kAXPressAction as CFString) == .success })
+            }
+            guard let parent = AX.element(el, kAXParentAttribute) else { break }
+            el = parent
+        }
+        return (.notPressable, nil)
     }
 }
 

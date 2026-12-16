@@ -86,6 +86,10 @@ if CommandLine.arguments.contains("--record-synthetic") {
         NSApp.run()
     }
     RunLoop.main.run()
+} else if CommandLine.arguments.contains("--click-at") {
+    // #283: the control at a point of a window capture, under --click's guards. One JSON object and an exit code.
+    Task.detached { exit(HeadlessClick.runAt(CommandLine.arguments)) }
+    RunLoop.main.run()
 } else if CommandLine.arguments.contains("--click") {
     // For a program that already has a person's approval (Synthetics screen_click): one named control on the front
     // browser page, `--prepare` (presses nothing) or `--fire` (AXPress at most once). One JSON object and an exit code.
