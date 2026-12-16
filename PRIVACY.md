@@ -64,7 +64,7 @@ Watch Me recordings, developer-build secrets, the memory log, the activity log a
 
 ## Team tools from GitHub
 
-**Setup files.** A setup file (`.notelingsetup`) someone gives you sets up the link for you. Noteling shows what it will do before doing anything: the repository it links, and the names of any secrets it saves. Only after you choose **Set up** does it save the repository's address in its settings and the token and secrets in your Keychain (in `secrets.json` in developer builds). Noteling doesn't keep the file; you can delete it afterwards. The file can't change any other setting.
+**Setup files.** A setup file (`.notelingsetup`) someone gives you sets up the link for you. Noteling shows what it will do before doing anything: the repository it links, and the names of any secrets it saves. Only after you choose **Set up** does it save the repository's address in its settings and the token and secrets in your Keychain (in `secrets.json` in developer builds). Noteling doesn't keep the file; you can delete it afterwards. The file can't change any other setting, except the connection to Claude: a setup file can carry the same Claude settings as a team's `noteling.json` (see **Team settings** below), and says so, with the host your requests would go to, before you choose **Set up**. Those settings are kept in `setup-claude.json`, readable only by your macOS user account, never in `config.json`. **Stop using** in the Claude section of Settings deletes it, and your own settings come back. Unlinking the team's tools doesn't delete it.
 
 This is off until you link a repository in **Settings → Team tools from GitHub**. Then:
 
@@ -74,7 +74,7 @@ This is off until you link a repository in **Settings → Team tools from GitHub
 - **What the team's tools do.** They work like the packs in your own tools folder: their documents and notes can be sent with your questions as described above, and their scripts run on your Mac and can contact the services they were written for. Notes kept in the repository are copied into your `notes/` folder.
 - **Unlinking.** Clear the address and choose **Save**: the copy, `linked-tools.json` and `team-settings.json` are deleted. Notes copied from the team's tools stay in `notes/` until you remove them.
 
-**Team settings.** The team's tools can include settings for the connection to Claude (a `noteling.json` file). While the tools are linked, these settings win over your own:
+**Team settings.** The team's tools can include settings for the connection to Claude (a `noteling.json` file), and so can a setup file. While the tools are linked, or until you choose **Stop using**, these settings win over your own:
 
 - **They can change where your requests go.** They can send every request to Claude to a gateway the team names, instead of the connection you picked, with headers the team sets, and choose the model. Everything a request can include, as listed above (your questions, screenshots, and the text Noteling reads from your screen), then goes to that gateway, and the gateway's terms apply. Your own Anthropic key and your own headers are not sent there, unless the team's settings ask for your key by name.
 - **Where it shows.** At the top of the Claude section of Settings: the host your requests go to, the names of the headers sent (never their values), and the fields the team set, greyed out.

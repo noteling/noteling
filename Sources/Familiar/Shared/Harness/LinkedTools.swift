@@ -381,6 +381,8 @@ final class LinkedToolsUpdater: ObservableObject {
     @Published private(set) var team = TeamSettingsState()
     /// After a new copy is installed, or the link removed: the app reloads its tools.
     var onToolsChanged: (() async -> Void)?
+    /// After a setup file's Claude settings are kept or removed: the app reconnects with what is now in effect.
+    var onSetupClaudeChanged: (() -> Void)?
 
     let folder: LinkedToolsFolder
     private let session: URLSession
@@ -486,6 +488,19 @@ final class LinkedToolsUpdater: ObservableObject {
         readTeamSettings()
         Log.info("linked tools: no repository is linked; removed the copy")
         await onToolsChanged?()
+    }
+
+    /// A setup file kept new Claude settings (`SetupClaudeFile`): they take effect without waiting for a check.
+    func setupClaudeChanged() {
+        readTeamSettings()
+        onSetupClaudeChanged?()
+    }
+
+    /// Settings' Stop using: the setup file's Claude settings go, and the person's own come back (or the linked tools').
+    func stopUsingSetupClaude() {
+        SetupClaudeFile.remove(home: folder.home)
+        Log.info("setup: stopped using the setup file's Claude settings")
+        setupClaudeChanged()
     }
 
     /// The team's settings from the copy in use; a file that can't be used leaves the last good ones in effect.

@@ -261,13 +261,66 @@ struct TeamSettingsState: Equatable {
     var problem: String?
     /// The file can't be used, so the last one that could stays in effect.
     var fromEarlierFile = false
+    /// The Claude settings in effect are a setup file's (`SetupClaudeFile`), not the linked tools'.
+    var fromSetupFile = false
+}
+
+/// A setup file's `claude` block (#273), kept in its own owner-only file (`setup-claude.json`), never in config.json. It is
+/// the same team layer as `noteling.json`: it wins over each person's own settings, and a linked repository whose
+/// `noteling.json` sets `claude` takes its place whole. Unlinking leaves it; Settings' Stop using removes it.
+enum SetupClaudeFile {
+    static func file(home: URL) -> URL { home.appendingPathComponent("setup-claude.json") }
+
+    /// `json` is the block as written, `{"claude": {…}}`; `name` is the setup file's, for the log.
+    static func save(_ json: Data, name: String, home: URL) throws {
+        guard let block = try JSONSerialization.jsonObject(with: json) as? [String: Any] else { throw TeamSettingsError("It must be one JSON object, { … }.") }
+        var object = block
+        object["name"] = name
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        // Owner-only from the moment it exists (it can carry a gateway's headers), whatever the umask: a sibling is
+        // opened with mode 0600 (a umask can only take bits away), written, then renamed over the old one.
+        let url = file(home: home)
+        let tmp = url.appendingPathExtension("tmp-\(UUID().uuidString)")
+        let failed = TeamSettingsError("Couldn't write \(url.lastPathComponent).")
+        let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, ownerOnlyMode)
+        guard fd >= 0 else { throw failed }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do { try handle.write(contentsOf: data); try handle.close() } catch { try? FileManager.default.removeItem(at: tmp); throw failed }
+        guard rename(tmp.path, url.path) == 0 else { try? FileManager.default.removeItem(at: tmp); throw failed }
+    }
+
+    static let ownerOnlyMode: mode_t = 0o600
+
+    /// What it sets, read as a team's `noteling.json` `claude` block is; nil when there is none or it can't be used.
+    static func load(home: URL) -> TeamSettings? {
+        guard let data = try? Data(contentsOf: file(home: home)),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let claude = object["claude"],
+              let block = try? JSONSerialization.data(withJSONObject: ["claude": claude]),
+              let settings = try? TeamSettings.parse(block), !settings.claude.isEmpty else { return nil }
+        return settings
+    }
+
+    static func remove(home: URL) { try? FileManager.default.removeItem(at: file(home: home)) }
 }
 
 /// Reads `noteling.json` from the linked copy. Each one that can be used is kept (`team-settings.json`, owner-only),
 /// so a broken file, even at launch, never undoes settings that worked.
 enum TeamSettingsFile {
-    /// `root` is the linked copy, nil when nothing is linked; `url` the repository it came from.
+    /// `root` is the linked copy, nil when nothing is linked; `url` the repository it came from. When what is in effect
+    /// from the copy sets no Claude settings, a setup file's (`SetupClaudeFile`) are used; the copy's words stay.
     static func load(root: URL?, url: String?, home: URL) -> TeamSettingsState {
+        var state = loadLinked(root: root, url: url, home: home)
+        guard state.settings?.claude.isEmpty ?? true, let setup = SetupClaudeFile.load(home: home) else { return state }
+        var settings = state.settings ?? TeamSettings()
+        settings.claude = setup.claude
+        settings.notes += setup.notes
+        state.settings = settings
+        state.fromSetupFile = true
+        return state
+    }
+
+    private static func loadLinked(root: URL?, url: String?, home: URL) -> TeamSettingsState {
         let fm = FileManager.default
         let kept = LinkedToolsFolder(home: home).teamSettingsFile
         guard let root else { try? fm.removeItem(at: kept); return TeamSettingsState() }
@@ -308,7 +361,7 @@ enum TeamSettingsFile {
             if let scripts = claude.secretScripts { set.append("secret scripts for " + scripts.keys.sorted().joined(separator: ", ")) }
             if let model = claude.model { set.append("model \(model)") }
             if let effort = claude.effort { set.append("effort \(effort)") }
-            parts.append(set.joined(separator: ", ") + (state.fromEarlierFile ? " (from the last file that could be used)" : ""))
+            parts.append(set.joined(separator: ", ") + (state.fromSetupFile ? " (from your setup file)" : state.fromEarlierFile ? " (from the last file that could be used)" : ""))
         } else {
             parts.append("none")
         }

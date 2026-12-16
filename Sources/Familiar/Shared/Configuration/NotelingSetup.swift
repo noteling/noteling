@@ -1,9 +1,10 @@
 import Foundation
 
 /// A setup file a team hands out (`Holiday pilot.notelingsetup`): it links the team's tools and saves the secrets they
-/// need, so a person double-clicks once instead of filling in Settings. It can set nothing else, it is never run, and
-/// Noteling asks before applying it. The Claude connection then comes from the team's `noteling.json`, as for anyone
-/// linked by hand.
+/// need, so a person double-clicks once instead of filling in Settings. It may also carry a `claude` block, the same
+/// fields as a team's `noteling.json` (#273), for a team without a tools repository: it is the same team layer, kept in
+/// `SetupClaudeFile`, and a linked repository's own `claude` block takes its place whole. It can set nothing else, never
+/// carries packs or anything else that runs (#41), and Noteling asks before applying it.
 ///
 /// ```json
 /// {"noteling_setup": 1, "name": "Holiday pilot",
@@ -26,6 +27,10 @@ struct NotelingSetup: Equatable {
     var name: String
     var toolsRepo: ToolsRepo?
     var secrets: [String: String]
+    /// The Claude settings it makes, read as a team's `noteling.json` `claude` block is: nil when it has none.
+    var claude: TeamSettings? = nil
+    /// That block as written, `{"claude": {…}}`, kept so a later Noteling reads it again its own way (`SetupClaudeFile`).
+    var claudeJSON: Data? = nil
     /// Keys this version of Noteling doesn't use: shown before applying, never applied.
     var unused: [String]
 
@@ -42,7 +47,10 @@ struct NotelingSetup: Equatable {
         guard version <= Self.version else {
             throw NotelingSetupError("This setup file is for a newer Noteling. Update Noteling, then open the file again.")
         }
-        var unused = object.keys.filter { !["noteling_setup", "name", "tools_repo", "secrets"].contains($0) }
+        guard object["packs"] == nil else {
+            throw NotelingSetupError("This setup file can't carry packs: a setup file only holds settings, never code. Put packs in your team's tools repository.")
+        }
+        var unused = object.keys.filter { !["noteling_setup", "name", "tools_repo", "secrets", "claude"].contains($0) }
 
         let name = (object["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         var repo: ToolsRepo?
@@ -80,11 +88,25 @@ struct NotelingSetup: Equatable {
                 throw NotelingSetupError("It has \(secrets.count) secrets; a setup file holds up to \(maxSecrets).")
             }
         }
-        guard repo != nil || !secrets.isEmpty else {
-            throw NotelingSetupError("This setup file doesn't set anything: it has no tools_repo and no secrets.")
+        var claude: TeamSettings?
+        var claudeJSON: Data?
+        if let raw = object["claude"], !(raw is NSNull) {
+            let settings: TeamSettings
+            do {
+                let data = try JSONSerialization.data(withJSONObject: ["claude": raw], options: [.sortedKeys])
+                settings = try TeamSettings.parse(data)
+                claudeJSON = data
+            } catch {
+                throw NotelingSetupError("Its claude block can't be used: \(error.localizedDescription)")
+            }
+            unused += settings.ignored
+            if !settings.claude.isEmpty { claude = settings } else { claudeJSON = nil }
+        }
+        guard repo != nil || !secrets.isEmpty || claude != nil else {
+            throw NotelingSetupError("This setup file doesn't set anything: it has no tools_repo, secrets or claude block.")
         }
         return NotelingSetup(name: name?.isEmpty == false ? name! : "your team", toolsRepo: repo, secrets: secrets,
-                             unused: unused.sorted())
+                             claude: claude, claudeJSON: claudeJSON, unused: unused.sorted())
     }
 
     /// What applying it will do, said before the person agrees. `currentRepo` is the team tools linked now, if any.
@@ -102,15 +124,37 @@ struct NotelingSetup: Equatable {
             let names = secrets.keys.sorted().joined(separator: ", ")
             lines.append("• Save \(secrets.count == 1 ? "1 secret" : "\(secrets.count) secrets") in your Keychain: \(names).")
         }
-        var text = "It will:\n" + lines.joined(separator: "\n") + "\n\nYour own settings stay as they are."
+        if let set = claude?.claude {
+            var what = "• Use Claude" + (set.host.map { " through \($0)" } ?? "")
+            let details = [set.model.map { "model \($0)" }, set.effort.map { "effort \($0)" }].compactMap { $0 }
+            if !details.isEmpty { what += (set.host == nil ? " with " : ", ") + details.joined(separator: ", ") }
+            lines.append(what + ", in place of your own Claude settings.")
+            if let host = set.host {
+                lines.append("  Everything Noteling sends to Claude goes to \(host): your questions, screenshots and the text it reads from your screen.")
+            }
+            if let headers = set.headers, !headers.isEmpty {
+                lines.append("  Headers sent: \(headers.keys.sorted().joined(separator: ", ")).")
+            }
+            if toolsRepo != nil || !currentRepo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                lines.append("  If your team's tools set Claude themselves, theirs is used instead.")
+            }
+        }
+        var text = "It will:\n" + lines.joined(separator: "\n") + "\n\n"
+            + (claude == nil ? "Your own settings stay as they are." : "Your own settings are kept: Settings › Claude › Stop using brings them back.")
         if !unused.isEmpty { text += "\n\nNot used by this version of Noteling: \(unused.joined(separator: ", "))." }
         return text
     }
 
-    /// Links the team's tools and saves the secrets. `setSecret` is the Keychain (or a test's stand-in); an empty value
-    /// removes a secret, so a repository given without a token drops one kept for an earlier repository.
-    func apply(to config: inout Config, setSecret: (String, String) -> Bool) throws {
+    /// Links the team's tools, saves the secrets and keeps its Claude settings (`SetupClaudeFile`, in `home`: never in
+    /// config.json). `setSecret` is the Keychain (or a test's stand-in); an empty value removes a secret, so a repository
+    /// given without a token drops one kept for an earlier repository. A file without a claude block leaves one kept
+    /// from an earlier file as it is.
+    func apply(to config: inout Config, home: URL = Config.dir, setSecret: (String, String) -> Bool) throws {
         var failed: [String] = []
+        var claudeProblem: String?
+        if let claudeJSON, claude != nil {
+            do { try SetupClaudeFile.save(claudeJSON, name: name, home: home) } catch { claudeProblem = error.localizedDescription }
+        }
         if let repo = toolsRepo {
             config.toolsRepo = repo.url
             config.toolsRepoBranch = repo.branch ?? "main"
@@ -119,6 +163,9 @@ struct NotelingSetup: Equatable {
         for (key, value) in secrets.sorted(by: { $0.key < $1.key }) where !setSecret(key, value) { failed.append(key) }
         guard failed.isEmpty else {
             throw NotelingSetupError("Couldn't save \(failed.joined(separator: ", ")) in your Keychain. Open the file again to retry.")
+        }
+        if let claudeProblem {
+            throw NotelingSetupError("Couldn't keep its Claude settings (\(claudeProblem)). Open the file again to retry.")
         }
     }
 

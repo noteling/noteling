@@ -34,7 +34,21 @@ file…**.
 - `tools_repo` takes `url`, `token`, and `branch` if it isn't `main`.
 - `secrets` holds up to 20 values, under names like `ORDERS_API_KEY` (capital letters, digits and `_`). Put only values
   everyone shares here; each person enters their own in Settings.
-- A setup file sets nothing else, and is never run.
+- `claude` takes the same fields as a `noteling.json` `claude` block ([below](#your-companys-claude-gateway-notelingjson)),
+  for a team that sets up its Claude gateway without a tools repository:
+
+```json
+{"noteling_setup": 1,
+ "name": "Gateway pilot",
+ "claude": {"baseURL": "https://llm-gateway.example.com", "headers": {"X-Api-Key": "$GATEWAY_KEY"}, "model": "claude-opus-5"},
+ "secrets": {"GATEWAY_KEY": "…"}}
+```
+
+  It is the same team setting as `noteling.json`, and wins over the person's own Claude settings in the same way. If the
+  linked repository's `noteling.json` also sets `claude`, the repository's block is used instead, whole. A later setup
+  file with a `claude` block replaces it; one without leaves it. Each person can choose **Stop using** in Settings'
+  **Claude** section to go back to their own settings.
+- A setup file sets nothing else, never carries packs, and is never run.
 
 **Anyone with the file can read the token.** Keep the token read-only, for this one repository, with an expiry. Never
 commit a setup file: the [template repository](https://github.com/noteling/team-tools-template)'s `.gitignore` keeps them

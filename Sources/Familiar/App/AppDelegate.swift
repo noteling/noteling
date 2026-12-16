@@ -151,6 +151,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recall = Recall.standard(home: Config.dir, tools: registry.root, team: { [weak self] in self?.registry.linkedRoot })
         ScriptedSecrets.shared.runner = runner   // a gateway's token is made with the Mac's proxy and certificates too
         linkedTools.onToolsChanged = { [weak self] in await self?.linkedToolsChanged() }
+        linkedTools.onSetupClaudeChanged = { [weak self] in   // a setup file's Claude settings, kept or stopped: reconnect
+            guard let self else { return }
+            self.assistant.reconfigure(self.effectiveConfig)
+            ScriptedSecrets.shared.warm(self.effectiveConfig)
+        }
         runner.extraEnv = config.env
     }
 
@@ -476,15 +481,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ask.addButton(withTitle: "Cancel")
         guard ask.runModal() == .alertFirstButtonReturn else { return }
         do {
+            defer { if setup.claude != nil { linkedTools.setupClaudeChanged() } }
             try setup.apply(to: &config, setSecret: { Secrets.set($0, $1) })
             config.save()
         } catch {
             setupAlert("Noteling isn't fully set up", error.localizedDescription)
             return
         }
-        Log.info("setup: applied “\(setup.name)” (tools repo: \(setup.toolsRepo == nil ? "no" : "yes"), \(setup.secrets.count) secret(s))")
+        Log.info("setup: applied “\(setup.name)” (tools repo: \(setup.toolsRepo == nil ? "no" : "yes"), \(setup.secrets.count) secret(s), Claude settings: \(setup.claude == nil ? "no" : "yes"))")
         guard setup.toolsRepo != nil else {
-            setupAlert("Noteling is set up", "Saved \(setup.secrets.count == 1 ? "1 secret" : "\(setup.secrets.count) secrets") in your Keychain.")
+            var done: [String] = []
+            if !setup.secrets.isEmpty { done.append("Saved \(setup.secrets.count == 1 ? "1 secret" : "\(setup.secrets.count) secrets") in your Keychain.") }
+            if let claude = setup.claude?.claude {
+                done.append("Claude" + (claude.host.map { " through \($0)" } ?? "") + " is set from this file. Settings › Claude shows it, and Stop using there brings your own settings back.")
+            }
+            setupAlert("Noteling is set up", done.joined(separator: " "))
             return
         }
         Task { @MainActor in
