@@ -19,6 +19,8 @@ struct HeadlessSessionTests {
         var settles = 0, reads = 0, waits = 0, pressed = 0
         var pages: [PageSnapshot?]
         var notes: [String] = []
+        /// When set, tokens are spent in this real record (the file every process shares), not just allowed.
+        var spendFile: URL?
         lazy var book = BrowserHolds(
             flag: BrowserHolds.Flag(isOn: { self.on.contains($0) },
                                     set: { pid, v in self.sets.append(v); if v { self.on.insert(pid) } else { self.on.remove(pid) } }),
@@ -41,7 +43,8 @@ struct HeadlessSessionTests {
         }
 
         var hands: HeadlessClick.Hands {
-            HeadlessClick.Hands(browser: browser, isFront: { _ in true }, spend: { _ in true },
+            HeadlessClick.Hands(browser: browser, isFront: { _ in true },
+                                spend: { key in self.spendFile.map { UsedTokens.spend(key, at: $0) } ?? true },
                                 resolve: { _, _ in { self.pressed += 1; return true } })
         }
 
@@ -263,6 +266,60 @@ struct HeadlessSessionTests {
         #expect(out.map(Self.exit) == [2, 0])
         #expect(rig.reads == 1, "the refused line read nothing")
         #expect(asked.count == 3, "stdin is read only by the session: two lines, then EOF")
+    }
+
+    // MARK: - Tokens stay page-derived: a session's prepare and a one-shot's are the same token, spent in one record
+    static func tokens(_ line: String) -> (String, String)? {
+        guard let r = try? JSONDecoder().decode(HeadlessClick.Report.self, from: Data(line.utf8)),
+              let p = r.page_token, let h = r.hit_token else { return nil }
+        return (p, h)
+    }
+
+    static func fire(_ t: (String, String)) -> [String] {
+        ["--click", "Add to cart", "--fire", "--json", "--token", key, "--expect", t.0 + "," + t.1,
+         "--named-approval", "Add to cart", "--require-front"]
+    }
+
+    static func used() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("click-used-\(UUID().uuidString)/click-used.json")
+    }
+
+    @Test func aTokenPreparedInASessionFiresInAOneShotAndOnlyOnce() throws {
+        let file = Self.used()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let session = Rig(pages: [HeadlessClickTests.shop()])
+        session.spendFile = file
+        let (_, prepared, _) = session.run([Self.json(HeadlessClickTests.prepareArgs)])
+        let t = try #require(Self.tokens(prepared[0]))
+        var alone: [String] = []
+        let oneShot = Rig(pages: [HeadlessClickTests.shop()])
+        oneShot.spendFile = file
+        let prep = try #require(Self.tokens({ var o: [String] = []
+            _ = HeadlessClick.run(HeadlessClickTests.prepareArgs, hands: oneShot.hands) { o.append($0) }; return o[0] }()))
+        #expect(prep == t, "the same page gives the same tokens in or out of a session")
+        #expect(HeadlessClick.run(Self.fire(t), hands: oneShot.hands) { alone.append($0) } == 0)
+        #expect(oneShot.pressed == 1)
+        let (_, again, _) = session.run([Self.json(Self.fire(t))])
+        #expect(again.map(Self.exit) == [6] && again[0].contains("token_used"), "\(again)")
+        #expect(session.pressed == 0)
+    }
+
+    @Test func aTokenPreparedInAOneShotFiresInASessionAndOnlyOnce() throws {
+        let file = Self.used()
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let oneShot = Rig(pages: [HeadlessClickTests.shop()])
+        oneShot.spendFile = file
+        var o: [String] = []
+        #expect(HeadlessClick.run(HeadlessClickTests.prepareArgs, hands: oneShot.hands) { o.append($0) } == 0)
+        let t = try #require(Self.tokens(o[0]))
+        let session = Rig(pages: [HeadlessClickTests.shop()])
+        session.spendFile = file
+        let (code, out, _) = session.run([Self.json(Self.fire(t)), Self.json(Self.fire(t))])
+        #expect(code == 0 && out.map(Self.exit) == [0, 6], "\(out)")
+        #expect(session.pressed == 1, "a second fire in the same session is refused as used")
+        var late: [String] = []
+        #expect(HeadlessClick.run(Self.fire(t), hands: oneShot.hands) { late.append($0) } == 6)
+        #expect(oneShot.pressed == 0 && late[0].contains("token_used"))
     }
 
     // MARK: - Framing: one whole JSON object per line, nothing partial on a cut
