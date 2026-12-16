@@ -140,7 +140,7 @@ struct HeadlessClickTests {
         let told = HeadlessReadTests.Told()
         var pressed = 0
         let hands = HeadlessClick.Hands(browser: HeadlessReadTests.browser(told, pages: [Self.shop()]),
-                                        isFront: { _ in true }, spend: { _ in true }, press: { _, _ in pressed += 1; return true })
+                                        isFront: { _ in true }, spend: { _ in true }, resolve: { _, _ in { pressed += 1; return true } })
         var out: [String] = []
         #expect(HeadlessClick.run(args, hands: hands) { out.append($0) } == 2)
         #expect(told.settles == 1 && pressed == 0 && out.count == 1)
@@ -154,7 +154,7 @@ struct HeadlessClickTests {
         let tokens = expect(Self.shop())
         let hands = HeadlessClick.Hands(browser: HeadlessReadTests.browser(told, fresh: false, pages: pages),
                                         isFront: { _ in true }, spend: { _ in spend },
-                                        press: { _, _ in pressed.count += 1; return press })
+                                        resolve: { _, _ in { pressed.count += 1; return press } })
         var out: [String] = []
         let code = HeadlessClick.run(["--click", "Add to cart", "--fire", "--json", "--token", Self.key,
                                       "--expect", tokens.0 + "," + tokens.1, "--named-approval", "Add to cart",
@@ -183,10 +183,10 @@ struct HeadlessClickTests {
 
     // MARK: - --quiet-for: don't press while the person is using the mouse or keyboard
 
-    final class Counts { var spent = 0, pressed = 0, idleReads = 0 }
+    final class Counts { var resolved = false, spent = 0, pressed = 0, idleReads = 0 }
 
     /// A `--fire` with `extra` flags; `idle` stands in for the seconds since the person's last input.
-    func runQuiet(_ extra: [String], idle: TimeInterval, spend: Bool = true, named: String = "Add to cart",
+    func runQuiet(_ extra: [String], idle: TimeInterval, later: TimeInterval? = nil, spend: Bool = true, named: String = "Add to cart",
                   page given: PageSnapshot? = nil) -> (Int32, HeadlessClick.Report, Counts, Int) {
         let page = given ?? Self.shop()
         let told = HeadlessReadTests.Told()
@@ -194,8 +194,11 @@ struct HeadlessClickTests {
         let r = Self.prepare(page, name: page.elements.first?.label ?? "Add to cart")
         let hands = HeadlessClick.Hands(browser: HeadlessReadTests.browser(told, fresh: false, pages: [page, page]),
                                         isFront: { _ in true }, spend: { _ in n.spent += 1; return spend },
-                                        press: { _, _ in n.pressed += 1; return true },
-                                        idle: { n.idleReads += 1; return idle })
+                                        resolve: { _, _ in
+                                            n.resolved = n.spent == 1
+                                            return { n.pressed += 1; return true }
+                                        },
+                                        idle: { n.idleReads += 1; return n.resolved ? (later ?? idle) : idle })
         var out: [String] = []
         let code = HeadlessClick.run(["--click", page.elements.first?.label ?? "Add to cart", "--fire", "--json",
                                       "--token", Self.key, "--expect", r.page_token! + "," + r.hit_token!,
@@ -208,6 +211,13 @@ struct HeadlessClickTests {
         let (code, report, n, settles) = runQuiet(["--quiet-for", "2"], idle: 0.3)
         #expect(code == 10 && report.exit == 10 && !report.ok && report.reason == "user_active" && report.pressed == false)
         #expect(n.pressed == 0 && n.spent == 0 && n.idleReads == 1 && settles == 1)
+    }
+
+    @Test func inputAfterSpendStopsThePressButDoesNotGiveTheTokenBack() {
+        let (code, report, n, settles) = runQuiet(["--quiet-for", "0.5"], idle: 2, later: 0.4)
+        #expect(code == 6 && report.exit == 6 && !report.ok)
+        #expect(report.reason == "user_active_after_spend" && report.pressed == false)
+        #expect(n.spent == 1 && n.pressed == 0 && n.idleReads == 2 && settles == 1)
     }
 
     @Test func onceThePersonIsQuietLongEnoughTheSameTokenPresses() {
@@ -256,7 +266,7 @@ struct HeadlessClickTests {
     @Test func quietForGoesWithFireOnly() {
         let told = HeadlessReadTests.Told()
         let hands = HeadlessClick.Hands(browser: HeadlessReadTests.browser(told, pages: [Self.shop()]),
-                                        isFront: { _ in true }, spend: { _ in true }, press: { _, _ in true },
+                                        isFront: { _ in true }, spend: { _ in true }, resolve: { _, _ in { true } },
                                         idle: { 9 })
         #expect(HeadlessClick.run(Self.prepareArgs + ["--quiet-for", "2"], hands: hands) { _ in } == 2)
     }
@@ -266,7 +276,7 @@ struct HeadlessClickTests {
         var pressed = 0, spent = 0
         let hands = HeadlessClick.Hands(browser: HeadlessReadTests.browser(told, pages: [Self.shop()]),
                                         isFront: { _ in true }, spend: { _ in spent += 1; return true },
-                                        press: { _, _ in pressed += 1; return true })
+                                        resolve: { _, _ in { pressed += 1; return true } })
         #expect(HeadlessClick.run(Self.prepareArgs, hands: hands) { _ in } == 0)
         #expect(pressed == 0 && spent == 0 && told.settles == 1)
     }

@@ -270,6 +270,10 @@ build/Noteling.app/Contents/MacOS/Noteling --find "Add to cart" [--role button] 
 build/Noteling.app/Contents/MacOS/Noteling --click "Add to cart" [--role button] --json --token T --prepare   # for a program with a person's approval (Synthetics screen_click): one exact, unique, visible, enabled control on the front browser page; presses nothing, reports the host, the guard word and two tokens keyed by T (64 lowercase hex)
 build/Noteling.app/Contents/MacOS/Noteling --click "Add to cart" --json --token T --fire --expect PAGE,HIT [--named-approval NAME] [--require-front] [--quiet-for SECONDS]   # AXPress at most once per token; exits 6 page/control changed or token used, 7 guard refused, 8 not exactly one control, 9 browser not in front with --require-front, 10 "user_active": with --quiet-for, the mouse or keyboard was used less than SECONDS ago (SECONDS may be fractional, e.g. 0.5; a missing, zero, negative, NaN or infinite value is a usage error, exit 2), nothing pressed and the token kept so the same fire can be retried once the person is idle
 ```
+With `--quiet-for`, Noteling checks again after spending the token and validating the control, immediately before AXPress.
+If input resumes, exit **6** with `reason: "user_active_after_spend"` and `pressed: false` means nothing was pressed but the token is spent.
+Unlike exit 10, do not retry the same fire. Nothing retries automatically. Re-read and prepare with a fresh token before trying again.
+
 First launch creates `~/.noteling/` (or `$NOTELING_HOME`) with `config.json`, `tools/` (example packs copied in) and `noteling.log`. If you used the app before it was renamed, an existing `~/.familiar` is moved there on first launch, and `$FAMILIAR_HOME` still works.
 Right-click the bubble → **Settings…** to choose the Claude connection, enter pack secrets, and set the hotkey, hold time and start-at-login.
 Secrets never go into `config.json`: dev builds keep them owner-only in `~/.noteling/secrets.json` (a self-signed app is re-identified by macOS on every rebuild, so the Keychain would prompt each time); set `secretsStore` to `keychain` for Developer ID builds.

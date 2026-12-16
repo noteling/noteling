@@ -14,13 +14,12 @@ import Foundation
 /// (HMAC-SHA256 under the caller's per-request key T) that `--fire` compares, so a different page or a replaced
 /// control is refused without the caller ever learning the page's address or the control's page id.
 ///
-/// `--quiet-for SECONDS` (opt-in, `--fire` only; SECONDS may be fractional, e.g. 0.5, compared unrounded): just before the token is spent and the control pressed, read how long
-/// the person's mouse and keyboard have been still; under SECONDS refuses "user_active" (exit 10) with the token unspent,
-/// so the caller may fire again once the person is idle. It can't close the gap entirely: input that comes during the
-/// token write and the Accessibility re-find that follow (local file I/O and AX calls) still lands before the press.
+/// `--quiet-for SECONDS` (opt-in, `--fire` only; fractional seconds compared unrounded):
+/// check before spending (exit 10, "user_active", token reusable) and after re-finding the control
+/// (exit 6, "user_active_after_spend", token spent). The final sample and AXPress are not atomic.
 enum HeadlessClick {
-    /// HeadlessRead.Exit 0-5, plus: 6 the page or the control changed since `--prepare` (or the token was already
-    /// used), 7 the irreversible-action guard refused, 8 the name isn't exactly one visible, enabled control,
+    /// HeadlessRead.Exit 0-5, plus: 6 the page or the control changed since `--prepare` (or the token was
+    /// spent, including input detected after spend), 7 the irreversible-action guard refused, 8 the name isn't exactly one visible, enabled control,
     /// 9 the browser isn't the frontmost app and `--require-front` was given, 10 the person touched the mouse or
     /// keyboard less than `--quiet-for` seconds ago (nothing pressed, token not spent: fire again later).
     enum Exit: Int32 { case pageChanged = 6, guardRefused = 7, notUniqueOrNotExact = 8, notFront = 9, userActive = 10 }
@@ -210,8 +209,8 @@ enum HeadlessClick {
         var isFront: (NSRunningApplication) -> Bool
         /// Marks a token's key used; false when it already was (a token presses at most once).
         var spend: (String) -> Bool
-        /// Re-finds the control in `app`, re-checks it is still that control and enabled, and AXPresses it once.
-        var press: (NSRunningApplication, PageElement) -> Bool
+        /// Re-finds the control in `app`, re-checks it is still that control and enabled, and returns just the AXPress.
+        var resolve: (NSRunningApplication, PageElement) -> (() -> Bool)?
         /// Seconds since the person last touched the mouse or keyboard (any event, whole session).
         var idle: () -> TimeInterval = { HeadlessClick.liveIdle() }
 
@@ -219,7 +218,7 @@ enum HeadlessClick {
             browser: .live,
             isFront: { NSWorkspace.shared.frontmostApplication?.processIdentifier == $0.processIdentifier },
             spend: { UsedTokens.spend($0) },
-            press: { LivePress.press($0, $1) },
+            resolve: LivePress.resolve,
             idle: { HeadlessClick.liveIdle() })
     }
 
@@ -256,8 +255,7 @@ enum HeadlessClick {
         }
         var (report, hit) = decide(page, ask, front: hands.isFront(running))
         guard ask.fire, let hit else { return out(report) }
-        // Last, after every page read and guard, and before the token is spent: a person still using the mouse or
-        // keyboard is never pressed under, and the unspent token lets the caller try again once they are idle.
+        // Yield before spending when possible so the caller can try again once the person is idle.
         if let quiet = ask.quietFor, hands.idle() < quiet {
             report.ok = false; report.exit = Exit.userActive.rawValue; report.reason = "user_active"; report.pressed = false
             return out(report)
@@ -266,10 +264,14 @@ enum HeadlessClick {
             report.ok = false; report.exit = Exit.pageChanged.rawValue; report.reason = "token_used"; report.pressed = false
             return out(report)
         }
-        guard hands.press(running, hit) else {
-            report.ok = false; report.exit = Exit.pageChanged.rawValue; report.reason = "control_changed"; report.pressed = false
+        func stopped(_ reason: String) -> Int32 {
+            report.ok = false; report.exit = Exit.pageChanged.rawValue; report.reason = reason; report.pressed = false
             return out(report)
         }
+        guard let press = hands.resolve(running, hit) else { return stopped("control_changed") }
+        // AX lookups can block. Sample again after validation, leaving only the action itself.
+        if let quiet = ask.quietFor, hands.idle() < quiet { return stopped("user_active_after_spend") }
+        guard press() else { return stopped("control_changed") }
         report.pressed = true
         browser.wait(0.5)
         if let after = browser.read(running) {
@@ -326,24 +328,24 @@ enum LivePress {
         return list
     }
 
-    static func press(_ app: NSRunningApplication, _ hit: PageElement) -> Bool {
-        guard let frame = hit.frame else { return false }
+    static func resolve(_ app: NSRunningApplication, _ hit: PageElement) -> (() -> Bool)? {
+        guard let frame = hit.frame else { return nil }
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(axApp, 0.5)
         var found: AXUIElement?
         guard AXUIElementCopyElementAtPosition(axApp, Float(frame.midX), Float(frame.midY), &found) == .success,
-              var el = found else { return false }
+              var el = found else { return nil }
         for _ in 0..<12 where !actions(el).contains(kAXPressAction) {
-            guard let parent = AX.element(el, kAXParentAttribute) else { return false }
+            guard let parent = AX.element(el, kAXParentAttribute) else { return nil }
             el = parent
         }
-        guard actions(el).contains(kAXPressAction), AX.string(el, kAXRoleAttribute) == hit.role else { return false }
+        guard actions(el).contains(kAXPressAction), AX.string(el, kAXRoleAttribute) == hit.role else { return nil }
         let label = [AX.string(el, kAXTitleAttribute), AX.string(el, kAXDescriptionAttribute)].compactMap { $0 }
             .first { !$0.isEmpty }
-        guard NoteAnchor.norm(label) == NoteAnchor.norm(hit.label) else { return false }
+        guard NoteAnchor.norm(label) == NoteAnchor.norm(hit.label) else { return nil }
         var enabled: CFTypeRef?
         if AXUIElementCopyAttributeValue(el, kAXEnabledAttribute as CFString, &enabled) == .success,
-           (enabled as? Bool) == false { return false }
-        return AXUIElementPerformAction(el, kAXPressAction as CFString) == .success
+           (enabled as? Bool) == false { return nil }
+        return { [el] in AXUIElementPerformAction(el, kAXPressAction as CFString) == .success }
     }
 }
