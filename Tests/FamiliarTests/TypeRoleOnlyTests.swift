@@ -34,6 +34,16 @@ struct TypeRoleOnlyTests {
         return (r.page_token ?? "", r.hit_token ?? "")
     }
 
+    /// Mutant r11 (94c9272): even past askType, an empty name with no role (or a blank one) is never role-only, so it
+    /// can't take every element of the window as its candidates.
+    @Test(arguments: [nil, "", "  "] as [String?])
+    func anEmptyNameWithoutARoleFindsNothing(role: String?) {
+        let page = Self.window([Self.body])
+        #expect(!HeadlessClick.roleOnly(Self.ask(role)))
+        let r = HeadlessClick.decideType(page, Self.ask(role), front: true)
+        #expect(!r.0.ok && r.0.exit == 1 && r.0.reason == "not_found" && r.0.hit_token == nil && r.1 == nil)
+    }
+
     // MARK: - Arguments (bound 1)
 
     @Test func roleWithoutIntoIsRead() throws {
