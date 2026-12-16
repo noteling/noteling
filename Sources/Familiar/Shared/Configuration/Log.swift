@@ -29,4 +29,8 @@ enum Log {
             handle?.write(line.data(using: .utf8)!)
         }
     }
+
+    /// Waits until every line logged so far is written. A process that exits right after logging calls it, or the
+    /// last lines can be lost with the queue.
+    static func flush() { queue.sync {} }
 }
