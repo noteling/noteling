@@ -122,6 +122,23 @@ struct HeadlessSessionTests {
         #expect(rig.settles == 1)
     }
 
+    @Test func aLineWithANonStringElementIsRefusedEvenIfTheStringsAloneWouldRun() {
+        let rig = Rig(pages: [HeadlessClickTests.shop()])
+        let (code, out, _) = rig.run([#"["--find","Add to cart","--json",3]"#])
+        #expect(code == 0)
+        #expect(out.map(Self.exit) == [2])
+        #expect(rig.reads == 0, "the mixed line read nothing")
+    }
+
+    @Test func ensureIsRefusedForItsStdinEvenBesideASessionCommand() {
+        let rig = Rig(pages: [HeadlessClickTests.shop()])
+        let (code, out, _) = rig.run([Self.json(["--ensure", "audio", "--find", "Add to cart", "--json"])])
+        #expect(code == 0)
+        #expect(out.map(Self.exit) == [2])
+        #expect(out.first?.contains("--ensure") == true, "\(out)")
+        #expect(rig.reads == 0, "the refused line read nothing")
+    }
+
     @Test func idleEndsWithTheBoundExitAndSettlesOnce() {
         let rig = Rig(pages: [HeadlessClickTests.shop()])
         let (code, out, asked) = rig.run([Self.find], tail: .timeout)
@@ -147,6 +164,20 @@ struct HeadlessSessionTests {
         #expect(asked.first == 1.0, "the first wait is capped by what is left of the total")
         #expect(asked.count == 2 && asked[1] < 1.0)
         #expect(rig.notes.contains { $0.hasPrefix("session end reason=total") }, "\(rig.notes)")
+    }
+
+    @Test func aWaitThatRunsPastTheTotalEndsWithReasonTotalNotIdle() {
+        let rig = Rig(pages: [HeadlessClickTests.shop()])
+        var out: [String] = []
+        var first = true
+        let code = HeadlessSession.run(hands: rig.hands, limits: .init(idle: 30, total: 1.0, commands: 50), next: { wait in
+            if first { first = false; return .line(Self.find) }
+            rig.clock.t += wait
+            return .timeout
+        }, now: { rig.clock.t }, print: { out.append($0) }, note: { rig.notes.append($0) })
+        #expect(code == HeadlessSession.boundExit && out.count == 1 && rig.settles == 1)
+        #expect(rig.notes.contains { $0.hasPrefix("session end reason=total") }, "\(rig.notes)")
+        #expect(!rig.notes.contains { $0.hasPrefix("session end reason=idle") }, "\(rig.notes)")
     }
 
     @Test func theCommandBoundEndsOnTheLineAfterTheLast() {
