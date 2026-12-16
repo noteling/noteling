@@ -522,12 +522,15 @@ enum PageReader {
         AXUIElementSetMessagingTimeout(axApp, 0.5)
         guard let window = AX.element(axApp, kAXFocusedWindowAttribute) ?? AX.element(axApp, kAXMainWindowAttribute) else { return nil }
         let node = AXPageNode(element: window)
+        var walks = 0
         let held = PageWalk.whileStill(frame: { node.frame }) { viewport in
             var result = PageWalk.read(window: node, viewport: viewport, budget: budget)
+            walks += 1
             if treeWhenListened.contains(bundle) {
                 for _ in 0..<10 where result?.elements.isEmpty != false {
                     Thread.sleep(forTimeInterval: 0.1)
                     result = PageWalk.read(window: node, viewport: viewport, budget: budget)
+                    walks += 1
                 }
             }
             return result
@@ -538,7 +541,7 @@ enum PageReader {
         return PageSnapshot(appName: app.localizedName ?? bundle, bundleID: bundle, windowTitle: AX.string(window, kAXTitleAttribute) ?? "",
                             documents: result.documents, elements: result.elements, selectedText: selectedText(axApp),
                             tabs: result.tabs, sheet: sheet, windowFrame: held.windowFrame, truncated: result.truncated, loading: result.loading,
-                            elapsed: Date().timeIntervalSince(started), windowMoved: held.windowMoved)
+                            elapsed: Date().timeIntervalSince(started), windowMoved: held.windowMoved, walks: max(walks, 1))
     }
 
     /// The app's own focused window (falling back to its main window), read as a native window rather than a page:
