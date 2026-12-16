@@ -209,6 +209,29 @@ struct HeadlessEnsureTests {
         #expect(world.pressed.count == 1)
     }
 
+    @Test func noPressOnceTheDeadlineHasPassed() {
+        let (world, baseline) = Self.joined(muted: false)
+        // A slow Accessibility read: each window read takes 1.5 s, so the 2 s deadline passes before the press.
+        var hands = world.hands()
+        let windows = hands.windows
+        hands.windows = { copy in world.clock = world.clock.addingTimeInterval(1.5); return windows(copy) }
+        var printed = ""
+        let code = HeadlessEnsure.run(Self.args("muted", baseline: baseline), hands: hands, stdin: { nil }, print: { printed += $0 })
+        #expect(code == HeadlessEnsure.Exit.unknownOutcome.rawValue && printed.contains("\"deadline\""))
+        #expect(world.pressed.isEmpty)
+    }
+
+    @Test func theConfirmStepIsPressedOnce() {
+        let (world, baseline) = Self.joined(muted: false)
+        world.onPress["Leave"] = { w in
+            w.windows = w.windows.map { $0.id == 77 ? Self.window(77, ["Mute audio", "Leave meeting"]) : $0 }
+        }
+        // "Leave meeting" does nothing: the window stays.
+        let (code, _, _) = Self.run(world, Self.args("left", baseline: baseline))
+        #expect(code == HeadlessEnsure.Exit.unknownOutcome.rawValue)
+        #expect(world.pressed == ["Leave", "Leave meeting"])
+    }
+
     @Test func aTokenPressesAtMostOnce() {
         let (world, baseline) = Self.joined(muted: false)
         let first = Self.run(world, Self.args("muted", baseline: baseline)).1
