@@ -134,7 +134,6 @@ struct HeadlessClickTests {
         ["--click", "Add to cart", "--fire", "--json", "--token", key, "--expect", "x,y"],
         ["--click", "Add to cart", "--prepare", "--json", "--token", key, "--expect", key + "," + key],
         ["--click", "--prepare", "--json", "--token", key],
-        ["--click", "Add to cart", "--prepare", "--json", "--token", key, "--app", "com.apple.finder"],
     ])
     func usageMistakesExitTwoAndLetTheBrowserGo(args: [String]) {
         let told = HeadlessReadTests.Told()

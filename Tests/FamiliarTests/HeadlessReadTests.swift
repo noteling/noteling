@@ -148,11 +148,12 @@ struct HeadlessReadTests {
     // MARK: - The browser is always let go
 
     /// A stand-in browser that counts what it was told.
-    final class Told { var holds = 0, nudges = 0, reads = 0, settles = 0, waits = 0 }
+    final class Told { var holds = 0, nudges = 0, reads = 0, settles = 0, waits = 0, windowReads = 0 }
 
+    /// `windows`: what a native app's window reads give, in turn (none given: no window answers).
     static func browser(_ told: Told, trusted: Bool = true, app: Bool = true, fresh: Bool = true,
-                        pages: [PageSnapshot?]) -> HeadlessRead.Browser {
-        HeadlessRead.Browser(
+                        pages: [PageSnapshot?], windows: [PageSnapshot?] = [nil]) -> HeadlessRead.Browser {
+        var browser = HeadlessRead.Browser(
             trusted: { trusted },
             app: { _ in app ? NSRunningApplication.current : nil },
             hold: { _ in told.holds += 1; return fresh },
@@ -160,6 +161,8 @@ struct HeadlessReadTests {
             read: { _ in told.reads += 1; return pages[min(told.reads - 1, pages.count - 1)] },
             settle: { told.settles += 1 },
             wait: { _ in told.waits += 1 })
+        browser.readWindow = { _ in told.windowReads += 1; return windows[min(told.windowReads - 1, windows.count - 1)] }
+        return browser
     }
 
     static let shop = page("https://shop.example/p/1", [element("AXButton", "Add to cart", CGRect(x: 10, y: 10, width: 80, height: 30))])
@@ -176,8 +179,9 @@ struct HeadlessReadTests {
         (["--read-page", "--json"], true, true, [loading], .partial),
         (["--find", "Add to cart"], true, true, [shop], .ok),
         (["--read-page", "--json"], true, true, [shop], .ok),
-        (["--read-page", "--json", "--app", "com.apple.TextEdit"], true, true, [shop], .usage),
-        (["--find", "Add to cart", "--app", "com.apple.finder"], true, true, [shop], .usage),
+        // A native app is no longer a usage mistake (#278): with no window answering, it is "no window" (exit 3).
+        (["--read-page", "--json", "--app", "com.apple.TextEdit"], true, true, [shop], .noWindow),
+        (["--find", "Add to cart", "--app", "com.apple.finder"], true, true, [shop], .noWindow),
         (["--read-page", "--json", "--app", "com.google.Chrome"], true, true, [shop], .ok),
     ])
     func everyWayOutLetsTheBrowserGo(args: [String], trusted: Bool, app: Bool, pages: [PageSnapshot?],
