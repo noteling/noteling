@@ -282,6 +282,22 @@ Unlike exit 10, do not retry the same fire. Nothing retries automatically. Re-re
 - The guard sees each control's subrole: a window's own close, minimise, zoom and full-screen buttons are refused (exit 7 `guard_forbidden`), as are menu items.
 - A native button named only by text inside it (no title or description) is refused at the press with exit 6 `control_changed`, never pressed.
 
+**Press at a point (`--click-at X,Y`, #283).** For a control a program sees in a window capture but can't name, such as an icon-only button:
+```
+build/Noteling.app/Contents/MacOS/Noteling --click-at X,Y [--app BUNDLE] [--window X,Y,W,H] --json --token T --prepare
+build/Noteling.app/Contents/MacOS/Noteling --click-at X,Y [--app BUNDLE] [--window X,Y,W,H] --json --token T --fire --expect PAGE,HIT [--named-approval NAME] [--require-front] [--quiet-for SECONDS]
+```
+- X,Y are capture pixels from the window's top-left. The point in screen points is `window.origin + (X,Y) / scale`. The report's `page.window` and `page.scale` give both, for a browser page too (only in this report: `--read-page --json` for a browser is unchanged). `--window` is the frame, in points, that your capture was taken at. When it differs from the frame now by more than 1 pt, the call refuses with exit 6 `window_moved`.
+- An Accessibility hit-test runs at the point. It finds the topmost element there, system-wide, then the first pressable element up from it. No mouse event is posted, and the press is AXPress.
+- Refusals:
+  - exit 1 `no_element`: nothing is at the point.
+  - exit 8 `not_pressable`: nothing up the element's chain can be pressed.
+  - exit 8 `not_in_window`: another app or window is on top, or the point is outside the window.
+  - exit 8 `disabled`: the control is disabled.
+- `--click`'s rules hold here too: the guard on the hit (with its subrole), `sheet_open`, `--require-front`, `--quiet-for` and a token that presses once. A confirm-class hit needs `--named-approval` equal to the name the report gave. So a control whose name is withheld can never be approved.
+- The page token also covers the window's frame. A window moved since prepare gives exit 6 `window_moved`, and another window, page or relaunched app gives exit 6 `page_changed`. Fire hit-tests the point again, and again after the token is spent. Another control there gives exit 6 `control_changed`.
+- The report says what was hit: `find.match: "point"` and `find.hits[0]` with role, kind, name, frame and enabled. The name is cut to 80 characters and left out for a secure field or one that looks like a secret. A value is never reported. This is the one report that carries a page word the caller didn't supply, which is the hit's own name.
+
 First launch creates `~/.noteling/` (or `$NOTELING_HOME`) with `config.json`, `tools/` (example packs copied in) and `noteling.log`. If you used the app before it was renamed, an existing `~/.familiar` is moved there on first launch, and `$FAMILIAR_HOME` still works.
 Right-click the bubble → **Settings…** to choose the Claude connection, enter pack secrets, and set the hotkey, hold time and start-at-login.
 Secrets never go into `config.json`: dev builds keep them owner-only in `~/.noteling/secrets.json` (a self-signed app is re-identified by macOS on every rebuild, so the Keychain would prompt each time); set `secretsStore` to `keychain` for Developer ID builds.

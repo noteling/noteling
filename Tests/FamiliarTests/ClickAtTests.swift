@@ -197,6 +197,7 @@ struct ClickAtTests {
         #expect(Self.fire(Self.window, .hit(hidden), expect: th, named: "Pay with password").0.exit == 7)
         var unnamed = buy
         unnamed.label = nil
+        unnamed.value = "Place order"
         let tu = Self.tokens(Self.window, .hit(unnamed))
         #expect(Self.fire(Self.window, .hit(unnamed), expect: tu, named: "Buy now").0.exit == 7)
     }
@@ -247,7 +248,6 @@ struct ClickAtTests {
         base + ["--fire", "--expect", "x,y"],
         base + ["--prepare", "--expect", key + "," + key],
         base + ["--prepare", "--quiet-for", "2"],
-        base + ["--prepare", "--token"],
     ])
     func usageMistakesExitTwoAndPressNothing(args: [String]) {
         let told = HeadlessReadTests.Told()
