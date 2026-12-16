@@ -44,6 +44,8 @@ enum HeadlessRead {
         var visible: Bool
         var enabled: Bool
         var frame: [Double]?
+        /// A checkbox's state (`PageElement.checked`); left out when unknown.
+        var checked: Bool? = nil
     }
 
     /// The page as the hint rules see a control's name: the same name ("exact"), the same control on another page of
@@ -127,7 +129,7 @@ enum HeadlessRead {
         let alike = exact.isEmpty ? page.elements.filter { roleFits(role, $0) && NoteAnchor.alike(name, $0.label) } : []
         let hits = (exact.isEmpty ? alike : exact).map { e in
             Hit(role: e.role, kind: e.kind, label: e.label, visible: e.visible, enabled: e.enabled,
-                frame: e.frame.map { [$0.minX, $0.minY, $0.width, $0.height].map(Double.init) })
+                frame: e.frame.map { [$0.minX, $0.minY, $0.width, $0.height].map(Double.init) }, checked: e.checked)
         }
         return Found(name: name, role: role, match: !exact.isEmpty ? "exact" : !alike.isEmpty ? "alike" : "none",
                      count: hits.count, unique: hits.count == 1, visible: hits.filter(\.visible).count, hits: hits)

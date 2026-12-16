@@ -48,6 +48,8 @@ enum HeadlessClick {
         var had_value: Bool?
         /// `--type --submit`: Return was posted to the app. Not proof that anything was sent.
         var submitted: Bool?
+        /// `--click --fire` on a checkbox: its state read back after the press; left out when unknown or gone.
+        var checked: Bool?
     }
 
     // MARK: - Tokens
@@ -88,10 +90,12 @@ enum HeadlessClick {
     /// Covers everything the irreversible-action guard reads (role, label, value, DOM id) and the guard's own verdict,
     /// so a control whose value gains a confirm word between `--prepare` and `--fire` is "control_changed", never pressed
     /// on the strength of a `--named-approval` given for the safe control.
-    /// The subrole is covered too, when the control has one (a control with none hashes as before).
+    /// The subrole is covered too, when the control has one (a control with none hashes as before), and so is a
+    /// checkbox's known state (#288), so a box that flipped since `--prepare` is "control_changed", never pressed back.
     static func hitToken(_ e: PageElement, key: String) -> String {
         mac(key, (["hit", e.role, e.kind, NoteAnchor.norm(e.label) ?? "", e.domID ?? "", NoteAnchor.norm(e.value) ?? "",
-                   guardWord(e, inSheet: false).word] + (e.subrole.map { ["subrole", $0] } ?? [])).joined(separator: "|"))
+                   guardWord(e, inSheet: false).word] + (e.subrole.map { ["subrole", $0] } ?? [])
+                  + (e.checked.map { ["checked", $0 ? "1" : "0"] } ?? [])).joined(separator: "|"))
     }
 
     // MARK: - Deciding (pure)
@@ -318,6 +322,8 @@ enum HeadlessClick {
         report.pressed = true
         browser.wait(0.5)
         if let after = read(running) {
+            let again = exact(ask.name, role: ask.role, in: after)
+            if again.count == 1 { report.checked = again[0].checked }
             let before = (report.page_token, report.hit_token)
             let now = (pageToken(after, key: ask.key),
                        exact(ask.name, role: ask.role, in: after).map { hitToken($0, key: ask.key) })

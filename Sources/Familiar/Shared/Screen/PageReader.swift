@@ -28,6 +28,9 @@ struct PageElement: Equatable, Codable {
     /// The Accessibility subrole, such as AXCloseButton: what the irreversible-action guard tells a window's own
     /// close, minimise, zoom and full-screen buttons by. Nil when the element gives none.
     var subrole: String? = nil
+    /// A checkbox's (or switch's) state: AXValue 1 true, 0 false. Nil when mixed, unreadable or not a checkbox; never
+    /// false for "don't know".
+    var checked: Bool? = nil
 }
 
 /// Which window of an app a read of a native window (not a browser page) was of: what its page token is made from,
@@ -330,7 +333,17 @@ enum PageWalk {
         return PageElement(kind: kind, role: role, label: label.map { String($0.prefix(200)) }, value: value, domID: domID,
             link: role == "AXLink" ? node.string("AXURL") : nil,
             level: role == "AXHeading" ? node.number(kAXValueAttribute).flatMap { (1...6).contains($0) ? $0 : nil } : nil,
-            frame: frame, visible: visible, enabled: enabled, document: document, subrole: subrole)
+            frame: frame, visible: visible, enabled: enabled, document: document, subrole: subrole,
+            checked: role == "AXCheckBox" ? checked(node.number(kAXValueAttribute)) : nil)
+    }
+
+    /// A checkbox's AXValue as its state: 1 ticked, 0 not; anything else (2 is mixed) or nothing is unknown.
+    static func checked(_ value: Int?) -> Bool? {
+        switch value {
+        case 1: true
+        case 0: false
+        default: nil
+        }
     }
 
     /// The text inside a control that has no name of its own, as a person reads it: up to 120 characters.
