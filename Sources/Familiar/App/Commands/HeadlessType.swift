@@ -321,18 +321,22 @@ enum LiveType {
     /// the value at once (the page's own input handler sees it) but its Accessibility value catches up a moment later,
     /// so one immediate read said value_not_set although the text was typed (#291). A field that matches
     /// at once never waits; one that still doesn't match at the cap is not set.
-    static func settles(_ expected: String, read: () -> String?, wait: (TimeInterval) -> Void) -> ReadBack {
+    static func settles(_ expected: String, read: () -> String?, wait: (TimeInterval) -> Void,
+                        now: () -> TimeInterval = Timing.now) -> ReadBack {
         if matches(read(), expected) { return ReadBack(matched: true, first: true) }
         // Whole polls, not a sum of 0.05 s steps: a float sum drifts and blurs the cap by one poll.
         let cap = Int((readBackFor / readBackEvery).rounded())
-        func ms(_ polls: Int) -> Int { Int((Double(polls) * readBackEvery * 1000).rounded()) }
+        // Measured from the end of the first read to the end of the last: the waits and the later reads (0.10.42; until
+        // then it was polls x 50 ms, which left out the reads and any oversleep).
+        let start = now()
+        func ms() -> Int { Timing.ms(now() - start) }
         var polls = 0
         while polls < cap {
             wait(readBackEvery)
             polls += 1
-            if matches(read(), expected) { return ReadBack(matched: true, first: false, polls: polls, waitedMs: ms(polls)) }
+            if matches(read(), expected) { return ReadBack(matched: true, first: false, polls: polls, waitedMs: ms()) }
         }
-        return ReadBack(matched: false, first: false, polls: polls, waitedMs: ms(polls))
+        return ReadBack(matched: false, first: false, polls: polls, waitedMs: ms())
     }
 
     static func resolve(_ app: NSRunningApplication, _ hit: PageElement) -> HeadlessClick.LiveField? {

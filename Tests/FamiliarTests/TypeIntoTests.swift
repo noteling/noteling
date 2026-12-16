@@ -366,14 +366,15 @@ struct TypeIntoTests {
     @Test func readBackWaitsBrieflyForALaggingValue() {
         var reads = 0, waited = 0.0
         let lagging: () -> String? = { reads += 1; return reads < 4 ? "" : "hello" }
-        let r = LiveType.settles("hello", read: lagging, wait: { waited += $0 })
+        // waited is also the clock here: reads take no time, so the measured wait is the three 50 ms waits.
+        let r = LiveType.settles("hello", read: lagging, wait: { waited += $0 }, now: { waited })
         #expect(r == LiveType.ReadBack(matched: true, first: false, polls: 3, waitedMs: 150))
         #expect(reads == 4 && waited <= LiveType.readBackFor)
     }
 
     @Test func readBackGivesUpAtTheCapWhenTheValueNeverMatches() {
         var reads = 0, waited = 0.0
-        let r = LiveType.settles("hello", read: { reads += 1; return "hell" }, wait: { waited += $0 })
+        let r = LiveType.settles("hello", read: { reads += 1; return "hell" }, wait: { waited += $0 }, now: { waited })
         #expect(!r.matched && r.first == false && r.polls == 20 && r.waitedMs == 1000)
         #expect(waited <= LiveType.readBackFor + 1e-9 && waited >= LiveType.readBackFor - LiveType.readBackEvery - 1e-9)
         #expect(reads == Int((LiveType.readBackFor / LiveType.readBackEvery).rounded()) + 1)

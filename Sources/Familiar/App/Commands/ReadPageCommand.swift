@@ -23,6 +23,9 @@ enum ReadPageCommand {
         var wait: (TimeInterval) -> Void
         /// Reads a native app's focused window (an `--app` that isn't a browser). Nothing is held for it.
         var readWindow: (NSRunningApplication) -> PageSnapshot? = { PageReader.readWindow($0) }
+        /// The timing lines' clock and where they go (Timing): a test hands in its own.
+        var now: () -> TimeInterval = Timing.now
+        var note: (String) -> Void = Timing.line
 
         /// BrowserAccessibility is the main actor's; `run` runs off it, so the main run loop must be running.
         private static func onMain<T>(_ work: @MainActor () -> T) -> T {
@@ -38,7 +41,7 @@ enum ReadPageCommand {
             hold: { app in onMain { BrowserAccessibility.hold(app) } },
             nudge: { app in onMain { BrowserAccessibility.nudge(app) } },
             read: { PageReader.read($0) },
-            settle: { onMain { BrowserAccessibility.settle() } },
+            settle: { Timing.line("settle"); onMain { BrowserAccessibility.settle() } },
             wait: { Thread.sleep(forTimeInterval: $0) })
     }
 
@@ -63,12 +66,26 @@ enum ReadPageCommand {
     /// the page was read once with no time to build.
     static func readHeld(_ app: NSRunningApplication, with browser: Browser) -> (page: PageSnapshot?, fresh: Bool) {
         let fresh = browser.hold(app)
-        var page = browser.read(app)
-        guard fresh else { return (page, fresh) }
-        for _ in 0..<buildTries where page?.elements.isEmpty != false {
-            browser.wait(buildPause)
-            page = browser.read(app)
+        let start = browser.now()
+        var attempts = 0
+        // One timing line per read: when it began after the hold, how long it took, its inner walks and what it found.
+        func attempt() -> PageSnapshot? {
+            attempts += 1
+            let began = browser.now()
+            let page = browser.read(app)
+            let found = page.map { "walks=\($0.walks) elements=\($0.elements.count)" } ?? "page=none"
+            browser.note("attempt n=\(attempts) fresh=\(fresh) at_ms=\(Timing.ms(began - start))"
+                         + " read_ms=\(Timing.ms(browser.now() - began)) \(found)")
+            return page
         }
+        var page = attempt()
+        if fresh {
+            for _ in 0..<buildTries where page?.elements.isEmpty != false {
+                browser.wait(buildPause)
+                page = attempt()
+            }
+        }
+        browser.note("read fresh=\(fresh) attempts=\(attempts) total_ms=\(Timing.ms(browser.now() - start))")
         return (page, fresh)
     }
 

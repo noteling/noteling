@@ -70,28 +70,53 @@ final class BrowserHolds {
     /// build it again for a while if told right after, so a quick check followed by a tour would find nothing.
     private var goingOff: [pid_t: DispatchWorkItem] = [:]
 
-    init(flag: Flag, offDelay: TimeInterval) {
+    /// What a hold was, for the command line's timing lines: only `turnedOn` set the flag; `foreign` holds nothing.
+    enum Took: String { case turnedOn = "on", nested, reacquired, foreign }
+
+    /// The timing lines' clock and where they go (Timing); when each browser was turned on, for the on->off span.
+    private let now: () -> TimeInterval
+    private let note: (String) -> Void
+    private var onSince: [pid_t: TimeInterval] = [:]
+
+    init(flag: Flag, offDelay: TimeInterval, now: @escaping () -> TimeInterval = Timing.now,
+         note: @escaping (String) -> Void = Timing.line) {
         self.flag = flag
         self.offDelay = offDelay
+        self.now = now
+        self.note = note
+    }
+
+    /// `hold`, saying which case it was. A nested hold and one re-taken while going off hold it as truly as turning it
+    /// on does, but only turning it on costs the browser a new tree: a reader timing a page must tell them apart.
+    func take(_ pid: pid_t, name: String) -> Took {
+        if let count = holds[pid] {
+            holds[pid] = count + 1
+            note("hold pid=\(pid) took=\(Took.nested.rawValue)")
+            return .nested
+        }
+        if let off = goingOff.removeValue(forKey: pid) {   // still on from a moment ago: keep it on
+            off.cancel()
+            holds[pid] = 1
+            note("hold pid=\(pid) took=\(Took.reacquired.rawValue)")
+            return .reacquired
+        }
+        if flag.isOn(pid) {   // already on: not ours to turn off
+            note("hold pid=\(pid) took=\(Took.foreign.rawValue)")
+            return .foreign
+        }
+        let start = now()
+        flag.set(pid, true)
+        onSince[pid] = start
+        holds[pid] = 1
+        note("hold pid=\(pid) took=\(Took.turnedOn.rawValue) set_ms=\(Timing.ms(now() - start))")
+        Log.info("browser: page trees on for \(name)")
+        return .turnedOn
     }
 
     /// Turns the page trees on for `pid`; true when this call holds it (release it later), false when it was already
     /// on by someone else's say, so nothing here will turn it off.
     func hold(_ pid: pid_t, name: String) -> Bool {
-        if let count = holds[pid] {
-            holds[pid] = count + 1
-            return true
-        }
-        if let off = goingOff.removeValue(forKey: pid) {   // still on from a moment ago: keep it on
-            off.cancel()
-            holds[pid] = 1
-            return true
-        }
-        if flag.isOn(pid) { return false }   // already on: not ours to turn off
-        flag.set(pid, true)
-        holds[pid] = 1
-        Log.info("browser: page trees on for \(name)")
-        return true
+        take(pid, name: name) != .foreign
     }
 
     func nudge(_ pid: pid_t) {
@@ -115,7 +140,11 @@ final class BrowserHolds {
 
     private func turnOff(_ pid: pid_t) {
         goingOff.removeValue(forKey: pid)?.cancel()
+        let start = now()
         flag.set(pid, false)
+        let end = now()
+        note("flag off pid=\(pid) set_ms=\(Timing.ms(end - start))"
+             + (onSince.removeValue(forKey: pid).map { " span_ms=\(Timing.ms(end - $0))" } ?? ""))
         Log.info("browser: page trees back off for \(pid)")
     }
 }

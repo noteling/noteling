@@ -89,26 +89,31 @@ if CommandLine.arguments.contains("--record-synthetic") {
 } else if CommandLine.arguments.contains("--type") {
     // #278: set one named field's value through Accessibility, at most once, with optional --submit (Return), under
     // --click's tokens and guards. One JSON object and an exit code.
+    Timing.on = true   // 0.10.42: timing lines on stderr, for profiling
     Task.detached { exit(HeadlessClick.runType(CommandLine.arguments)) }
     RunLoop.main.run()
 } else if CommandLine.arguments.contains("--click-at") {
     // #283: the control at a point of a window capture, under --click's guards. One JSON object and an exit code.
+    Timing.on = true   // 0.10.42: timing lines on stderr, for profiling
     Task.detached { exit(HeadlessClick.runAt(CommandLine.arguments)) }
     RunLoop.main.run()
 } else if CommandLine.arguments.contains("--click") {
     // For a program that already has a person's approval (Synthetics screen_click): one named control on the front
     // browser page, `--prepare` (presses nothing) or `--fire` (AXPress at most once). One JSON object and an exit code.
+    Timing.on = true   // 0.10.42: timing lines on stderr, for profiling
     Task.detached { exit(HeadlessClick.run(CommandLine.arguments)) }
     RunLoop.main.run()
 } else if CommandLine.arguments.contains("--find")
             || (CommandLine.arguments.contains("--read-page") && CommandLine.arguments.contains("--json")) {
     // For a program: one JSON object and an exit code (HeadlessRead.Exit). Counts and the named control only, unless
     // `--full`; the human `--read-page` below is unchanged.
+    Timing.on = true   // 0.10.42: timing lines on stderr, for profiling
     Task.detached { exit(HeadlessRead.run(CommandLine.arguments)) }
     RunLoop.main.run()
 } else if CommandLine.arguments.contains("--read-page") {
     // What the page reader sees in the browser window nearest the front (ReadPageCommand). Off the main actor, which
     // the browser hold needs free, so the main run loop below must be running.
+    Timing.on = true
     Task.detached {
         exit(ReadPageCommand.run(CommandLine.arguments))
     }
