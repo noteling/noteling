@@ -115,11 +115,15 @@ enum HeadlessClick {
         var requireFront = false
         /// `--quiet-for`: seconds the person's input must have been still before `--fire` presses; nil never reads it.
         var quietFor: TimeInterval? = nil
+        /// `--click-at X,Y`: the point in window-capture pixels from the window's top-left; nil for a named click.
+        var at: CGPoint? = nil
+        /// `--window X,Y,W,H` with `--click-at`: the frame (points) the caller's capture was taken at.
+        var window: [Double]? = nil
 
         static func == (a: Ask, b: Ask) -> Bool {
             a.name == b.name && a.role == b.role && a.key == b.key && a.fire == b.fire && a.expect?.page == b.expect?.page
                 && a.expect?.hit == b.expect?.hit && a.namedApproval == b.namedApproval && a.requireFront == b.requireFront
-                && a.quietFor == b.quietFor
+                && a.quietFor == b.quietFor && a.at == b.at && a.window == b.window
         }
     }
 
@@ -227,6 +231,10 @@ enum HeadlessClick {
         var resolve: (NSRunningApplication, PageElement) -> (() -> Bool)?
         /// Seconds since the person last touched the mouse or keyboard (any event, whole session).
         var idle: () -> TimeInterval = { HeadlessClick.liveIdle() }
+        /// `--click-at`: what is at a point (screen points, top-left) in the app's window, and the press of it.
+        var hitTest: (NSRunningApplication, PageSnapshot, CGPoint) -> (Probe, (() -> Bool)?) = { _, _, _ in (.none, nil) }
+        /// `--click-at`: the backing scale of the screen showing most of a frame, for a browser page's read.
+        var scale: (CGRect) -> Double? = { PageReader.scale(of: $0) }
 
         static let live = Hands(
             browser: .live,
@@ -304,6 +312,23 @@ enum HeadlessClick {
         }
         return out(report)
     }
+}
+
+// MARK: - --click-at (#283)
+
+extension HeadlessClick {
+    /// What a hit-test at a point found.
+    enum Probe: Equatable { case none, notPressable, otherWindow, hit(PageElement) }
+
+    static func point(_ page: PageSnapshot, at: CGPoint) -> CGPoint? { nil }
+
+    static func decideAt(_ page: PageSnapshot, _ ask: Ask, probe: Probe?, front: Bool) -> (Report, PageElement?) {
+        (Report(ok: true, exit: 0), nil)
+    }
+
+    static func askAt(_ args: [String]) -> Result<Ask, Usage> { .failure(Usage(message: "stub")) }
+
+    static func runAt(_ args: [String], hands: Hands = .live, print say: (String) -> Void = { print($0) }) -> Int32 { 0 }
 }
 
 /// Keys of tokens `--fire` has pressed under, kept as one-way hashes, owner-only, for a week. Spending is one
