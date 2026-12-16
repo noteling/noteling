@@ -37,6 +37,11 @@ struct TypeFieldFilterTests {
         #expect(!r.ok && r.exit == 8 && r.reason == "not_a_field")
         let two = T.prepare(T.window([Self.label("Note"), T.field("AXButton", "Note", y: 340)]), "Note")
         #expect(!two.ok && two.exit == 8 && two.reason == "not_a_field")
+        // Mutant f03 (filter only when there are several hits): one hidden or disabled non-field is still not a field.
+        let hidden = T.prepare(T.window([T.field("AXStaticText", "Note", visible: false, y: 340)]), "Note")
+        #expect(hidden.exit == 8 && hidden.reason == "not_a_field")
+        let off = T.prepare(T.window([T.field("AXButton", "Note", enabled: false, y: 340)]), "Note")
+        #expect(off.exit == 8 && off.reason == "not_a_field")
     }
 
     @Test func aLabelledPasswordFieldIsStillForbidden() {
