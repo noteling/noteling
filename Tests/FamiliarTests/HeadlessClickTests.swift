@@ -216,6 +216,14 @@ struct HeadlessClickTests {
         #expect(runQuiet(["--quiet-for", "1.5"], idle: 1.4).0 == 10)
     }
 
+    @Test func fractionalSecondsCompareExactlyWithNoRounding() {
+        // 0.5 must stay 0.5: rounding up to 1 would refuse at idle 0.7, truncating to 0 would press at idle 0.3.
+        let busy = runQuiet(["--quiet-for", "0.5"], idle: 0.3)
+        #expect(busy.0 == 10 && busy.1.reason == "user_active" && busy.2.pressed == 0 && busy.2.spent == 0)
+        let quiet = runQuiet(["--quiet-for", "0.5"], idle: 0.7)
+        #expect(quiet.0 == 0 && quiet.1.pressed == true && quiet.2.pressed == 1 && quiet.2.spent == 1)
+    }
+
     @Test func withoutQuietForIdleIsNeverRead() {
         let (code, report, n, _) = runQuiet([], idle: 0)
         #expect(code == 0 && report.pressed == true && n.pressed == 1 && n.idleReads == 0)
@@ -237,6 +245,8 @@ struct HeadlessClickTests {
         ["--quiet-for", "-1"],
         ["--quiet-for", "nan"],
         ["--quiet-for", "inf"],
+        ["--quiet-for", "-inf"],
+        ["--quiet-for", "-0.5"],
     ])
     func quietForTakesAPositiveNumberOfSeconds(extra: [String]) {
         let (code, report, n, settles) = runQuiet(extra, idle: 9)

@@ -14,7 +14,7 @@ import Foundation
 /// (HMAC-SHA256 under the caller's per-request key T) that `--fire` compares, so a different page or a replaced
 /// control is refused without the caller ever learning the page's address or the control's page id.
 ///
-/// `--quiet-for SECONDS` (opt-in, `--fire` only): just before the token is spent and the control pressed, read how long
+/// `--quiet-for SECONDS` (opt-in, `--fire` only; SECONDS may be fractional, e.g. 0.5, compared unrounded): just before the token is spent and the control pressed, read how long
 /// the person's mouse and keyboard have been still; under SECONDS refuses "user_active" (exit 10) with the token unspent,
 /// so the caller may fire again once the person is idle. It can't close the gap entirely: input that comes during the
 /// token write and the Accessibility re-find that follow (local file I/O and AX calls) still lands before the press.
