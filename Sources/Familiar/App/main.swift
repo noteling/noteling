@@ -25,7 +25,7 @@ if CommandLine.arguments.contains("--probe-main-thread-diagnostics") {
 #endif
 
 if CommandLine.arguments == [CommandLine.arguments[0], "--session"] {
-    // 0.10.44 (#301): several headless commands, one per stdin line, under one browser hold, settled once on the way
+    // 0.10.45 (#301): several headless commands, one per stdin line, under one browser hold, settled once on the way
     // out (HeadlessSession). stdout is one JSON line per command; exit 0 at EOF, HeadlessSession.boundExit on a bound
     // or SIGINT/TERM/HUP.
     Timing.on = true

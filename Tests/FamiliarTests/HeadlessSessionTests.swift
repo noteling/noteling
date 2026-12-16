@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import Familiar
 
-/// `--session` (0.10.44, #301): one browser hold across find, prepare and fire in one process. A real BrowserHolds over
+/// `--session` (0.10.45, #301): one browser hold across find, prepare and fire in one process. A real BrowserHolds over
 /// a stand-in flag counts every time the browser is told, so "one hold" is what is checked, not what is assumed.
 @Suite @MainActor
 struct HeadlessSessionTests {

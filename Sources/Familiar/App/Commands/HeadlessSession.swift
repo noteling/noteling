@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-/// `--session` (0.10.44, #301): several headless commands in one process, under one browser hold.
+/// `--session` (0.10.45, #301): several headless commands in one process, under one browser hold.
 ///
 /// Each runner (`--find`, `--read-page --json`, `--click`, `--click-at`, `--type`) lets the browser go as it returns, so
 /// a find, a prepare and a fire made as three calls turned Chrome's page tree on and off three times and built it each
