@@ -57,6 +57,24 @@ struct AnyAppTests {
         #expect(read.elements.first { $0.label == "Far away" }?.visible == false)
     }
 
+    /// Web areas inside a native window are groups, not frames: a second web area doesn't open document 1, and a
+    /// control drawn outside its web area's frame but inside the window is still on screen.
+    @Test func webAreasInANativeWindowAreGroupsNotDocuments() {
+        let w = Self.frameA
+        let window = FakeNode("AXWindow", ["AXTitle": "Meet"], frame: w, [
+            FakeNode("AXWebArea", ["AXURL": "https://app.example/a"], frame: CGRect(x: w.minX, y: w.minY, width: 100, height: 50), [
+                FakeNode("AXButton", ["AXTitle": "Spill"], frame: CGRect(x: w.minX + 150, y: w.minY + 150, width: 40, height: 30)),
+            ]),
+            FakeNode("AXWebArea", ["AXURL": "https://app.example/b"], frame: CGRect(x: w.minX, y: w.minY + 200, width: 300, height: 100), [
+                FakeNode("AXButton", ["AXTitle": "Second"], frame: CGRect(x: w.minX + 10, y: w.minY + 210, width: 40, height: 30)),
+            ]),
+        ])
+        let read = PageWalk.readWindow(window: window, viewport: w)
+        #expect(read.documents.isEmpty)
+        #expect(read.elements.first { $0.label == "Second" }?.document == 0)
+        #expect(read.elements.first { $0.label == "Spill" }?.visible == true)
+    }
+
     @Test func theWindowReaderKeepsTheBudget() {
         var budget = PageWalk.Budget()
         budget.elements = 2
