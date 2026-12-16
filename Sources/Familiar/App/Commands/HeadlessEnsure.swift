@@ -3,7 +3,8 @@ import ApplicationServices
 import Foundation
 
 /// `--ensure baseline --profile zoom --json` and
-/// `--ensure muted|unmuted|left --profile zoom --json --token T --baseline B [--number-stdin] [--deadline SECONDS]`
+/// `--ensure muted|unmuted|left|audio_joined --profile zoom --json --token T --baseline B [--number-stdin] [--deadline SECONDS]`
+/// and `--ensure audio --profile zoom --json --baseline B` (read only, 0.10.44, #302)
 /// (0.10.43): one meeting control brought to a known state in one call, said done only when the new state was read
 /// back in the same meeting window. At most one press per call (`left`: "Leave", then its confirm step "Leave meeting"
 /// in the same call), under the token's one-use rule like `--click`. Nothing is retried.
@@ -30,7 +31,15 @@ enum HeadlessEnsure {
     /// How long after a baseline the first call may still bind a new meeting window.
     static let baselineFresh: TimeInterval = 180
 
-    enum State: String { case muted, unmuted, left }
+    enum State: String { case muted, unmuted, left, audio, audio_joined }
+
+    /// What `--ensure audio` reads (#302): audio not yet joined (one visible, enabled "join audio" control and no
+    /// mute/unmute control), joined (muted or unmuted, read by `audio`), or anything else.
+    enum AudioState: Equatable { case notJoined, joined(State), unknown
+        var name: String {
+            switch self { case .notJoined: "not_joined"; case .joined: "joined"; case .unknown: "unknown" }
+        }
+    }
 
     /// The Zoom profile (labels unverified).
     enum Zoom {
@@ -39,8 +48,9 @@ enum HeadlessEnsure {
         static let unmute = "unmute audio"
         static let leave = "leave"
         static let leaveConfirm = "leave meeting"
+        static let joinAudio = "join audio"
         /// A window holding any of these is a meeting window.
-        static let marks: Set<String> = [mute, unmute, leave, leaveConfirm, "end meeting for all"]
+        static let marks: Set<String> = [mute, unmute, leave, leaveConfirm, joinAudio, "end meeting for all"]
         static let numberPrefix = "meeting id"
     }
 
@@ -63,6 +73,8 @@ enum HeadlessEnsure {
         var reason: String?
         var state_before: String?
         var state_after: String?
+        /// Only from `--ensure audio` and `audio_joined`: not_joined, joined or unknown.
+        var audio_state: String?
         var pressed: Bool?
         /// "verified number" or "token-only".
         var binding: String?
@@ -125,6 +137,15 @@ enum HeadlessEnsure {
         return nil
     }
 
+    /// Both a "join audio" and a mute/unmute control is unknown, never joined.
+    static func audioState(_ w: Window) -> AudioState {
+        let join = controls(w, Zoom.joinAudio)
+        if join.isEmpty, let state = audio(w) { return .joined(state) }
+        let mutes = controls(w, Zoom.mute).count + controls(w, Zoom.unmute).count
+        if mutes == 0, join.count == 1, join[0].enabled { return .notJoined }
+        return .unknown
+    }
+
     static func digits(_ s: String?) -> String { String((s ?? "").filter(\.isASCII).filter(\.isNumber)) }
 
     static func shownNumber(_ w: Window) -> String? {
@@ -183,13 +204,18 @@ enum HeadlessEnsure {
         guard args.contains("--json") else { return bad("--ensure needs --json.") }
         var a = Ask()
         if state == "baseline" { a.baseline = true; return .success(a) }
-        guard let s = (state ?? nil).flatMap(State.init(rawValue:)) else { return bad("--ensure takes baseline, muted, unmuted or left.") }
+        guard let s = (state ?? nil).flatMap(State.init(rawValue:)) else {
+            return bad("--ensure takes baseline, muted, unmuted, left, audio or audio_joined.")
+        }
         a.state = s
-        guard let key = token ?? nil, HeadlessClick.isToken(key) else { return bad("--token takes 64 lowercase hex characters.") }
-        a.key = key
+        // `audio` only reads, so it spends nothing and needs no token; one given is checked but never spent.
+        if s != .audio || token != nil {
+            guard let key = token ?? nil, HeadlessClick.isToken(key) else { return bad("--token takes 64 lowercase hex characters.") }
+            a.key = key
+        }
         a.baselineToken = base ?? nil
         a.numberStdin = args.contains("--number-stdin")
-        a.deadline = s == .left ? 8 : 2
+        a.deadline = s == .left ? 8 : s == .audio_joined ? 5 : 2
         if let d = deadline ?? nil {
             guard let v = Double(d), v > 0, v <= 30 else { return bad("--deadline takes seconds, more than 0 and at most 30.") }
             a.deadline = v
@@ -326,6 +352,20 @@ enum HeadlessEnsure {
         // What to press first.
         let label: String
         switch ask.state {
+        case .audio, .audio_joined:
+            let read = audioState(bound)
+            report.audio_state = read.name
+            if case .joined(let state) = read {
+                report.ok = true; report.pressed = false; report.state_after = state.rawValue
+                return out()
+            }
+            if ask.state == .audio {
+                report.ok = true; report.pressed = false
+                return out()
+            }
+            guard read == .notJoined else { return fail(Exit.ambiguous.rawValue, "state_unknown") }
+            report.state_before = "not_joined"
+            label = Zoom.joinAudio
         case .muted, .unmuted:
             guard let before else { return fail(Exit.ambiguous.rawValue, "state_unknown") }
             if before == ask.state {
@@ -355,6 +395,8 @@ enum HeadlessEnsure {
             return w
         }
         guard let now = continuous(), controls(now, label).count == 1 else { return fail(Exit.bindingLost.rawValue, "binding_lost") }
+        // Audio joined on its own since the read: "Join Audio" is no longer the press that was decided.
+        if ask.state == .audio_joined, audioState(now) != .notJoined { return fail(Exit.ambiguous.rawValue, "state_changed") }
         guard hands.now() < end else { return fail(Exit.unknownOutcome.rawValue, "deadline") }
         guard let press = hands.press(copy, bound.id, control), press() else {
             return fail(HeadlessClick.Exit.pageChanged.rawValue, "control_changed")
@@ -366,6 +408,11 @@ enum HeadlessEnsure {
         while hands.now() < end {
             hands.wait(min(0.1, end.timeIntervalSince(hands.now())))
             switch ask.state {
+            case .audio, .audio_joined:
+                if let w = hands.windows(copy).first(where: { $0.id == bound.id }), case .joined(let state) = audioState(w) {
+                    report.ok = true; report.exit = 0; report.audio_state = "joined"; report.state_after = state.rawValue
+                    return out()
+                }
             case .muted, .unmuted:
                 if let w = hands.windows(copy).first(where: { $0.id == bound.id }), audio(w) == ask.state {
                     report.ok = true; report.exit = 0; report.state_after = ask.state.rawValue
