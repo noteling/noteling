@@ -86,6 +86,11 @@ if CommandLine.arguments.contains("--record-synthetic") {
         NSApp.run()
     }
     RunLoop.main.run()
+} else if CommandLine.arguments.contains("--ensure") {
+    // 0.10.43: one meeting control brought to a known state (Zoom profile, labels unverified until a consented
+    // probe), done only on a positive readback. One JSON object and an exit code (HeadlessEnsure.Exit).
+    Task.detached { exit(HeadlessEnsure.run(CommandLine.arguments)) }
+    RunLoop.main.run()
 } else if CommandLine.arguments.contains("--type") {
     // #278: set one named field's value through Accessibility, at most once, with optional --submit (Return), under
     // --click's tokens and guards. One JSON object and an exit code.
