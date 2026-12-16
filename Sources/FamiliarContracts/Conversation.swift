@@ -34,6 +34,57 @@ package struct ClaudeError: LocalizedError {
     package init(message: String) { self.message = message }
 }
 
+/// A turn the connection cut short before it finished (the tool limit, or no answer in time). Unlike other errors,
+/// the steps taken so far stay in `messages`, so the turn can be kept and continued (#306).
+package struct ConversationCut: LocalizedError {
+    package let ended: TurnEnd
+    package let message: String
+    package var errorDescription: String? { message }
+
+    package init(ended: TurnEnd, message: String) {
+        self.ended = ended
+        self.message = message
+    }
+}
+
+/// Tool steps in a conversation history, checked the way a provider checks a resent request (#306).
+package enum ToolHistory {
+    package static let interruptedText = "Interrupted: this step was cut off before it returned, so its outcome is unknown. Check the current state before repeating it."
+
+    /// Every assistant tool_use is answered by a tool_result in the very next (user) message, and every tool_result
+    /// answers a tool_use in the message just before it.
+    package static func isWellFormed(_ messages: [[String: Any]]) -> Bool {
+        var open: Set<String> = []
+        for message in messages {
+            let blocks = message["content"] as? [[String: Any]] ?? []
+            let role = message["role"] as? String
+            let answered = Set(blocks.filter { $0["type"] as? String == "tool_result" }.compactMap { $0["tool_use_id"] as? String })
+            if role == "user" {
+                guard answered == open else { return false }
+                open = []
+            } else {
+                guard open.isEmpty, answered.isEmpty else { return false }
+                open = Set(blocks.filter { $0["type"] as? String == "tool_use" }.compactMap { $0["id"] as? String })
+            }
+        }
+        return open.isEmpty
+    }
+
+    /// When the history ends with tool steps that never returned, answers each one as interrupted.
+    package static func closingInterrupted(_ messages: [[String: Any]]) -> [[String: Any]] {
+        guard let last = messages.last, last["role"] as? String == "assistant" else { return messages }
+        let uses = (last["content"] as? [[String: Any]] ?? []).filter { $0["type"] as? String == "tool_use" }
+        guard !uses.isEmpty else { return messages }
+        let results: [[String: Any]] = uses.map { use in
+            var block: [String: Any] = ["type": "tool_result", "tool_use_id": use["id"] as? String ?? "",
+                                        "content": interruptedText, "is_error": true]
+            if let toolset = use["toolset_name"] { block["toolset_name"] = toolset }
+            return block
+        }
+        return messages + [["role": "user", "content": results]]
+    }
+}
+
 package struct ClaudeReply {
     package let text: String
     package let inputTokens: Int

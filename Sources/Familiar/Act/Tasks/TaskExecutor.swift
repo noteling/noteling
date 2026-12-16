@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import FamiliarContracts
 import FamiliarRuntime
@@ -149,8 +150,16 @@ final class TaskExecution {
 
     /// Completion is explicit: a provider reply alone need not mean a valid
     /// ingestion result. The producer decides that before calling this method.
+    /// A reply's end, filed by how the turn ended and what this task's control saw (#268, #306): the person's Stop, a
+    /// refusal, a handback (latched failure, step limit, timeout), or a result.
+    func finish(reply text: String, ended: TurnEnd?, elapsed: TimeInterval) {
+        let (outcome, handback) = TaskHandback.end(ended: ended, stopped: receipt?.stopped == true, refusedBy: receipt?.refusedBy)
+        finish(outcome: outcome, text: text, elapsed: elapsed, handback: handback,
+               window: handback?.canKeepGoing == true ? receipt?.window : nil)
+    }
+
     func finish(outcome: BackgroundTaskOutcome, text: String, elapsed: TimeInterval,
-                caption: String? = nil) {
+                caption: String? = nil, handback: TaskHandback? = nil, window: CGWindowID? = nil) {
         guard !finished else { return }
         finished = true
         if ownsPresentation {
@@ -164,7 +173,7 @@ final class TaskExecution {
             if let caption { desktop.peek.caption = caption }
             desktop.peek.phase = outcome == .completed ? .done : .stopped
         }
-        desktop.tasks.finish(id: request.id, outcome: outcome, text: text, elapsed: elapsed)
+        desktop.tasks.finish(id: request.id, outcome: outcome, text: text, elapsed: elapsed, handback: handback, window: window)
         onFinish()
     }
 }

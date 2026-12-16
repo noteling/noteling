@@ -23,6 +23,8 @@ final class ActionLadder {
     var warningNoteLabels: [String] = []         // sticky warnings anchored on controls in this scene
     var pressRefusal: ((IrreversibleGuard.ElementInfo) -> String?)?
     var requestApproval: ((String) async -> BackgroundActionApproval.Decision)?
+    /// A guard refused a step or the person declined one (#306), in their words; the task then isn't offered Keep going.
+    var onRefused: ((String) -> Void)?
     /// Off: a guarded press is done without its approval, through borrowed input too (`ComputerController.asksFirst`).
     var asksFirst = true
     var viewportDirty = false                    // the human scrolled or resized since the model last looked
@@ -321,7 +323,10 @@ final class ActionLadder {
 
     /// Rung A for text fields: give the field keyboard focus. Nil when it did not take.
     private func focus(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo) async -> ToolResult? {
-        if case .forbidden(let why) = IrreversibleGuard.classifyType(into: info) { return .text("Not done: \(why).", isError: true) }
+        if case .forbidden(let why) = IrreversibleGuard.classifyType(into: info) {
+            onRefused?(TaskHandback.refusal(forbidden: why))
+            return .text("Not done: \(why).", isError: true)
+        }
         let before = await snapshot(element: el, cropAroundCG: nil)
         axSet(el, kAXFocusedAttribute, kCFBooleanTrue)
         ghost?.underline(rectCG: axFrame(el))
@@ -342,7 +347,10 @@ final class ActionLadder {
               let role = focus.info.role, Self.textRoles.contains(role) else { return typingNeedsFocus }
         let field = focus.element
         let info = focus.info
-        if case .forbidden(let why) = IrreversibleGuard.classifyType(into: info) { return .text("Not done: \(why). Noteling never types there.", isError: true) }
+        if case .forbidden(let why) = IrreversibleGuard.classifyType(into: info) {
+            onRefused?(TaskHandback.refusal(forbidden: why))
+            return .text("Not done: \(why). Noteling never types there.", isError: true)
+        }
         ghost?.underline(rectCG: axFrame(field))
         let expecting = ActionVerifier.Expectation.valueContains(String(text.prefix(24)))
         var inputWasPosted = false
@@ -427,7 +435,10 @@ final class ActionLadder {
     }
 
     private func key(_ combo: String, times: Int, hold: Double?) async -> ToolResult {
-        if case .forbidden(let why) = IrreversibleGuard.classifyKey(combo) { return .text("Not done: \(why). Noteling never does that in the background.", isError: true) }
+        if case .forbidden(let why) = IrreversibleGuard.classifyKey(combo) {
+            onRefused?(TaskHandback.refusal(forbidden: why))
+            return .text("Not done: \(why). Noteling never does that in the background.", isError: true)
+        }
         caption(hold == nil ? "Pressing \(combo)" : "Holding \(combo)")
         guard let (code, flags) = ComputerController.parseCombo(combo) else {
             if combo.count == 1 { return await type(combo) }
@@ -513,7 +524,9 @@ final class ActionLadder {
     private func guardPress(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo) async -> (blocked: ToolResult?, approval: PressApproval?) {
         switch IrreversibleGuard.classifyPress(info, inSheet: isInSheet(el), declared: declaredIrreversible, warningNoteLabels: warningNoteLabels) {
         case .safe: return (nil, nil)
-        case .forbidden(let why): return (.text("Not done: \(why). Noteling never does that in the background.", isError: true), nil)
+        case .forbidden(let why):
+            onRefused?(TaskHandback.refusal(forbidden: why))
+            return (.text("Not done: \(why). Noteling never does that in the background.", isError: true), nil)
         case .confirm(let label):
             guard let requestApproval else {
                 return (.text("Not pressed: “\(label)” needs approval in the background task screen, which is unavailable in this session.", isError: true), nil)
@@ -533,6 +546,7 @@ final class ActionLadder {
                 guard approvalStillValid(approval, element: el) else { return (staleApproval, nil) }
                 return (nil, approval)
             case .denied:
+                onRefused?(TaskHandback.refusal(declined: label))
                 return (.text("Not pressed: the user declined “\(label)”. Leave this action undone; do not request it again unless the user asks.", isError: true), nil)
             case .timedOut:
                 return (.text("Not pressed: approval for “\(label)” timed out. Leave this action undone.", isError: true), nil)

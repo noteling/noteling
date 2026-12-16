@@ -308,6 +308,59 @@ struct ClaudeCodeClientTests {
         try await fixture.assertProcessTerminated()
     }
 
+    /// #306: a timeout during a step keeps the steps taken and gives the cut-off step an "interrupted" result,
+    /// so the turn can be kept and resent by Keep going.
+    @Test
+    func testATimeoutMidStepIsACutWithTheStepAnsweredAsInterrupted() async throws {
+        let fixture = try FakeClaude(script: #"""
+        config_file = Path(args[args.index("--mcp-config") + 1])
+        server = json.loads(config_file.read_text())["mcpServers"]["noteling"]
+        bridge_env = os.environ.copy()
+        bridge_env.update(server.get("env", {}))
+        bridge = subprocess.Popen([server["command"], *server.get("args", [])], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=bridge_env)
+        def rpc(identifier, method, params):
+            bridge.stdin.write(json.dumps({"jsonrpc": "2.0", "id": identifier, "method": method, "params": params}) + "\n")
+            bridge.stdin.flush()
+            return json.loads(bridge.stdout.readline())
+        rpc(1, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                               "clientInfo": {"name": "test-cli", "version": "1"}})
+        rpc(2, "tools/call", {"name": "quick", "arguments": {}})
+        rpc(3, "tools/call", {"name": "slow", "arguments": {}})
+        time.sleep(30)
+        """#)
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        client.requestTimeout = 3
+        let definitions: [[String: Any]] = [
+            ["name": "quick", "description": "Quick.", "input_schema": ["type": "object", "properties": [:]]],
+            ["name": "slow", "description": "Slow.", "input_schema": ["type": "object", "properties": [:]]],
+        ]
+        var messages: [[String: Any]] = [["role": "user", "content": "Do it."]]
+        do {
+            _ = try await client.converse(system: "Test", tools: definitions, messages: &messages, executor: { name, _, _ in
+                if name == "slow" { try? await Task.sleep(nanoseconds: 30_000_000_000) }
+                return .text("ok")
+            }, onStatus: { _ in })
+            Issue.record("A timed out process must not succeed")
+        } catch let cut as ConversationCut {
+            #expect(cut.ended.kind == .timeout)
+            #expect(cut.ended.calls == 2)
+        } catch {
+            Issue.record("Expected a cut, got \(error)")
+        }
+        let blocks = messages.compactMap { $0["content"] as? [[String: Any]] }.flatMap { $0 }
+        #expect(blocks.filter { $0["type"] as? String == "tool_use" }.count == 2)
+        let results = blocks.filter { $0["type"] as? String == "tool_result" }
+        #expect(results.count == 2)
+        #expect(results.last?["is_error"] as? Bool == true)
+        #expect((results.last?["content"] as? String)?.lowercased().contains("interrupted") == true)
+        #expect(messages.last?["role"] as? String == "user")
+        #expect(ToolHistory.isWellFormed(messages))
+        try fixture.assertWorkingDirectoryRemoved()
+        try await fixture.assertProcessTerminated()
+    }
+
     @Test
     func testCLIStructuredErrorIsNotMistakenForAnAnswer() async throws {
         let fixture = try FakeClaude(script: #"""

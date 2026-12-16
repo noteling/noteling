@@ -2,13 +2,15 @@ import AppKit
 import Combine
 
 enum BackgroundTaskOutcome: Equatable {
-    case completed, stopped, failed
+    /// handedBack (#306): it stopped partway for a reason Keep going can carry on from (`TaskHandback`).
+    case completed, stopped, failed, handedBack
 
     var label: String {
         switch self {
         case .completed: return "Result ready"
         case .stopped: return "Stopped"
         case .failed: return "Couldn’t finish"
+        case .handedBack: return "Stopped partway"
         }
     }
 }
@@ -33,6 +35,10 @@ struct BackgroundTaskRecord: Identifiable {
     let windowTitle: String
     let step: Int
     let caption: String
+    /// Where it stopped and whether Keep going is offered, when it didn't finish (#306).
+    var handback: TaskHandback? = nil
+    /// The window it worked in, for Keep going.
+    var window: CGWindowID? = nil
 
     var metaLine: String {
         var parts = [appName, windowTitle].filter { !$0.isEmpty }
@@ -47,6 +53,7 @@ struct BackgroundTaskRecord: Identifiable {
         case .completed: how = "Done in the background"
         case .stopped: how = "Stopped in the background"
         case .failed: how = "Couldn't finish in the background"
+        case .handedBack: how = "Stopped partway in the background"
         }
         let seconds = Int(elapsed.rounded())
         let took = seconds < 60 ? "\(seconds) s" : "\(seconds / 60) min \(seconds % 60) s"
@@ -54,7 +61,10 @@ struct BackgroundTaskRecord: Identifiable {
     }
 
     /// For the chat (`TaskReport`, the door between the task window and the pad).
-    var report: TaskReport { TaskReport(id: id, title: title, text: text.isEmpty ? outcome.label : text, line: chatLine, image: frame) }
+    var report: TaskReport {
+        TaskReport(id: id, title: title, text: text.isEmpty ? outcome.label : text, line: chatLine, image: frame,
+                   canKeepGoing: handback?.canKeepGoing == true, window: window)
+    }
 }
 
 /// Presentation and results for execution are independent of the conversation that started the task.
@@ -73,6 +83,8 @@ struct BackgroundTaskRecord: Identifiable {
 
     /// Chat about it: the chat opens on this task's result, to follow up there.
     var onChatAbout: ((TaskReport) -> Void)?
+    /// Keep going (#306): continue a handed-back task in its conversation. False when that conversation is gone.
+    var onKeepGoing: ((TaskReport) -> Bool)?
 
     /// A transient user intent, separate from visibility. Automatic progress and approvals never emit it.
     var explicitOpenRequests: AnyPublisher<Void, Never> { explicitOpen.eraseToAnyPublisher() }
@@ -115,13 +127,14 @@ struct BackgroundTaskRecord: Identifiable {
         isVisible = true
     }
 
-    func finish(id: UUID, outcome: BackgroundTaskOutcome, text: String, elapsed: TimeInterval) {
+    func finish(id: UUID, outcome: BackgroundTaskOutcome, text: String, elapsed: TimeInterval, handback: TaskHandback? = nil,
+                window: CGWindowID? = nil) {
         guard let task = activeTask, task.id == id else { return }
         let record = BackgroundTaskRecord(
             id: task.id, title: task.title, outcome: outcome, text: text,
             startedAt: task.startedAt, finishedAt: Date(), elapsed: max(0, elapsed),
             frame: thumbnail(feed.frame), appName: feed.appName, windowTitle: feed.windowTitle,
-            step: feed.step, caption: feed.caption
+            step: feed.step, caption: feed.caption, handback: handback, window: window
         )
         history.insert(record, at: 0)
         if history.count > historyLimit { history.removeLast(history.count - historyLimit) }

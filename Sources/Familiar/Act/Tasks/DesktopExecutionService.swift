@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import FamiliarContracts
 import FamiliarRuntime
@@ -10,6 +11,10 @@ final class DesktopExecutionService {
         let steps: Int
         let appName: String
         let stopped: Bool
+        /// The first step a guard refused or the person declined, in their words (#306).
+        var refusedBy: String? = nil
+        /// The window it worked in (#306: Keep going carries on there).
+        var window: CGWindowID? = nil
     }
 
     let peek: PeekFeed
@@ -37,6 +42,8 @@ final class DesktopExecutionService {
                  title: String = "Background task",
                  systemExtra: String = "",
                  resolveFrontmost: Bool = true,
+                 keepGoing: Bool = false,
+                 keepGoingWindow: CGWindowID? = nil,
                  facts: String? = nil,
                  additionalRoutes: [ToolRoute] = [],
                  recall: Recall? = nil,
@@ -59,7 +66,14 @@ final class DesktopExecutionService {
         control.declaredIrreversible = registry.select(for: context).active.flatMap(\.irreversible)
         control.warningNoteLabels = registry.notes(for: context).filter(\.isWarning).compactMap(\.anchor.label)
         var laneNote = ""
-        if background, target == nil, resolveFrontmost {
+        if background, target == nil, keepGoing {
+            // Keep going (#306) carries on in the task's own window, never whichever is in front when the person taps.
+            if let keepGoingWindow, case .success(let target) = await TargetWindow.resolve(windowID: keepGoingWindow) {
+                control.target = target
+            } else {
+                laneNote = Self.keepGoingWindowGone
+            }
+        } else if background, target == nil, resolveFrontmost {
             switch await TargetWindow.resolveFrontmost() {
             case .success(let target): control.target = target
             case .failure(let error):
@@ -81,6 +95,8 @@ final class DesktopExecutionService {
         tasks.start(id: owner, title: requestTitle)
     }
 
+    static let keepGoingWindowGone = "\n\nThis continues an earlier task, but the window it worked in is gone. No window has been selected. Call target_window to list windows and choose the one the task needs. Never infer it from the person's current foreground window. If it is unclear, stop and explain what is missing."
+
     func stop(id: UUID) {
         guard owner == id else { return }
         control.stop(reason: "you asked")
@@ -89,7 +105,8 @@ final class DesktopExecutionService {
     /// Capture the receipt before `end` releases the ladder, and release ownership only after cleanup.
     func finish(id: UUID) -> Receipt? {
         guard owner == id else { return nil }
-        let receipt = control.summary.map { Receipt(steps: $0.steps, appName: $0.appName, stopped: control.stopped) }
+        let receipt = control.summary.map { Receipt(steps: $0.steps, appName: $0.appName, stopped: control.stopped, refusedBy: control.refusedBy,
+                                                         window: control.ladder?.target.cgWindowID) }
         control.end()
         control.pressRefusal = nil
         if let lease { activities.release(lease) }
