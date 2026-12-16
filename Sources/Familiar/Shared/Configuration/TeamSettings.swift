@@ -278,10 +278,19 @@ enum SetupClaudeFile {
         object["name"] = name
         let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        // Owner-only from the moment it exists (it can carry a gateway's headers), whatever the umask: a sibling is
+        // opened with mode 0600 (a umask can only take bits away), written, then renamed over the old one.
         let url = file(home: home)
-        try data.write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        let tmp = url.appendingPathExtension("tmp-\(UUID().uuidString)")
+        let failed = TeamSettingsError("Couldn't write \(url.lastPathComponent).")
+        let fd = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, ownerOnlyMode)
+        guard fd >= 0 else { throw failed }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do { try handle.write(contentsOf: data); try handle.close() } catch { try? FileManager.default.removeItem(at: tmp); throw failed }
+        guard rename(tmp.path, url.path) == 0 else { try? FileManager.default.removeItem(at: tmp); throw failed }
     }
+
+    static let ownerOnlyMode: mode_t = 0o600
 
     /// What it sets, read as a team's `noteling.json` `claude` block is; nil when there is none or it can't be used.
     static func load(home: URL) -> TeamSettings? {
