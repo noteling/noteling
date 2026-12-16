@@ -78,6 +78,8 @@ struct PageSnapshot {
     var window: WindowKey? = nil
     /// The backing scale of the screen the window is on, for a native window's read.
     var scale: Double? = nil
+    /// How many walks this read took: more than one when a browser page read empty and was walked again.
+    var walks = 1
 
     var url: String? { documents.first?.url }
     var key: PageKey? { PageKey.of(documents) }

@@ -70,10 +70,16 @@ final class BrowserHolds {
     /// build it again for a while if told right after, so a quick check followed by a tour would find nothing.
     private var goingOff: [pid_t: DispatchWorkItem] = [:]
 
-    init(flag: Flag, offDelay: TimeInterval) {
+    /// What a hold was, for the command line's timing lines: only `turnedOn` set the flag; `foreign` holds nothing.
+    enum Took: String { case turnedOn = "on", nested, reacquired, foreign }
+
+    init(flag: Flag, offDelay: TimeInterval, now: @escaping () -> TimeInterval = Timing.now,
+         note: @escaping (String) -> Void = Timing.line) {
         self.flag = flag
         self.offDelay = offDelay
     }
+
+    func take(_ pid: pid_t, name: String) -> Took { .turnedOn }
 
     /// Turns the page trees on for `pid`; true when this call holds it (release it later), false when it was already
     /// on by someone else's say, so nothing here will turn it off.

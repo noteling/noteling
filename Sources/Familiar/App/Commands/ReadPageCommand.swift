@@ -23,6 +23,9 @@ enum ReadPageCommand {
         var wait: (TimeInterval) -> Void
         /// Reads a native app's focused window (an `--app` that isn't a browser). Nothing is held for it.
         var readWindow: (NSRunningApplication) -> PageSnapshot? = { PageReader.readWindow($0) }
+        /// The timing lines' clock and where they go (Timing): a test hands in its own.
+        var now: () -> TimeInterval = Timing.now
+        var note: (String) -> Void = Timing.line
 
         /// BrowserAccessibility is the main actor's; `run` runs off it, so the main run loop must be running.
         private static func onMain<T>(_ work: @MainActor () -> T) -> T {
