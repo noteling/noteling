@@ -109,6 +109,7 @@ enum HeadlessSession {
     static func end(_ reason: String, commands: Int, browser: HeadlessRead.Browser, note: (String) -> Void) -> Int32 {
         note("session end reason=\(reason) commands=\(commands)")
         browser.settle()
+        Log.flush()   // the process exits next: without this the reason line (and settle's) can be lost
         return reason == "eof" ? 0 : boundExit
     }
 
