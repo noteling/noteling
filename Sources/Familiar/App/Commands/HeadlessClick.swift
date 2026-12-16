@@ -195,12 +195,20 @@ enum HeadlessClick {
         var spend: (String) -> Bool
         /// Re-finds the control in `app`, re-checks it is still that control and enabled, and AXPresses it once.
         var press: (NSRunningApplication, PageElement) -> Bool
+        /// Seconds since the person last touched the mouse or keyboard (any event, whole session).
+        var idle: () -> TimeInterval = { HeadlessClick.liveIdle() }
 
         static let live = Hands(
             browser: .live,
             isFront: { NSWorkspace.shared.frontmostApplication?.processIdentifier == $0.processIdentifier },
             spend: { UsedTokens.spend($0) },
-            press: { LivePress.press($0, $1) })
+            press: { LivePress.press($0, $1) },
+            idle: { HeadlessClick.liveIdle() })
+    }
+
+    /// The same reading ComputerControl.waitForPause makes before it borrows the mouse.
+    static func liveIdle() -> TimeInterval {
+        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
     }
 
     static func json(_ report: Report) -> String {
