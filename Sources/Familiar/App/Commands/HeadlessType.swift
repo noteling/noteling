@@ -49,7 +49,12 @@ extension HeadlessClick {
     }
 
     /// A click's hit token under the type's own prefix: a named click's tokens never fire a type, nor the reverse.
-    static func typeHitToken(_ e: PageElement, key: String) -> String { mac(key, "type-hit|" + hitToken(e, key: key)) }
+    static func typeHitToken(_ e: PageElement, key: String, roleOnly: Bool = false) -> String {
+        mac(key, (roleOnly ? "type-hit|role-only|count=1|" : "type-hit|") + hitToken(e, key: key))
+    }
+
+    /// `--type --role R` with no `--into` (#287): the one unnamed field of role R.
+    static func roleOnly(_ ask: Ask) -> Bool { ask.name.isEmpty && NoteAnchor.norm(ask.role) != nil }
 
     /// Everything `--type --prepare` reports, and for `--fire` whether it may type: the report so far and the one field
     /// (nil when it must not). Pure.
@@ -65,13 +70,48 @@ extension HeadlessClick {
         }
         if ask.fire, let expect = ask.expect, expect.page != pageToken { return refuse(Exit.pageChanged.rawValue, "page_changed") }
         if ask.fire, page.window != nil, page.windowMoved { return refuse(Exit.pageChanged.rawValue, "window_moved") }
-        let hits = exact(ask.name, role: ask.role, in: page)
-        let found = HeadlessRead.find(ask.name, role: ask.role, in: page)
-        report.find = found.match == "exact" ? found
-            : HeadlessRead.Found(name: ask.name, role: ask.role, match: found.match, count: found.count,
-                                 unique: found.unique, visible: found.visible, hits: [])
+        var roleHits: [PageElement] = []
+        if roleOnly(ask) {
+            // #287: no --into. Every element of the role across the whole read counts, named or not, on screen or not;
+            // only exactly one, unnamed, is typed into. Never the first of several.
+            let all = page.elements.filter { HeadlessRead.roleFits(ask.role, $0) }
+            let fields = all.filter(isField)
+            let of = fields.isEmpty ? all : fields
+            roleHits = of
+            report.find = HeadlessRead.Found(
+                name: "", role: ask.role, match: of.isEmpty ? "none" : "exact", count: of.count, unique: of.count == 1,
+                visible: of.filter(\.visible).count,
+                hits: of.map { e in HeadlessRead.Hit(role: e.role, kind: e.kind, label: e.label, visible: e.visible,
+                                                     enabled: e.enabled,
+                                                     frame: e.frame.map { [$0.minX, $0.minY, $0.width, $0.height].map(Double.init) }) })
+            if page.truncated || page.loading { return refuse(HeadlessRead.Exit.partial.rawValue, "partial") }
+            if fields.isEmpty, !all.isEmpty {
+                return refuse(ask.fire ? Exit.pageChanged.rawValue : Exit.notUniqueOrNotExact.rawValue,
+                              ask.fire ? "control_changed" : "not_a_field")
+            }
+            if of.isEmpty {
+                return refuse(ask.fire ? Exit.pageChanged.rawValue : HeadlessRead.Exit.notFound.rawValue,
+                              ask.fire ? "control_changed" : "not_found")
+            }
+            if of.count > 1 {
+                return refuse(ask.fire ? Exit.pageChanged.rawValue : Exit.notUniqueOrNotExact.rawValue,
+                              ask.fire ? "control_changed" : "not_unique")
+            }
+            if isField(of[0]), NoteAnchor.norm(of[0].label) != nil {
+                if ask.fire { return refuse(Exit.pageChanged.rawValue, "control_changed") }
+                report.error = "That field has a name: use --into NAME."
+                return refuse(Exit.notUniqueOrNotExact.rawValue, "named_field")
+            }
+        }
+        let hits = roleOnly(ask) ? roleHits : exact(ask.name, role: ask.role, in: page)
+        if !roleOnly(ask) {
+            let found = HeadlessRead.find(ask.name, role: ask.role, in: page)
+            report.find = found.match == "exact" ? found
+                : HeadlessRead.Found(name: ask.name, role: ask.role, match: found.match, count: found.count,
+                                     unique: found.unique, visible: found.visible, hits: [])
+        }
         if hits.isEmpty {
-            if found.match == "alike" { return refuse(Exit.notUniqueOrNotExact.rawValue, "not_exact") }
+            if report.find?.match == "alike" { return refuse(Exit.notUniqueOrNotExact.rawValue, "not_exact") }
             return refuse((page.loading || page.truncated ? HeadlessRead.Exit.partial : HeadlessRead.Exit.notFound).rawValue,
                           "not_found")
         }
@@ -84,7 +124,7 @@ extension HeadlessClick {
             report.guard = "forbidden"
             return refuse(Exit.guardRefused.rawValue, "guard_forbidden")
         }
-        let hitToken = typeHitToken(hit, key: ask.key)
+        let hitToken = typeHitToken(hit, key: ask.key, roleOnly: roleOnly(ask))
         report.page_token = pageToken
         report.hit_token = hitToken
         if page.sheet != nil {
@@ -119,14 +159,23 @@ extension HeadlessClick {
             return .failure(Usage(message: "Give one of --click, --click-at and --type."))
         }
         guard let text = text ?? nil, !text.isEmpty else { return .failure(Usage(message: "--type needs the text to type.")) }
-        guard let into = into ?? nil, NoteAnchor.norm(into) != nil else {
-            return .failure(Usage(message: "--type needs --into NAME: the field's exact name."))
+        let name: String
+        if let into {
+            guard let into, NoteAnchor.norm(into) != nil else {
+                return .failure(Usage(message: "--type needs --into NAME: the field's exact name."))
+            }
+            name = into
+        } else {
+            guard NoteAnchor.norm(role ?? nil) != nil else {
+                return .failure(Usage(message: "--type needs --into NAME, or --role R for the one unnamed field of that role."))
+            }
+            name = ""
         }
         let prepare = args.contains("--prepare"), fire = args.contains("--fire")
         guard prepare != fire else { return .failure(Usage(message: "Give exactly one of --prepare and --fire.")) }
         guard args.contains("--json") else { return .failure(Usage(message: "--type speaks JSON only: add --json.")) }
         guard let key = token ?? nil, isToken(key) else { return .failure(Usage(message: "--token takes 64 lowercase hex characters.")) }
-        var ask = Ask(name: into, role: role ?? nil, key: key, fire: fire, namedApproval: named ?? nil,
+        var ask = Ask(name: name, role: role ?? nil, key: key, fire: fire, namedApproval: named ?? nil,
                       requireFront: args.contains("--require-front"))
         ask.text = text
         ask.submit = args.contains("--submit")

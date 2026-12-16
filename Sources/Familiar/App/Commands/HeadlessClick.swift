@@ -127,7 +127,7 @@ enum HeadlessClick {
         var at: CGPoint? = nil
         /// `--window X,Y,W,H` with `--click-at`: the frame (points) the caller's capture was taken at.
         var window: [Double]? = nil
-        /// `--type TEXT`: what to set the field named `name` (`--into`) to; nil for a click.
+        /// `--type TEXT`: what to set the field named `name` (`--into`) to; nil for a click. `name` is "" for `--role R` alone (#287).
         var text: String? = nil
         /// `--type ... --submit`: press Return once after a verified type.
         var submit = false
