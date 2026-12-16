@@ -421,9 +421,14 @@ tools from GitHub → Import setup file…**) links the team's tools and saves t
  "tools_repo": {"url": "https://github.example.com/team/tools", "token": "github_pat_…", "branch": "main"},
  "secrets": {"SHOP_API_KEY": "…"}}
 ```
-- It can set only the team tools' address, token and branch, and secrets for tool packs. Anything else in the file is
-  listed as not used and never applied; the Claude connection comes from the team's `noteling.json` as for anyone
-  linked by hand. The repository's token goes under `tools_repo`, never among the secrets.
+- It can set only the team tools' address, token and branch, secrets for tool packs, and a `claude` block (#273). Anything
+  else in the file is listed as not used and never applied; `packs` is refused, since a setup file never brings code
+  (#41). The repository's token goes under `tools_repo`, never among the secrets.
+- Its `claude` block is read by `TeamSettings.parse`, as a `noteling.json` one is, and kept as written in
+  `~/.noteling/setup-claude.json` (owner-only, `SetupClaudeFile`), never in config.json. `TeamSettingsFile.load` uses it
+  when the linked copy sets no `claude` block (`fromSetupFile`), so it is the same team layer and `Config.applying` is
+  the one precedence rule; a linked `claude` block replaces it whole. A later setup file with a block replaces it, one
+  without leaves it; unlinking leaves it; Settings' **Stop using** deletes it (`LinkedToolsUpdater.stopUsingSetupClaude`).
 - Noteling first says what it will do (the repository, whether it replaces the team tools linked now, the names of the
   secrets, never their values) and applies it only on **Set up**. Then it checks the repository right away and says how
   it went: what is linked, how many tool packs and team jobs came with it, with **Open Jobs**; or why it isn't linked

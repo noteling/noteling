@@ -99,6 +99,11 @@ final class SettingsModel: ObservableObject {
     enum TeamField: CaseIterable { case connection, gateway, model, effort }
 
     static let teamNote = "Your team's tools set this. Unlink them to use your own."
+    static let setupNote = "Your setup file sets this. Choose Stop using to use your own."
+
+    /// The team layer in effect is a setup file's `claude` block (`SetupClaudeFile`), which Stop using removes.
+    @Published private(set) var teamFromSetupFile = false
+    var showsStopUsing: Bool { teamFromSetupFile && teamClaude != nil }
 
     func teamSets(_ field: TeamField) -> Bool {
         guard let claude = teamClaude else { return false }
@@ -113,8 +118,9 @@ final class SettingsModel: ObservableObject {
     var teamNoteText: String? {
         switch TeamField.allCases.filter(teamSets).count {
         case 0: return nil
-        case 1: return Self.teamNote
-        default: return "Your team's tools set these. Unlink them to use your own."
+        case 1: return teamFromSetupFile ? Self.setupNote : Self.teamNote
+        default: return teamFromSetupFile ? "Your setup file sets these. Choose Stop using to use your own."
+                                          : "Your team's tools set these. Unlink them to use your own."
         }
     }
 
@@ -123,7 +129,7 @@ final class SettingsModel: ObservableObject {
         guard let claude = teamClaude else { return nil }
         var parts = ["Claude" + (claude.host.map { " through \($0)" } ?? "")]
         if let model = claude.model { parts.append("model \(model)") }
-        parts.append("set by your team's tools")
+        parts.append(teamFromSetupFile ? "from your setup file" : "set by your team's tools")
         return parts.joined(separator: " · ")
     }
 
@@ -175,8 +181,9 @@ final class SettingsModel: ObservableObject {
 
     /// Shows what the team's tools set, now or after an update while Settings is open. Fields the team stops
     /// setting show your own saved values again.
-    func applyTeam(_ next: TeamSettings?) {
+    func applyTeam(_ next: TeamSettings?, fromSetupFile: Bool = false) {
         team = next
+        teamFromSetupFile = fromSetupFile && next != nil
         let own = loadedConfig, claude = teamClaude
         connectionMode = claude?.baseURL != nil ? "api" : (own.connectionMode == "claudeCode" ? "claudeCode" : "api")
         apiBaseURL = claude?.baseURL ?? own.apiBaseURL
@@ -217,7 +224,7 @@ final class SettingsModel: ObservableObject {
     }
 
     /// `jobs` are the jobs kept as folders: the secrets their job.json `requires` get fields here too, as the packs' do.
-    func load(config: Config, packs: [ToolPack], team: TeamSettings? = nil, jobs: [FolderJob] = []) {
+    func load(config: Config, packs: [ToolPack], team: TeamSettings? = nil, teamFromSetupFile fromSetup: Bool = false, jobs: [FolderJob] = []) {
         loading = true
         defer { loading = false }
         loadedConfig = config
@@ -265,7 +272,7 @@ final class SettingsModel: ObservableObject {
             return (key, value)
         })
         packSecrets = []
-        applyTeam(team)
+        applyTeam(team, fromSetupFile: fromSetup)
         message = ""
         if !watchingScriptFailures {
             watchingScriptFailures = true
@@ -387,7 +394,14 @@ struct SettingsView: View {
             Section("Claude") {
                 if let line = model.teamLine {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(line).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(line).font(.callout).fixedSize(horizontal: false, vertical: true)
+                            if model.showsStopUsing, let linkedTools {
+                                Spacer()
+                                Button("Stop using") { linkedTools.stopUsingSetupClaude() }
+                                    .help("Stop using the Claude settings from your setup file. Your own come back.")
+                            }
+                        }
                         if let privacy = model.teamPrivacyLine {
                             Text(privacy).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
@@ -548,7 +562,8 @@ private struct LinkedToolsRow: View {
                             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
                     if let problem = updater.team.problem {
-                        Text(problem + (updater.team.fromEarlierFile ? " The team's earlier settings stay in effect." : " Your own Claude settings are in use."))
+                        Text(problem + (updater.team.fromEarlierFile ? " The team's earlier settings stay in effect."
+                                    : updater.team.fromSetupFile ? " Your setup file's Claude settings are in use." : " Your own Claude settings are in use."))
                             .font(.caption).foregroundStyle(.orange).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
                     if !updater.team.fromEarlierFile, let ignored = updater.team.settings?.ignored, !ignored.isEmpty {
@@ -602,10 +617,10 @@ final class SettingsWindowController {
 
     func show(config: Config, packs: [ToolPack], jobs: [FolderJob] = [], linkedTools: LinkedToolsUpdater? = nil, onSave: @escaping () -> Void,
               onOpenTools: @escaping () -> Void, onReloadTools: @escaping () -> Void, onAboutYou: (() -> Void)? = nil) {
-        model.load(config: config, packs: packs, team: linkedTools?.team.settings, jobs: jobs)
+        model.load(config: config, packs: packs, team: linkedTools?.team.settings, teamFromSetupFile: linkedTools?.team.fromSetupFile ?? false, jobs: jobs)
         if teamChanges == nil, let linkedTools {   // an update while Settings is open, such as right after linking
             teamChanges = linkedTools.$team.dropFirst().removeDuplicates().receive(on: RunLoop.main)
-                .sink { [weak self] state in self?.model.applyTeam(state.settings) }
+                .sink { [weak self] state in self?.model.applyTeam(state.settings, fromSetupFile: state.fromSetupFile) }
         }
         if window == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 720), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)

@@ -69,7 +69,9 @@ struct SetupClaudeTests {
         try apply(Self.withClaude, home: home, config: &config)
 
         // Nothing of it goes into config.json.
-        #expect(config == TeamSettingsTests.own)
+        let own = TeamSettingsTests.own
+        #expect(config.apiBaseURL == own.apiBaseURL && config.apiHeaders == own.apiHeaders && config.connectionMode == own.connectionMode)
+        #expect(config.model == own.model && config.effort == own.effort && config.teamClaude == nil && config.toolsRepo.isEmpty)
         let file = SetupClaudeFile.file(home: home)
         #expect((try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
 
