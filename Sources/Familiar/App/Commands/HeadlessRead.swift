@@ -44,6 +44,8 @@ enum HeadlessRead {
         var visible: Bool
         var enabled: Bool
         var frame: [Double]?
+        /// A checkbox's state (`PageElement.checked`); left out when unknown.
+        var checked: Bool? = nil
     }
 
     /// The page as the hint rules see a control's name: the same name ("exact"), the same control on another page of

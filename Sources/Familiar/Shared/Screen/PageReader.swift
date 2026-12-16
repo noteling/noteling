@@ -28,6 +28,9 @@ struct PageElement: Equatable, Codable {
     /// The Accessibility subrole, such as AXCloseButton: what the irreversible-action guard tells a window's own
     /// close, minimise, zoom and full-screen buttons by. Nil when the element gives none.
     var subrole: String? = nil
+    /// A checkbox's (or switch's) state: AXValue 1 true, 0 false. Nil when mixed, unreadable or not a checkbox; never
+    /// false for "don't know".
+    var checked: Bool? = nil
 }
 
 /// Which window of an app a read of a native window (not a browser page) was of: what its page token is made from,

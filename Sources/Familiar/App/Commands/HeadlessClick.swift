@@ -48,6 +48,8 @@ enum HeadlessClick {
         var had_value: Bool?
         /// `--type --submit`: Return was posted to the app. Not proof that anything was sent.
         var submitted: Bool?
+        /// `--click --fire` on a checkbox: its state read back after the press; left out when unknown or gone.
+        var checked: Bool?
     }
 
     // MARK: - Tokens
