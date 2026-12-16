@@ -40,6 +40,14 @@ enum HeadlessClick {
         var hit_token: String?
         var pressed: Bool?
         var changed: Bool?
+        /// `--type`: the field's value was set and read back equal (never the text itself).
+        var typed: Bool?
+        /// `--type`: how many characters (Unicode scalars) were typed.
+        var typed_chars: Int?
+        /// `--type`: the field wasn't empty before (never what was in it).
+        var had_value: Bool?
+        /// `--type --submit`: Return was posted to the app. Not proof that anything was sent.
+        var submitted: Bool?
     }
 
     // MARK: - Tokens
@@ -119,11 +127,15 @@ enum HeadlessClick {
         var at: CGPoint? = nil
         /// `--window X,Y,W,H` with `--click-at`: the frame (points) the caller's capture was taken at.
         var window: [Double]? = nil
+        /// `--type TEXT`: what to set the field named `name` (`--into`) to; nil for a click.
+        var text: String? = nil
+        /// `--type ... --submit`: press Return once after a verified type.
+        var submit = false
 
         static func == (a: Ask, b: Ask) -> Bool {
             a.name == b.name && a.role == b.role && a.key == b.key && a.fire == b.fire && a.expect?.page == b.expect?.page
                 && a.expect?.hit == b.expect?.hit && a.namedApproval == b.namedApproval && a.requireFront == b.requireFront
-                && a.quietFor == b.quietFor && a.at == b.at && a.window == b.window
+                && a.quietFor == b.quietFor && a.at == b.at && a.window == b.window && a.text == b.text && a.submit == b.submit
         }
     }
 
@@ -235,6 +247,8 @@ enum HeadlessClick {
         var hitTest: (NSRunningApplication, PageSnapshot, CGPoint) -> (Probe, (() -> Bool)?) = { LiveHit.probe($0, $1, $2) }
         /// `--click-at`: the backing scale of the screen showing most of a frame, for a browser page's read.
         var scale: (CGRect) -> Double? = { PageReader.scale(of: $0) }
+        /// `--type`: re-finds the field in `app` and checks it is still that field, settable and not secure; nil when not.
+        var field: (NSRunningApplication, PageElement) -> LiveField? = { LiveType.resolve($0, $1) }
 
         static let live = Hands(
             browser: .live,

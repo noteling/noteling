@@ -86,6 +86,11 @@ if CommandLine.arguments.contains("--record-synthetic") {
         NSApp.run()
     }
     RunLoop.main.run()
+} else if CommandLine.arguments.contains("--type") {
+    // #278: set one named field's value through Accessibility, at most once, with optional --submit (Return), under
+    // --click's tokens and guards. One JSON object and an exit code.
+    Task.detached { exit(HeadlessClick.runType(CommandLine.arguments)) }
+    RunLoop.main.run()
 } else if CommandLine.arguments.contains("--click-at") {
     // #283: the control at a point of a window capture, under --click's guards. One JSON object and an exit code.
     Task.detached { exit(HeadlessClick.runAt(CommandLine.arguments)) }
