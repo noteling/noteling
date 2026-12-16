@@ -107,6 +107,53 @@ struct TaskHandbackTests {
         #expect(!assistant.transcript.contains { $0.role == .user && $0.text == Assistant.keepGoingText })
     }
 
+    /// A Watch Me draft waiting for review takes the chat's next words, so Keep going is refused there: nothing is sent,
+    /// no window is left behind for the person's next ordinary question, and the tap says why (#310 review).
+    @Test(arguments: [false, true])
+    func keepGoingIsRefusedWhileAWatchMeDraftIsPending(draftParsed: Bool) async throws {
+        let (assistant, desktop) = fixture(draft: draftParsed ? Self.parsedDraft : nil)
+        let client = RecordingClient()
+        assistant.useConnection(client)
+        let task = try desktop.executor.begin(TaskRequest(id: UUID(), title: "Fill the form"))
+        assistant.completeExecution(reply("I stopped here.", ended: TurnEnd(kind: .toolLimit, calls: 40, cap: 40)), task: task)
+        let report = try #require(desktop.tasks.history.first?.report)
+        #expect(report.canKeepGoing)
+
+        #expect(try assistant.learning.start())
+        await assistant.learning.stop()?.value
+        #expect(assistant.learning.submitDescription(nil))
+        await assistant.learning.submitContext(nil)?.value
+        #expect(assistant.pendingDraft != nil || assistant.learning.draftFailed)
+        let before = assistant.transcript.count
+
+        #expect(!assistant.keepGoing(report))
+        #expect(assistant.continuing == nil)
+        #expect(assistant.status == "Finish the draft first.")
+        #expect(client.requests.isEmpty && !assistant.chatBusy)
+        #expect(assistant.transcript.count == before)
+        #expect(!assistant.transcript.contains { $0.role == .user && $0.text == Assistant.keepGoingText })
+    }
+
+    /// While an answer is still coming, Keep going waits for it and says so instead of doing nothing.
+    @Test func keepGoingSaysToWaitWhileTheChatIsAnswering() throws {
+        let (assistant, desktop) = fixture()
+        let client = RecordingClient()
+        assistant.useConnection(client)
+        let task = try desktop.executor.begin(TaskRequest(id: UUID(), title: "Fill the form"))
+        assistant.completeExecution(reply("I stopped here.", ended: TurnEnd(kind: .toolLimit, calls: 40, cap: 40)), task: task)
+        let report = try #require(desktop.tasks.history.first?.report)
+        assistant.chatBusy = true
+        #expect(!assistant.keepGoing(report))
+        #expect(assistant.continuing == nil)
+        #expect(assistant.status == "Wait for the current answer.")
+        #expect(client.requests.isEmpty)
+        assistant.chatBusy = false
+    }
+
+    private static let parsedDraft = PackDraft(packDir: "forms", packName: "Forms", matchURLs: ["forms.example.test"],
+                                               workflowSlug: "fill", workflowTitle: "Fill a form",
+                                               workflowMarkdown: "# Fill\nPress Save.", confidence: 0.8, parsed: true)
+
     /// Keep going carries on in the task's own window. When that window is gone it never falls back to whichever is in
     /// front when the person taps: the model is told to choose one.
     @Test func keepGoingNeverFallsBackToTheWindowInFront() async throws {
@@ -141,15 +188,21 @@ struct TaskHandbackTests {
         }
     }
 
-    private func fixture() -> (Assistant, DesktopExecutionService) {
+    /// `draft`: with one, Watch Me's stop records a click and writes that draft (nil: writing it up fails).
+    private func fixture(draft: PackDraft? = nil) -> (Assistant, DesktopExecutionService) {
         var config = Config()
         config.apiKey = "fixture-no-network"
         config.screenshotMode = "never"
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let registry = ToolRegistry(root: root, runner: ScriptRunner(config: config))
         let learning = WatchLearnSession(operations: .init(
-            start: { _ in }, stop: { Recording(dir: root, events: [], meta: WatchMeta(startedAt: "test", clicks: 0)) }, abandon: {},
-            summarize: { _, _, _ in throw ClaudeError(message: "Not recording") }, write: { _ in [] }, reload: {}
+            start: { _ in },
+            stop: { Recording(dir: root, events: [WatchEvent(index: 0, t: 0, kind: "click")], meta: WatchMeta(startedAt: "test", clicks: 1)) },
+            abandon: {},
+            summarize: { _, _, _ in
+                if let draft { return draft }
+                throw ClaudeError(message: "Not recording")
+            }, write: { _ in [] }, reload: {}, saveMeta: { _ in }, deleteRecording: { _ in }
         ))
         let desktop = DesktopExecutionService(control: ComputerController(), activities: NativeActivityGate())
         let assistant = Assistant(config: config, watcher: ContextWatcher(), registry: registry,

@@ -239,11 +239,19 @@ final class Assistant: ObservableObject {
 
     /// Keep going (#306), the handed-back task's one tap: the person's next message in the same conversation, which kept
     /// the task's request and steps, so it carries on from there with a fresh step budget. Nothing carries over:
-    /// approvals are asked again. False, and nothing is sent, when the chat that held the task was cleared or is busy.
+    /// approvals are asked again. False, and nothing is sent, when the chat that held the task was cleared or is busy,
+    /// or while a Watch Me draft waits for review (the chat's next words revise the draft, so the window this tap would
+    /// set must not wait for the person's next question). A refused tap says why in the status line.
     /// It carries on in the task's own window, never whichever is in front when the person taps.
     @discardableResult
     func keepGoing(_ report: TaskReport) -> Bool {
-        guard report.canKeepGoing, !busy, pendingPick == nil, !awaitingPurpose, !awaitingContext else { return false }
+        guard report.canKeepGoing else { return false }
+        if busy { status = Self.keepGoingBusy; return false }
+        if pendingDraft != nil || draftFailed || awaitingPurpose || awaitingContext {
+            status = Self.keepGoingDraftFirst
+            return false
+        }
+        guard pendingPick == nil else { return false }
         guard transcript.contains(where: { $0.task == report.id }) else {
             status = "This task's conversation is gone, so it can't carry on. Ask again in the chat."
             return false
@@ -255,6 +263,8 @@ final class Assistant: ObservableObject {
     }
 
     static let keepGoingText = "Keep going."
+    static let keepGoingBusy = "Wait for the current answer."
+    static let keepGoingDraftFirst = "Finish the draft first."
     /// Keep going's window, taken by the request it starts (#306).
     struct Continuation { let window: CGWindowID? }
     var continuing: Continuation?
