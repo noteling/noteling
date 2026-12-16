@@ -325,7 +325,7 @@ enum HeadlessClick {
 extension HeadlessClick {
     /// What a hit-test at a point found: nothing, an element with nothing pressable up its chain, an element of
     /// another window or app (something on top of the window), or the pressable control.
-    enum Probe: Equatable { case none, notPressable, otherWindow, hit(PageElement) }
+    enum Probe: Equatable { case nothing, notPressable, otherWindow, hit(PageElement) }
 
     /// Capture pixels from the window's top-left, as screen points (Accessibility's top-left coordinates). Nil when
     /// the read has no window frame or no usable scale.
@@ -385,7 +385,7 @@ extension HeadlessClick {
         report.find = HeadlessRead.Found(name: "", role: nil, match: "none", count: 0, unique: false, visible: 0, hits: [])
         let hit: PageElement
         switch probe {
-        case .none, .some(.none): return refuse(HeadlessRead.Exit.notFound.rawValue, "no_element")
+        case .none, .some(.nothing): return refuse(HeadlessRead.Exit.notFound.rawValue, "no_element")
         case .some(.notPressable): return refuse(Exit.notUniqueOrNotExact.rawValue, "not_pressable")
         case .some(.otherWindow): return refuse(Exit.notUniqueOrNotExact.rawValue, "not_in_window")
         case .some(.hit(let e)): hit = e
@@ -546,7 +546,7 @@ enum LiveHit {
         AXUIElementSetMessagingTimeout(system, 0.5)
         var found: AXUIElement?
         guard AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &found) == .success, var el = found else {
-            return (.none, nil)
+            return (.nothing, nil)
         }
         var pid: pid_t = 0
         guard AXUIElementGetPid(el, &pid) == .success, pid == app.processIdentifier else { return (.otherWindow, nil) }

@@ -105,7 +105,7 @@ struct ClickAtTests {
     }
 
     @Test func nothingAtThePointIsNoElement() {
-        let r = Self.prepare(Self.window, HeadlessClick.Probe.none)
+        let r = Self.prepare(Self.window, HeadlessClick.Probe.nothing)
         #expect(r.exit == 1 && r.reason == "no_element" && r.hit_token == nil && r.find?.hits.isEmpty != false)
     }
 
@@ -177,7 +177,7 @@ struct ClickAtTests {
         seven.label = "7"
         let (r, hit) = Self.fire(Self.window, .hit(seven), expect: t)
         #expect(r.exit == 6 && r.reason == "control_changed" && hit == nil)
-        #expect(Self.fire(Self.window, HeadlessClick.Probe.none, expect: t).0.reason == "no_element")
+        #expect(Self.fire(Self.window, HeadlessClick.Probe.nothing, expect: t).0.reason == "no_element")
         #expect(Self.fire(Self.window, .otherWindow, expect: t).0.reason == "not_in_window")
     }
 
