@@ -205,6 +205,7 @@ struct TypeIntoTests {
     }
 
     static func hands(_ log: Log, windows: [PageSnapshot?], spend: Bool = true, live: Bool = true, takes: Bool = true,
+                      readBack: LiveType.ReadBack? = nil,
                       hadValue: Bool = false, focused: Bool = true,
                       idle: @escaping (Int) -> TimeInterval = { _ in 999 }) -> HeadlessClick.Hands {
         let told = HeadlessReadTests.Told()
@@ -216,7 +217,8 @@ struct TypeIntoTests {
             log.resolved += 1
             guard live else { return nil }
             return HeadlessClick.LiveField(hadValue: hadValue,
-                                           set: { log.set.append($0); return takes },
+                                           set: { log.set.append($0)
+                                               return readBack ?? LiveType.ReadBack(matched: takes, first: takes) },
                                            focused: { log.focusChecks += 1; return focused },
                                            submit: { log.submits += 1; return true })
         }
@@ -357,5 +359,60 @@ struct TypeIntoTests {
         #expect(!LiveType.matches("he\u{301}", "h\u{E9}"))
         #expect(!LiveType.matches("hello ", "hello"))
         #expect(!LiveType.matches(nil, "hello"))
+    }
+
+    // Chrome takes the value (the page's own input handler fires) but its Accessibility value catches up
+    // a moment later, so an immediate read-back said value_not_set although the text was typed (#291, live run4 12-16).
+    @Test func readBackWaitsBrieflyForALaggingValue() {
+        var reads = 0, waited = 0.0
+        let lagging: () -> String? = { reads += 1; return reads < 4 ? "" : "hello" }
+        let r = LiveType.settles("hello", read: lagging, wait: { waited += $0 })
+        #expect(r == LiveType.ReadBack(matched: true, first: false, polls: 3, waitedMs: 150))
+        #expect(reads == 4 && waited <= LiveType.readBackFor)
+    }
+
+    @Test func readBackGivesUpAtTheCapWhenTheValueNeverMatches() {
+        var reads = 0, waited = 0.0
+        let r = LiveType.settles("hello", read: { reads += 1; return "hell" }, wait: { waited += $0 })
+        #expect(!r.matched && r.first == false && r.polls == 20 && r.waitedMs == 1000)
+        #expect(waited <= LiveType.readBackFor + 1e-9 && waited >= LiveType.readBackFor - LiveType.readBackEvery - 1e-9)
+        #expect(reads == Int((LiveType.readBackFor / LiveType.readBackEvery).rounded()) + 1)
+    }
+
+    @Test func readBackThatMatchesAtOnceNeverWaits() {
+        var waited = 0.0
+        #expect(LiveType.settles("hi", read: { "hi" }, wait: { waited += $0 }) == LiveType.ReadBack(matched: true, first: true))
+        #expect(waited == 0)
+    }
+
+    @Test func aLaggingReadBackThatCatchesUpIsTypedAndReportsTheWait() {
+        let log = Log()
+        let lag = LiveType.ReadBack(matched: true, first: false, polls: 3, waitedMs: 150)
+        let (code, r, json) = Self.run([], hands: Self.hands(log, windows: [Self.window()], readBack: lag))
+        #expect(code == 0 && r.ok && r.typed == true && r.reason == nil)
+        #expect(r.readback_first == false && r.readback_polls == 3 && r.readback_ms == 150)
+        #expect(!json.contains("hello"))
+    }
+
+    @Test func aReadBackThatNeverCatchesUpIsStillValueNotSet() {
+        let log = Log()
+        let never = LiveType.ReadBack(matched: false, first: false, polls: 20, waitedMs: 1000)
+        let (code, r, _) = Self.run([], hands: Self.hands(log, windows: [Self.window()], readBack: never))
+        #expect(code == 6 && !r.ok && r.typed == false && r.reason == "value_not_set")
+        #expect(r.readback_first == false && r.readback_polls == 20 && r.readback_ms == 1000)
+        #expect(log.set.count == 1)
+    }
+
+    @Test func aValueThatCouldntBeSetReportsNoReadBack() {
+        let log = Log()
+        let (code, r, _) = Self.run([], hands: Self.hands(log, windows: [Self.window()], readBack: .refused))
+        #expect(code == 6 && r.reason == "value_not_set" && r.typed == false)
+        #expect(r.readback_first == nil && r.readback_polls == nil && r.readback_ms == nil)
+    }
+
+    @Test func aFieldThatMatchesAtOnceReportsNoWait() {
+        let log = Log()
+        let (_, r, _) = Self.run([], hands: Self.hands(log, windows: [Self.window()]))
+        #expect(r.readback_first == true && r.readback_polls == 0 && r.readback_ms == 0)
     }
 }

@@ -25,8 +25,8 @@ extension HeadlessClick {
     struct LiveField {
         /// The field wasn't empty before the type. Only this boolean leaves; never what was in it.
         var hadValue: Bool
-        /// Focus the field, set its whole value to the text, read it back; true only when it reads back exactly.
-        var set: (String) -> Bool
+        /// Focus the field, set its whole value to the text, read it back; `matched` only when it reads back exactly.
+        var set: (String) -> LiveType.ReadBack
         /// The app's focused element is still this field, and it still isn't a password field.
         var focused: () -> Bool
         /// Post Return (key down and up) to the app's process.
@@ -244,7 +244,13 @@ extension HeadlessClick {
         guard let field = hands.field(running, hit) else { return stop(.pageChanged, "control_changed") }
         if let quiet = ask.quietFor, hands.idle() < quiet { return stop(.pageChanged, "user_active_after_spend") }
         report.had_value = field.hadValue
-        guard field.set(text) else { return stop(.pageChanged, "value_not_set") }
+        let readBack = field.set(text)
+        if readBack.first != nil {
+            report.readback_first = readBack.first
+            report.readback_polls = readBack.polls
+            report.readback_ms = readBack.waitedMs
+        }
+        guard readBack.matched else { return stop(.pageChanged, "value_not_set") }
         report.typed = true
         report.typed_chars = text.unicodeScalars.count
         if ask.submit {
@@ -296,6 +302,39 @@ enum LiveType {
         return actual.utf16.elementsEqual(expected.utf16)
     }
 
+    /// How long a read-back may wait for the field's Accessibility value to catch up, and how often it looks.
+    static let readBackFor: TimeInterval = 1.0
+    static let readBackEvery: TimeInterval = 0.05
+
+    /// What the read-back saw, for profiling (debug-level report fields, never the text): whether the first read
+    /// already matched, how many later reads it took and how long it waited. `first` is nil when the value couldn't
+    /// even be set, so nothing was read back.
+    struct ReadBack: Equatable {
+        var matched: Bool
+        var first: Bool?
+        var polls: Int = 0
+        var waitedMs: Int = 0
+        static let refused = ReadBack(matched: false, first: nil)
+    }
+
+    /// The read-back: the value matches now, or within `readBackFor`, looking every `readBackEvery`. A browser takes
+    /// the value at once (the page's own input handler sees it) but its Accessibility value catches up a moment later,
+    /// so one immediate read said value_not_set although the text was typed (#291). A field that matches
+    /// at once never waits; one that still doesn't match at the cap is not set.
+    static func settles(_ expected: String, read: () -> String?, wait: (TimeInterval) -> Void) -> ReadBack {
+        if matches(read(), expected) { return ReadBack(matched: true, first: true) }
+        // Whole polls, not a sum of 0.05 s steps: a float sum drifts and blurs the cap by one poll.
+        let cap = Int((readBackFor / readBackEvery).rounded())
+        func ms(_ polls: Int) -> Int { Int((Double(polls) * readBackEvery * 1000).rounded()) }
+        var polls = 0
+        while polls < cap {
+            wait(readBackEvery)
+            polls += 1
+            if matches(read(), expected) { return ReadBack(matched: true, first: false, polls: polls, waitedMs: ms(polls)) }
+        }
+        return ReadBack(matched: false, first: false, polls: polls, waitedMs: ms(polls))
+    }
+
     static func resolve(_ app: NSRunningApplication, _ hit: PageElement) -> HeadlessClick.LiveField? {
         guard let frame = hit.frame else { return nil }
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
@@ -328,8 +367,9 @@ enum LiveType {
             set: { text in
                 AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
                 guard AXUIElementSetAttributeValue(target, kAXValueAttribute as CFString, text as CFString) == .success
-                else { return false }
-                return matches(AX.string(target, kAXValueAttribute), text)
+                else { return .refused }
+                return settles(text, read: { AX.string(target, kAXValueAttribute) },
+                               wait: { Thread.sleep(forTimeInterval: $0) })
             },
             focused: {
                 guard let now = AX.element(axApp, kAXFocusedUIElementAttribute), CFEqual(now, target) else { return false }

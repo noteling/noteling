@@ -46,6 +46,11 @@ enum HeadlessClick {
         var typed_chars: Int?
         /// `--type`: the field wasn't empty before (never what was in it).
         var had_value: Bool?
+        /// `--type --fire`, debug-level (profiling, not for people): the first read-back already matched; how many
+        /// later reads (every 50 ms, up to 1 s) it took; and how long it waited. Left out when nothing was read back.
+        var readback_first: Bool?
+        var readback_polls: Int?
+        var readback_ms: Int?
         /// `--type --submit`: Return was posted to the app. Not proof that anything was sent.
         var submitted: Bool?
         /// `--click --fire` on a checkbox: its state read back after the press; left out when unknown or gone.
