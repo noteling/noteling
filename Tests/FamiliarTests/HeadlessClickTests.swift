@@ -181,6 +181,76 @@ struct HeadlessClickTests {
         #expect(code == 6 && report.reason == "control_changed" && report.pressed == false && pressed == 1)
     }
 
+    // MARK: - --quiet-for: don't press while the person is using the mouse or keyboard
+
+    final class Counts { var spent = 0, pressed = 0, idleReads = 0 }
+
+    /// A `--fire` with `extra` flags; `idle` stands in for the seconds since the person's last input.
+    func runQuiet(_ extra: [String], idle: TimeInterval, spend: Bool = true, named: String = "Add to cart",
+                  page given: PageSnapshot? = nil) -> (Int32, HeadlessClick.Report, Counts, Int) {
+        let page = given ?? Self.shop()
+        let told = HeadlessReadTests.Told()
+        let n = Counts()
+        let r = Self.prepare(page, name: page.elements.first?.label ?? "Add to cart")
+        let hands = HeadlessClick.Hands(browser: HeadlessReadTests.browser(told, fresh: false, pages: [page, page]),
+                                        isFront: { _ in true }, spend: { _ in n.spent += 1; return spend },
+                                        press: { _, _ in n.pressed += 1; return true },
+                                        idle: { n.idleReads += 1; return idle })
+        var out: [String] = []
+        let code = HeadlessClick.run(["--click", page.elements.first?.label ?? "Add to cart", "--fire", "--json",
+                                      "--token", Self.key, "--expect", r.page_token! + "," + r.hit_token!,
+                                      "--named-approval", named, "--require-front"] + extra, hands: hands) { out.append($0) }
+        let report = try! JSONDecoder().decode(HeadlessClick.Report.self, from: Data(out[0].utf8))
+        return (code, report, n, told.settles)
+    }
+
+    @Test func aPersonStillUsingTheMouseOrKeysIsNotPressedAndTheTokenIsKept() {
+        let (code, report, n, settles) = runQuiet(["--quiet-for", "2"], idle: 0.3)
+        #expect(code == 10 && report.exit == 10 && !report.ok && report.reason == "user_active" && report.pressed == false)
+        #expect(n.pressed == 0 && n.spent == 0 && n.idleReads == 1 && settles == 1)
+    }
+
+    @Test func onceThePersonIsQuietLongEnoughTheSameTokenPresses() {
+        let (code, report, n, _) = runQuiet(["--quiet-for", "2"], idle: 2.0)
+        #expect(code == 0 && report.ok && report.pressed == true && n.pressed == 1 && n.spent == 1)
+        #expect(runQuiet(["--quiet-for", "1.5"], idle: 1.4).0 == 10)
+    }
+
+    @Test func withoutQuietForIdleIsNeverRead() {
+        let (code, report, n, _) = runQuiet([], idle: 0)
+        #expect(code == 0 && report.pressed == true && n.pressed == 1 && n.idleReads == 0)
+    }
+
+    @Test func theOldRefusalsComeFirstAndUnchanged() {
+        // A used token is still exit 6 "token_used" when the person is quiet; guards refuse before idle is read.
+        let used = runQuiet(["--quiet-for", "2"], idle: 9, spend: false)
+        #expect(used.0 == 6 && used.1.reason == "token_used" && used.2.pressed == 0)
+        let buy = Self.shop([HeadlessReadTests.element("AXButton", "Buy now", CGRect(x: 0, y: 0, width: 9, height: 9))])
+        let confirm = runQuiet(["--quiet-for", "2"], idle: 0, named: "Add to cart", page: buy)
+        #expect(confirm.0 == 7 && confirm.1.reason == "guard_confirm" && confirm.2.idleReads == 0 && confirm.2.spent == 0)
+    }
+
+    @Test(arguments: [
+        ["--quiet-for"],                 // no value
+        ["--quiet-for", "soon"],
+        ["--quiet-for", "0"],
+        ["--quiet-for", "-1"],
+        ["--quiet-for", "nan"],
+        ["--quiet-for", "inf"],
+    ])
+    func quietForTakesAPositiveNumberOfSeconds(extra: [String]) {
+        let (code, report, n, settles) = runQuiet(extra, idle: 9)
+        #expect(code == 2 && report.error != nil && n.pressed == 0 && n.spent == 0 && settles == 1)
+    }
+
+    @Test func quietForGoesWithFireOnly() {
+        let told = HeadlessReadTests.Told()
+        let hands = HeadlessClick.Hands(browser: HeadlessReadTests.browser(told, pages: [Self.shop()]),
+                                        isFront: { _ in true }, spend: { _ in true }, press: { _, _ in true },
+                                        idle: { 9 })
+        #expect(HeadlessClick.run(Self.prepareArgs + ["--quiet-for", "2"], hands: hands) { _ in } == 2)
+    }
+
     @Test func prepareNeverPresses() {
         let told = HeadlessReadTests.Told()
         var pressed = 0, spent = 0

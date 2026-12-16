@@ -4,7 +4,7 @@ import CryptoKit
 import Foundation
 
 /// `--click NAME [--role R] [--app BUNDLE] --json --token T --prepare` and
-/// `--click NAME ... --json --token T --fire --expect PAGE,HIT [--named-approval NAME] [--require-front]`:
+/// `--click NAME ... --json --token T --fire --expect PAGE,HIT [--named-approval NAME] [--require-front] [--quiet-for SECONDS]`:
 /// one named control on the front browser page, pressed at most once, for a program that has already had a person
 /// approve it (Synthetics' screen_click). `--prepare` presses nothing; `--fire` presses through Accessibility only
 /// (AXPress: no coordinates clicked, no activation, no cursor move).
@@ -13,11 +13,17 @@ import Foundation
 /// enabled. No page words leave: the report carries the asked name, counts, the site's host, and two opaque tokens
 /// (HMAC-SHA256 under the caller's per-request key T) that `--fire` compares, so a different page or a replaced
 /// control is refused without the caller ever learning the page's address or the control's page id.
+///
+/// `--quiet-for SECONDS` (opt-in, `--fire` only): just before the token is spent and the control pressed, read how long
+/// the person's mouse and keyboard have been still; under SECONDS refuses "user_active" (exit 10) with the token unspent,
+/// so the caller may fire again once the person is idle. It can't close the gap entirely: input that comes during the
+/// token write and the Accessibility re-find that follow (local file I/O and AX calls) still lands before the press.
 enum HeadlessClick {
     /// HeadlessRead.Exit 0-5, plus: 6 the page or the control changed since `--prepare` (or the token was already
     /// used), 7 the irreversible-action guard refused, 8 the name isn't exactly one visible, enabled control,
-    /// 9 the browser isn't the frontmost app and `--require-front` was given.
-    enum Exit: Int32 { case pageChanged = 6, guardRefused = 7, notUniqueOrNotExact = 8, notFront = 9 }
+    /// 9 the browser isn't the frontmost app and `--require-front` was given, 10 the person touched the mouse or
+    /// keyboard less than `--quiet-for` seconds ago (nothing pressed, token not spent: fire again later).
+    enum Exit: Int32 { case pageChanged = 6, guardRefused = 7, notUniqueOrNotExact = 8, notFront = 9, userActive = 10 }
 
     struct Report: Codable, Equatable {
         var ok: Bool
@@ -98,10 +104,13 @@ enum HeadlessClick {
         var expect: (page: String, hit: String)? = nil
         var namedApproval: String? = nil
         var requireFront = false
+        /// `--quiet-for`: seconds the person's input must have been still before `--fire` presses; nil never reads it.
+        var quietFor: TimeInterval? = nil
 
         static func == (a: Ask, b: Ask) -> Bool {
             a.name == b.name && a.role == b.role && a.key == b.key && a.fire == b.fire && a.expect?.page == b.expect?.page
                 && a.expect?.hit == b.expect?.hit && a.namedApproval == b.namedApproval && a.requireFront == b.requireFront
+                && a.quietFor == b.quietFor
         }
     }
 
@@ -163,8 +172,8 @@ enum HeadlessClick {
     static func ask(_ args: [String]) -> Result<Ask, Usage> {
         let v = HeadlessRead.value
         let name = v("--click", args), role = v("--role", args), token = v("--token", args), app = v("--app", args)
-        let expect = v("--expect", args), named = v("--named-approval", args)
-        for case .some(nil) in [name, role, token, app, expect, named] { return .failure(Usage(message: "A flag is missing its value.")) }
+        let expect = v("--expect", args), named = v("--named-approval", args), quiet = v("--quiet-for", args)
+        for case .some(nil) in [name, role, token, app, expect, named, quiet] { return .failure(Usage(message: "A flag is missing its value.")) }
         guard let name = name ?? nil, NoteAnchor.norm(name) != nil else { return .failure(Usage(message: "--click needs a control's name.")) }
         let prepare = args.contains("--prepare"), fire = args.contains("--fire")
         guard prepare != fire else { return .failure(Usage(message: "Give exactly one of --prepare and --fire.")) }
@@ -178,8 +187,16 @@ enum HeadlessClick {
                 return .failure(Usage(message: "--fire needs --expect PAGE,HIT: the two tokens --prepare gave."))
             }
             ask.expect = (parts[0], parts[1])
+            if let quiet = quiet ?? nil {
+                guard let seconds = TimeInterval(quiet), seconds.isFinite, seconds > 0 else {
+                    return .failure(Usage(message: "--quiet-for takes a positive number of seconds."))
+                }
+                ask.quietFor = seconds
+            }
         } else if expect != nil {
             return .failure(Usage(message: "--expect goes with --fire only."))
+        } else if quiet != nil {
+            return .failure(Usage(message: "--quiet-for goes with --fire only."))
         }
         return .success(ask)
     }
@@ -195,12 +212,20 @@ enum HeadlessClick {
         var spend: (String) -> Bool
         /// Re-finds the control in `app`, re-checks it is still that control and enabled, and AXPresses it once.
         var press: (NSRunningApplication, PageElement) -> Bool
+        /// Seconds since the person last touched the mouse or keyboard (any event, whole session).
+        var idle: () -> TimeInterval = { HeadlessClick.liveIdle() }
 
         static let live = Hands(
             browser: .live,
             isFront: { NSWorkspace.shared.frontmostApplication?.processIdentifier == $0.processIdentifier },
             spend: { UsedTokens.spend($0) },
-            press: { LivePress.press($0, $1) })
+            press: { LivePress.press($0, $1) },
+            idle: { HeadlessClick.liveIdle() })
+    }
+
+    /// The same reading ComputerControl.waitForPause makes before it borrows the mouse.
+    static func liveIdle() -> TimeInterval {
+        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
     }
 
     static func json(_ report: Report) -> String {
@@ -231,6 +256,12 @@ enum HeadlessClick {
         }
         var (report, hit) = decide(page, ask, front: hands.isFront(running))
         guard ask.fire, let hit else { return out(report) }
+        // Last, after every page read and guard, and before the token is spent: a person still using the mouse or
+        // keyboard is never pressed under, and the unspent token lets the caller try again once they are idle.
+        if let quiet = ask.quietFor, hands.idle() < quiet {
+            report.ok = false; report.exit = Exit.userActive.rawValue; report.reason = "user_active"; report.pressed = false
+            return out(report)
+        }
         guard hands.spend(ask.key) else {
             report.ok = false; report.exit = Exit.pageChanged.rawValue; report.reason = "token_used"; report.pressed = false
             return out(report)
