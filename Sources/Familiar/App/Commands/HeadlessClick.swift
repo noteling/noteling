@@ -5,7 +5,8 @@ import Foundation
 
 /// `--click NAME [--role R] [--app BUNDLE] --json --token T --prepare` and
 /// `--click NAME ... --json --token T --fire --expect PAGE,HIT [--named-approval NAME] [--require-front] [--quiet-for SECONDS]`:
-/// one named control on the front browser page, pressed at most once, for a program that has already had a person
+/// one named control on the front browser page (or, with `--app` naming an app that isn't a browser, in that app's
+/// focused window), pressed at most once, for a program that has already had a person
 /// approve it (Synthetics' screen_click). `--prepare` presses nothing; `--fire` presses through Accessibility only
 /// (AXPress: no coordinates clicked, no activation, no cursor move).
 ///
@@ -64,16 +65,25 @@ enum HeadlessClick {
         return code.map { String(format: "%02x", $0) }.joined()
     }
 
+    /// A browser page's token covers its key (address without credentials). A native window has no address: its token
+    /// covers the app, its process, and the window's role, subrole, title and identifier, so another window, a
+    /// relaunched app or a retitled window is "page_changed". The window's frame is not in it: AXPress doesn't
+    /// depend on where the window is.
     static func pageToken(_ page: PageSnapshot, key: String) -> String? {
-        page.key.map { mac(key, "page|" + $0.description) }
+        if let w = page.window {
+            return mac(key, ["window", page.bundleID, String(w.pid), w.role, w.subrole ?? "", w.title, w.identifier ?? ""]
+                .joined(separator: "\u{1F}"))
+        }
+        return page.key.map { mac(key, "page|" + $0.description) }
     }
 
     /// Covers everything the irreversible-action guard reads (role, label, value, DOM id) and the guard's own verdict,
     /// so a control whose value gains a confirm word between `--prepare` and `--fire` is "control_changed", never pressed
     /// on the strength of a `--named-approval` given for the safe control.
+    /// The subrole is covered too, when the control has one (a control with none hashes as before).
     static func hitToken(_ e: PageElement, key: String) -> String {
-        mac(key, ["hit", e.role, e.kind, NoteAnchor.norm(e.label) ?? "", e.domID ?? "", NoteAnchor.norm(e.value) ?? "",
-                  guardWord(e, inSheet: false).word].joined(separator: "|"))
+        mac(key, (["hit", e.role, e.kind, NoteAnchor.norm(e.label) ?? "", e.domID ?? "", NoteAnchor.norm(e.value) ?? "",
+                   guardWord(e, inSheet: false).word] + (e.subrole.map { ["subrole", $0] } ?? [])).joined(separator: "|"))
     }
 
     // MARK: - Deciding (pure)
@@ -86,7 +96,7 @@ enum HeadlessClick {
     }
 
     static func guardWord(_ e: PageElement, inSheet: Bool) -> (word: String, about: String?) {
-        let info = IrreversibleGuard.ElementInfo(role: e.role, subrole: nil, title: e.label, description: nil,
+        let info = IrreversibleGuard.ElementInfo(role: e.role, subrole: e.subrole, title: e.label, description: nil,
                                                  domID: e.domID, value: e.value)
         switch IrreversibleGuard.classifyPress(info, inSheet: inSheet, declared: [], warningNoteLabels: []) {
         case .safe: return ("safe", nil)
@@ -126,6 +136,10 @@ enum HeadlessClick {
             return refuse(HeadlessRead.Exit.noWindow.rawValue, "no_page")
         }
         if ask.fire, let expect = ask.expect, expect.page != pageToken { return refuse(Exit.pageChanged.rawValue, "page_changed") }
+        // A native window that moved while it was read, and again while it was read once more: where its controls are
+        // isn't known from this read, and the press re-finds the control by where it is. Nothing is spent. Same exit as
+        // control_changed; its own reason so the logs tell a moving window from a changed control.
+        if ask.fire, page.window != nil, page.windowMoved { return refuse(Exit.pageChanged.rawValue, "window_moved") }
         let hits = exact(ask.name, role: ask.role, in: page)
         let found = HeadlessRead.find(ask.name, role: ask.role, in: page)
         // An alike hit's label is the control's own name on this page (page words): report counts only.
@@ -243,14 +257,21 @@ enum HeadlessClick {
         case .success(let a): ask = a
         }
         let app = HeadlessRead.value(after: "--app", in: args) ?? nil
-        if let app, !ContextWatcher.browserBundles.contains(app) {
-            return out(Report(ok: false, exit: HeadlessRead.Exit.usage.rawValue, error: "--app takes a browser's bundle id."))
-        }
+        let native = HeadlessRead.isNative(app)
         guard browser.trusted() else {
             return out(Report(ok: false, exit: HeadlessRead.Exit.noPermission.rawValue,
                               error: "Accessibility permission isn't granted to the app running this."))
         }
-        guard let running = browser.app(app), let page = ReadPageCommand.read(running, with: browser) else {
+        // A browser's page as ever; any other app's own focused window, with nothing held.
+        let read: (NSRunningApplication) -> PageSnapshot? = native ? browser.readWindow : { browser.read($0) }
+        let page: PageSnapshot?
+        let running = browser.app(app)
+        if let running { page = native ? read(running) : ReadPageCommand.read(running, with: browser) } else { page = nil }
+        guard let running, let page else {
+            if native {
+                return out(Report(ok: false, exit: HeadlessRead.Exit.noWindow.rawValue,
+                                  error: "No window of that app answered Accessibility.", reason: "no_app_window"))
+            }
             return out(Report(ok: false, exit: HeadlessRead.Exit.noWindow.rawValue, error: "No browser window with a page was found."))
         }
         var (report, hit) = decide(page, ask, front: hands.isFront(running))
@@ -274,7 +295,7 @@ enum HeadlessClick {
         guard press() else { return stopped("control_changed") }
         report.pressed = true
         browser.wait(0.5)
-        if let after = browser.read(running) {
+        if let after = read(running) {
             let before = (report.page_token, report.hit_token)
             let now = (pageToken(after, key: ask.key),
                        exact(ask.name, role: ask.role, in: after).map { hitToken($0, key: ask.key) })
@@ -328,6 +349,32 @@ enum LivePress {
         return list
     }
 
+    /// One element on the way up from what is under the hit's centre, as the press checks it.
+    struct Seen: Equatable {
+        var role: String?
+        var title: String?
+        var description: String?
+        /// Nil when the element doesn't say.
+        var enabled: Bool?
+        var pressable: Bool
+    }
+
+    /// How many elements up from the one under the point the press looks for a pressable control.
+    static let climb = 13
+
+    /// Pure: of the chain from the element under the hit's centre up through its ancestors, the index of the control
+    /// to press, or nil when it must not be pressed: the first pressable element within `climb`, and only when its role
+    /// and name (title, else description) are the hit's and it isn't disabled. A window that moved, or another
+    /// control now at that point, fails here and is never pressed ("control_changed").
+    static func pick(_ chain: [Seen], for hit: PageElement) -> Int? {
+        guard let i = chain.prefix(climb).firstIndex(where: \.pressable) else { return nil }
+        let el = chain[i]
+        guard el.role == hit.role else { return nil }
+        let label = [el.title, el.description].compactMap { $0 }.first { !$0.isEmpty }
+        guard NoteAnchor.norm(label) == NoteAnchor.norm(hit.label), el.enabled != false else { return nil }
+        return i
+    }
+
     static func resolve(_ app: NSRunningApplication, _ hit: PageElement) -> (() -> Bool)? {
         guard let frame = hit.frame else { return nil }
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
@@ -335,17 +382,21 @@ enum LivePress {
         var found: AXUIElement?
         guard AXUIElementCopyElementAtPosition(axApp, Float(frame.midX), Float(frame.midY), &found) == .success,
               var el = found else { return nil }
-        for _ in 0..<12 where !actions(el).contains(kAXPressAction) {
-            guard let parent = AX.element(el, kAXParentAttribute) else { return nil }
+        var chain: [Seen] = [], elements: [AXUIElement] = []
+        while chain.count < climb {
+            let pressable = actions(el).contains(kAXPressAction)
+            var enabled: CFTypeRef?
+            let known = AXUIElementCopyAttributeValue(el, kAXEnabledAttribute as CFString, &enabled) == .success
+            chain.append(Seen(role: AX.string(el, kAXRoleAttribute), title: AX.string(el, kAXTitleAttribute),
+                              description: AX.string(el, kAXDescriptionAttribute), enabled: known ? enabled as? Bool : nil,
+                              pressable: pressable))
+            elements.append(el)
+            if pressable { break }
+            guard let parent = AX.element(el, kAXParentAttribute) else { break }
             el = parent
         }
-        guard actions(el).contains(kAXPressAction), AX.string(el, kAXRoleAttribute) == hit.role else { return nil }
-        let label = [AX.string(el, kAXTitleAttribute), AX.string(el, kAXDescriptionAttribute)].compactMap { $0 }
-            .first { !$0.isEmpty }
-        guard NoteAnchor.norm(label) == NoteAnchor.norm(hit.label) else { return nil }
-        var enabled: CFTypeRef?
-        if AXUIElementCopyAttributeValue(el, kAXEnabledAttribute as CFString, &enabled) == .success,
-           (enabled as? Bool) == false { return nil }
-        return { [el] in AXUIElementPerformAction(el, kAXPressAction as CFString) == .success }
+        guard let i = pick(chain, for: hit) else { return nil }
+        let target = elements[i]
+        return { AXUIElementPerformAction(target, kAXPressAction as CFString) == .success }
     }
 }

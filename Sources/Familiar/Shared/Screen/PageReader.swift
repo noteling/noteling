@@ -25,6 +25,20 @@ struct PageElement: Equatable, Codable {
     var enabled: Bool
     /// Which document it is in: 0 is the page, then the frames inside it in reading order.
     var document: Int
+    /// The Accessibility subrole, such as AXCloseButton: what the irreversible-action guard tells a window's own
+    /// close, minimise, zoom and full-screen buttons by. Nil when the element gives none.
+    var subrole: String? = nil
+}
+
+/// Which window of an app a read of a native window (not a browser page) was of: what its page token is made from,
+/// since such a window has no address. The title stays in the process; only an HMAC of it leaves.
+struct WindowKey: Equatable {
+    /// The app's process, so the same window of a relaunched app is another window.
+    var pid: Int32
+    var role: String
+    var subrole: String?
+    var title: String
+    var identifier: String?
 }
 
 /// The page, or a frame inside it.
@@ -57,6 +71,10 @@ struct PageSnapshot {
     /// The window moved while the page was read, and again while it was read once more: where the page's things are
     /// against the window isn't known from this read, so nothing should be placed or measured by it.
     var windowMoved = false
+    /// Set only when this is a native window's read (`PageReader.readWindow`), not a browser page's.
+    var window: WindowKey? = nil
+    /// The backing scale of the screen the window is on, for a native window's read.
+    var scale: Double? = nil
 
     var url: String? { documents.first?.url }
     var key: PageKey? { PageKey.of(documents) }
@@ -192,11 +210,32 @@ enum PageWalk {
         guard let top = page(among: found) else { return nil }
         let loading = top.flag("AXLoaded") == false || (top.number("AXLoadingProgress").map { $0 < 1 } ?? false)
         var documents = [PageDocument(url: top.string("AXURL") ?? "", frame: top.frame)]
+        let (elements, truncated) = walk(top.children, visibleArea: clip(viewport, top.frame), documents: &documents,
+                                         webAreasAreDocuments: true, budget: budget, deadline: deadline, now: now)
+        return Result(documents: documents, elements: elements, tabs: tabs, truncated: truncated, loading: loading)
+    }
+
+    /// A native window (not a browser page): everything under it, in reading order, all in document 0, with the
+    /// same element builder, budget and secret rules as a page. `viewport` is the window's frame: what is on screen is
+    /// what falls inside it. No documents, no tabs, never loading.
+    static func readWindow<N: PageNode>(window: N, viewport: CGRect?, budget: Budget = Budget(), now: () -> Date = Date.init) -> Result {
+        let deadline = now().addingTimeInterval(budget.seconds)
+        var documents: [PageDocument] = []
+        let (elements, truncated) = walk(window.children, visibleArea: viewport, documents: &documents,
+                                         webAreasAreDocuments: false, budget: budget, deadline: deadline, now: now)
+        return Result(documents: [], elements: elements, tabs: [], truncated: truncated, loading: false)
+    }
+
+    /// The walk both readers share. With `webAreasAreDocuments`, a web area met on the way is a frame of its own
+    /// (appended to `documents`); without it, a web area is walked like any other group, in document 0.
+    private static func walk<N: PageNode>(_ roots: [N], visibleArea top: CGRect?, documents: inout [PageDocument],
+                                          webAreasAreDocuments: Bool, budget: Budget, deadline: Date,
+                                          now: () -> Date) -> ([PageElement], Bool) {
         var elements: [PageElement] = []
         var visited = 0, truncated = false, hint: String?
         // Each node goes with its document, the part of the screen its document shows, and whether it is inside a
         // control whose text is its name.
-        var stack: [(N, Int, CGRect?, Bool)] = top.children.reversed().map { ($0, 0, clip(viewport, top.frame), false) }
+        var stack: [(N, Int, CGRect?, Bool)] = roots.reversed().map { ($0, 0, top, false) }
         while let (node, document, visibleArea, inAtomic) = stack.popLast() {
             if visited >= budget.nodes || (visited % 64 == 63 && now() > deadline) {
                 truncated = true
@@ -204,7 +243,7 @@ enum PageWalk {
             }
             visited += 1
             let role = node.string(kAXRoleAttribute) ?? ""
-            if role == "AXWebArea" {
+            if webAreasAreDocuments, role == "AXWebArea" {
                 documents.append(PageDocument(url: node.string("AXURL") ?? "", frame: node.frame))
                 let index = documents.count - 1, area = clip(visibleArea, node.frame)
                 stack.append(contentsOf: node.children.reversed().map { ($0, index, area, false) })
@@ -224,7 +263,7 @@ enum PageWalk {
             }
             stack.append(contentsOf: node.children.reversed().map { ($0, document, visibleArea, inAtomic) })
         }
-        return Result(documents: documents, elements: elements, tabs: tabs, truncated: truncated, loading: loading)
+        return (elements, truncated)
     }
 
     /// The pages in a window, found breadth first through the browser's tabs and toolbars without going into them,
@@ -291,7 +330,7 @@ enum PageWalk {
         return PageElement(kind: kind, role: role, label: label.map { String($0.prefix(200)) }, value: value, domID: domID,
             link: role == "AXLink" ? node.string("AXURL") : nil,
             level: role == "AXHeading" ? node.number(kAXValueAttribute).flatMap { (1...6).contains($0) ? $0 : nil } : nil,
-            frame: frame, visible: visible, enabled: enabled, document: document)
+            frame: frame, visible: visible, enabled: enabled, document: document, subrole: subrole)
     }
 
     /// The text inside a control that has no name of its own, as a person reads it: up to 120 characters.
@@ -485,6 +524,42 @@ enum PageReader {
                             documents: result.documents, elements: result.elements, selectedText: selectedText(axApp),
                             tabs: result.tabs, sheet: sheet, windowFrame: held.windowFrame, truncated: result.truncated, loading: result.loading,
                             elapsed: Date().timeIntervalSince(started), windowMoved: held.windowMoved)
+    }
+
+    /// The app's own focused window (falling back to its main window), read as a native window rather than a page:
+    /// what `--find`, `--read-page --json` and `--click` read for an `--app` that isn't a browser. Off the main thread.
+    static func readWindow(_ app: NSRunningApplication, budget: PageWalk.Budget = PageWalk.Budget()) -> PageSnapshot? {
+        guard Permissions.accessibilityGranted, let bundle = app.bundleIdentifier else { return nil }
+        let started = Date()
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(axApp, 0.5)
+        guard let window = AX.element(axApp, kAXFocusedWindowAttribute) ?? AX.element(axApp, kAXMainWindowAttribute) else { return nil }
+        let node = AXPageNode(element: window)
+        let held = PageWalk.whileStill(frame: { node.frame }) { viewport in
+            PageWalk.readWindow(window: node, viewport: viewport, budget: budget)
+        }
+        guard let result = held.result else { return nil }
+        let sheet = AX.children(window).first { AX.string($0, kAXRoleAttribute) == "AXSheet" }
+            .map { ScreenText.dumpWindow($0, appName: app.localizedName ?? bundle, maxNodes: 400, maxChars: 3_000) }
+        var page = PageSnapshot(appName: app.localizedName ?? bundle, bundleID: bundle, windowTitle: AX.string(window, kAXTitleAttribute) ?? "",
+                                documents: [], elements: result.elements, selectedText: selectedText(axApp), tabs: [], sheet: sheet,
+                                windowFrame: held.windowFrame, truncated: result.truncated, loading: false,
+                                elapsed: Date().timeIntervalSince(started), windowMoved: held.windowMoved)
+        page.window = WindowKey(pid: app.processIdentifier, role: AX.string(window, kAXRoleAttribute) ?? "",
+                                subrole: AX.string(window, kAXSubroleAttribute), title: AX.string(window, kAXTitleAttribute) ?? "",
+                                identifier: AX.string(window, kAXIdentifierAttribute))
+        page.scale = held.windowFrame.flatMap(scale(of:))
+        return page
+    }
+
+    /// The backing scale of the screen showing most of `frame` (Accessibility's top-left coordinates).
+    static func scale(of frame: CGRect) -> Double? {
+        let screens = NSScreen.screens
+        guard let primary = screens.first else { return nil }
+        let flipped = CGRect(x: frame.minX, y: primary.frame.maxY - frame.maxY, width: frame.width, height: frame.height)
+        func area(_ s: NSScreen) -> CGFloat { let i = s.frame.intersection(flipped); return i.isNull ? 0 : i.width * i.height }
+        guard let best = screens.max(by: { area($0) < area($1) }), area(best) > 0 else { return nil }
+        return Double(best.backingScaleFactor)
     }
 
     /// The text selected in the focused element, unless that element could hold a secret or the text looks like one.
