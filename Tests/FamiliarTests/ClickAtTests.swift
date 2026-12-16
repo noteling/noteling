@@ -211,7 +211,10 @@ struct ClickAtTests {
     @Test func theClickAtPageTokenIsNotTheNamedClicksPageToken() {
         // A named click's tokens must never fire a --click-at, or the reverse: the frame half differs.
         let named = AnyAppTests.prepare(Self.window, "Clear")
-        #expect(named.page_token != Self.prepare().page_token)
+        let at = Self.prepare()
+        #expect(named.page_token != at.page_token)
+        #expect(named.hit_token != at.hit_token && at.hit_token == HeadlessClick.atHitToken(Self.clear, key: Self.key))
+        #expect(HeadlessClick.atHitToken(Self.clear, key: Self.key) != HeadlessClick.hitToken(Self.clear, key: Self.key))
     }
 
     @Test func namedClickVerdictsAreUnchanged() {
