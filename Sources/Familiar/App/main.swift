@@ -12,6 +12,10 @@ func runApp() {
     app.run()
 }
 
+// Every exit() writes what was already logged (#307). Log writes on its own queue, and the headless commands exit
+// straight after their last timing line; without this, those lines could be lost with the queue.
+atexit { Log.flush() }
+
 #if DEBUG
 if CommandLine.arguments.contains("--probe-watch-keep") {
     MainActor.assumeIsolated { WatchKeepLayoutProbe.run() }
@@ -21,6 +25,9 @@ if CommandLine.arguments.contains("--probe-chat-layout") {
 }
 if CommandLine.arguments.contains("--probe-main-thread-diagnostics") {
     MainActor.assumeIsolated { MainThreadDiagnosticsProbe.run() }
+}
+if CommandLine.arguments.contains("--probe-log-exit") {
+    LogExitProbe.run()
 }
 #endif
 
