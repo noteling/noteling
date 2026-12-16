@@ -137,8 +137,9 @@ enum HeadlessClick {
         }
         if ask.fire, let expect = ask.expect, expect.page != pageToken { return refuse(Exit.pageChanged.rawValue, "page_changed") }
         // A native window that moved while it was read, and again while it was read once more: where its controls are
-        // isn't known from this read, and the press re-finds the control by where it is. Nothing is spent.
-        if ask.fire, page.window != nil, page.windowMoved { return refuse(Exit.pageChanged.rawValue, "control_changed") }
+        // isn't known from this read, and the press re-finds the control by where it is. Nothing is spent. Same exit as
+        // control_changed; its own reason so the logs tell a moving window from a changed control.
+        if ask.fire, page.window != nil, page.windowMoved { return refuse(Exit.pageChanged.rawValue, "window_moved") }
         let hits = exact(ask.name, role: ask.role, in: page)
         let found = HeadlessRead.find(ask.name, role: ask.role, in: page)
         // An alike hit's label is the control's own name on this page (page words): report counts only.
