@@ -2,39 +2,292 @@ import AppKit
 import ApplicationServices
 import Foundation
 
-// FAIL-FIRST STUB (#278 PR 2): the API the tests compile against, with no behaviour yet.
+// MARK: - --type (#278 PR 2)
+
+/// `--type TEXT --into NAME [--role R] [--app BUNDLE] --json --token T --prepare [--submit]` and
+/// `--type TEXT --into NAME ... --json --token T --fire --expect PAGE,HIT [--submit --named-approval NAME]
+/// [--require-front] [--quiet-for SECONDS]`: set the whole value of exactly one named field (replace, never append) through
+/// Accessibility, at most once, then read it back and compare. No keystrokes type the text, nothing is activated and the
+/// app need not be in front. `--submit` then posts Return once to the app, a confirm-class action like a Send button:
+/// it needs `--named-approval` equal to the field's name, checked before anything is typed.
+///
+/// The field is found as `--click` finds a control (exact name, exactly one, visible, enabled) and must be a text
+/// field, text area, search field or combo box (else exit 8 "not_a_field"). A password field, or one whose name looks
+/// like a secret, is forbidden (exit 7) by `IrreversibleGuard.classifyType`. The text is never echoed: the report
+/// carries `typed_chars` (Unicode scalars), `had_value` (the field wasn't empty before) and, with `--submit`,
+/// `submitted` (Return posted; not proof anything was sent).
+///
+/// Its hit token is a click's under its own prefix, so a click's tokens never fire a type. `--quiet-for` is checked
+/// before the spend (exit 10, token unspent), after re-finding the field (exit 6 "user_active_after_spend", nothing
+/// typed) and, with `--submit`, once more just before Return (exit 6 "user_active_before_submit": typed, not submitted).
 extension HeadlessClick {
+    /// The field, found again live: whether it held anything, and the three things `--type` does to it.
     struct LiveField {
+        /// The field wasn't empty before the type. Only this boolean leaves; never what was in it.
         var hadValue: Bool
+        /// Focus the field, set its whole value to the text, read it back; true only when it reads back exactly.
         var set: (String) -> Bool
+        /// The app's focused element is still this field, and it still isn't a password field.
         var focused: () -> Bool
+        /// Post Return (key down and up) to the app's process.
         var submit: () -> Bool
     }
 
-    static func decideType(_ page: PageSnapshot, _ ask: Ask, front: Bool) -> (Report, PageElement?) {
-        (Report(ok: false, exit: HeadlessRead.Exit.usage.rawValue), nil)
+    /// The roles `--into` can name: what a person types into.
+    static func isField(_ e: PageElement) -> Bool { PageWalk.editable.contains(e.role) }
+
+    /// What `classifyType` is told: a password field by subrole or kind, or a field named like a secret (the same
+    /// names whose values the page read already withholds).
+    static func isSecureField(_ e: PageElement) -> Bool {
+        e.subrole == "AXSecureTextField" || e.kind == "password field" || SecretWords.looksSecret(e.label)
     }
 
-    static func askType(_ args: [String]) -> Result<Ask, Usage> { .failure(Usage(message: "not yet")) }
+    static func typeGuard(_ e: PageElement) -> IrreversibleGuard.Classification {
+        IrreversibleGuard.classifyType(into: IrreversibleGuard.ElementInfo(
+            role: e.role, subrole: e.subrole, title: e.label, description: nil, domID: e.domID, value: nil,
+            isSecure: isSecureField(e)))
+    }
+
+    /// A click's hit token under the type's own prefix: a named click's tokens never fire a type, nor the reverse.
+    static func typeHitToken(_ e: PageElement, key: String) -> String { mac(key, "type-hit|" + hitToken(e, key: key)) }
+
+    /// Everything `--type --prepare` reports, and for `--fire` whether it may type: the report so far and the one field
+    /// (nil when it must not). Pure.
+    static func decideType(_ page: PageSnapshot, _ ask: Ask, front: Bool) -> (Report, PageElement?) {
+        var report = Report(ok: false, exit: HeadlessRead.Exit.ok.rawValue, page: HeadlessRead.counts(page),
+                            host: page.key?.host)
+        func refuse(_ exit: Int32, _ reason: String) -> (Report, PageElement?) {
+            report.ok = false; report.exit = exit; report.reason = reason
+            return (report, nil)
+        }
+        guard let pageToken = pageToken(page, key: ask.key) else {
+            return refuse(HeadlessRead.Exit.noWindow.rawValue, "no_page")
+        }
+        if ask.fire, let expect = ask.expect, expect.page != pageToken { return refuse(Exit.pageChanged.rawValue, "page_changed") }
+        if ask.fire, page.window != nil, page.windowMoved { return refuse(Exit.pageChanged.rawValue, "window_moved") }
+        let hits = exact(ask.name, role: ask.role, in: page)
+        let found = HeadlessRead.find(ask.name, role: ask.role, in: page)
+        report.find = found.match == "exact" ? found
+            : HeadlessRead.Found(name: ask.name, role: ask.role, match: found.match, count: found.count,
+                                 unique: found.unique, visible: found.visible, hits: [])
+        if hits.isEmpty {
+            if found.match == "alike" { return refuse(Exit.notUniqueOrNotExact.rawValue, "not_exact") }
+            return refuse((page.loading || page.truncated ? HeadlessRead.Exit.partial : HeadlessRead.Exit.notFound).rawValue,
+                          "not_found")
+        }
+        if hits.count > 1 { return refuse(Exit.notUniqueOrNotExact.rawValue, "not_unique") }
+        let hit = hits[0]
+        if !hit.visible { return refuse(Exit.notUniqueOrNotExact.rawValue, "not_visible") }
+        if !hit.enabled { return refuse(Exit.notUniqueOrNotExact.rawValue, "disabled") }
+        if !isField(hit) { return refuse(Exit.notUniqueOrNotExact.rawValue, "not_a_field") }
+        if case .forbidden = typeGuard(hit) {
+            report.guard = "forbidden"
+            return refuse(Exit.guardRefused.rawValue, "guard_forbidden")
+        }
+        let hitToken = typeHitToken(hit, key: ask.key)
+        report.page_token = pageToken
+        report.hit_token = hitToken
+        if page.sheet != nil {
+            return refuse(ask.fire ? Exit.pageChanged.rawValue : Exit.guardRefused.rawValue, "sheet_open")
+        }
+        report.guard = ask.submit ? "confirm" : "safe"
+        guard ask.fire else {
+            report.ok = true
+            return (report, nil)
+        }
+        if let expect = ask.expect, expect.hit != hitToken { return refuse(Exit.pageChanged.rawValue, "control_changed") }
+        if ask.submit,
+           NoteAnchor.norm(ask.namedApproval) == nil || NoteAnchor.norm(ask.namedApproval) != NoteAnchor.norm(hit.label) {
+            return refuse(Exit.guardRefused.rawValue, "guard_confirm")
+        }
+        if ask.requireFront && !front { return refuse(Exit.notFront.rawValue, "not_front") }
+        report.ok = true
+        return (report, hit)
+    }
+
+    // MARK: Arguments
+
+    static func askType(_ args: [String]) -> Result<Ask, Usage> {
+        let v = HeadlessRead.value
+        let text = v("--type", args), into = v("--into", args), role = v("--role", args), token = v("--token", args)
+        let app = v("--app", args), expect = v("--expect", args), named = v("--named-approval", args)
+        let quiet = v("--quiet-for", args)
+        for case .some(nil) in [text, into, role, token, app, expect, named, quiet] {
+            return .failure(Usage(message: "A flag is missing its value (text starting with -- can't be typed)."))
+        }
+        if args.contains("--click") || args.contains("--click-at") {
+            return .failure(Usage(message: "Give one of --click, --click-at and --type."))
+        }
+        guard let text = text ?? nil, !text.isEmpty else { return .failure(Usage(message: "--type needs the text to type.")) }
+        guard let into = into ?? nil, NoteAnchor.norm(into) != nil else {
+            return .failure(Usage(message: "--type needs --into NAME: the field's exact name."))
+        }
+        let prepare = args.contains("--prepare"), fire = args.contains("--fire")
+        guard prepare != fire else { return .failure(Usage(message: "Give exactly one of --prepare and --fire.")) }
+        guard args.contains("--json") else { return .failure(Usage(message: "--type speaks JSON only: add --json.")) }
+        guard let key = token ?? nil, isToken(key) else { return .failure(Usage(message: "--token takes 64 lowercase hex characters.")) }
+        var ask = Ask(name: into, role: role ?? nil, key: key, fire: fire, namedApproval: named ?? nil,
+                      requireFront: args.contains("--require-front"))
+        ask.text = text
+        ask.submit = args.contains("--submit")
+        if fire {
+            let parts = (expect ?? nil)?.split(separator: ",").map(String.init) ?? []
+            guard parts.count == 2, parts.allSatisfy({ isToken($0) }) else {
+                return .failure(Usage(message: "--fire needs --expect PAGE,HIT: the two tokens --prepare gave."))
+            }
+            ask.expect = (parts[0], parts[1])
+            if let quiet = quiet ?? nil {
+                guard let seconds = TimeInterval(quiet), seconds.isFinite, seconds > 0 else {
+                    return .failure(Usage(message: "--quiet-for takes a positive number of seconds."))
+                }
+                ask.quietFor = seconds
+            }
+        } else if expect != nil {
+            return .failure(Usage(message: "--expect goes with --fire only."))
+        } else if quiet != nil {
+            return .failure(Usage(message: "--quiet-for goes with --fire only."))
+        }
+        return .success(ask)
+    }
+
+    // MARK: Running
 
     static func runType(_ args: [String], hands: Hands = .live, print say: (String) -> Void = { print($0) }) -> Int32 {
-        say(json(Report(ok: false, exit: HeadlessRead.Exit.usage.rawValue)))
-        return HeadlessRead.Exit.usage.rawValue
+        let browser = hands.browser
+        defer { browser.settle() }
+        func out(_ report: Report) -> Int32 { say(json(report)); return report.exit }
+        let ask: Ask
+        switch askType(args) {
+        case .failure(let usage): return out(Report(ok: false, exit: HeadlessRead.Exit.usage.rawValue, error: usage.message))
+        case .success(let a): ask = a
+        }
+        let app = HeadlessRead.value(after: "--app", in: args) ?? nil
+        let native = HeadlessRead.isNative(app)
+        guard browser.trusted() else {
+            return out(Report(ok: false, exit: HeadlessRead.Exit.noPermission.rawValue,
+                              error: "Accessibility permission isn't granted to the app running this."))
+        }
+        let page: PageSnapshot?
+        let running = browser.app(app)
+        if let running { page = native ? browser.readWindow(running) : ReadPageCommand.read(running, with: browser) } else { page = nil }
+        guard let running, let page else {
+            if native {
+                return out(Report(ok: false, exit: HeadlessRead.Exit.noWindow.rawValue,
+                                  error: "No window of that app answered Accessibility.", reason: "no_app_window"))
+            }
+            return out(Report(ok: false, exit: HeadlessRead.Exit.noWindow.rawValue, error: "No browser window with a page was found."))
+        }
+        var (report, hit) = decideType(page, ask, front: hands.isFront(running))
+        guard ask.fire, let hit, let text = ask.text else { return out(report) }
+        func stop(_ exit: Exit, _ reason: String) -> Int32 {
+            report.ok = false; report.exit = exit.rawValue; report.reason = reason
+            if report.typed == nil { report.typed = false }
+            if ask.submit { report.submitted = false }
+            return out(report)
+        }
+        if let quiet = ask.quietFor, hands.idle() < quiet { return stop(.userActive, "user_active") }
+        guard hands.spend(ask.key) else { return stop(.pageChanged, "token_used") }
+        guard let field = hands.field(running, hit) else { return stop(.pageChanged, "control_changed") }
+        if let quiet = ask.quietFor, hands.idle() < quiet { return stop(.pageChanged, "user_active_after_spend") }
+        report.had_value = field.hadValue
+        guard field.set(text) else { return stop(.pageChanged, "value_not_set") }
+        report.typed = true
+        report.typed_chars = text.unicodeScalars.count
+        if ask.submit {
+            // Last mile: the person, then the focus, just before Return.
+            if let quiet = ask.quietFor, hands.idle() < quiet { return stop(.pageChanged, "user_active_before_submit") }
+            guard field.focused() else { return stop(.pageChanged, "focus_moved") }
+            guard field.submit() else { return stop(.pageChanged, "not_submitted") }
+            report.submitted = true
+        }
+        report.ok = true
+        return out(report)
     }
 }
 
+/// The one type: re-find the field at the hit's centre through Accessibility, climb to the editable element, check it is
+/// still the same, settable, enabled field and not a password field, then set its value and read it back.
 enum LiveType {
+    /// One element on the way up from what is under the hit's centre, as the type checks it.
     struct Seen: Equatable {
         var role: String?
         var subrole: String?
         var title: String?
         var description: String?
         var placeholder: String?
+        /// Nil when the element doesn't say.
         var enabled: Bool?
+        /// Its value can be set through Accessibility.
         var settable: Bool
     }
 
-    static func pick(_ chain: [Seen], for hit: PageElement) -> Int? { nil }
-    static func matches(_ actual: String?, _ expected: String) -> Bool { false }
-    static func resolve(_ app: NSRunningApplication, _ hit: PageElement) -> HeadlessClick.LiveField? { nil }
+    /// Pure: of the chain from the element under the hit's centre up through its ancestors, the index of the field to
+    /// type into, or nil when it must not be typed into: the first editable element within `LivePress.climb`, and only
+    /// when its role and name (title, else description, else placeholder, as the page read names it) are the hit's,
+    /// it isn't a password field, isn't disabled and its value is settable.
+    static func pick(_ chain: [Seen], for hit: PageElement) -> Int? {
+        guard let i = chain.prefix(LivePress.climb).firstIndex(where: { $0.role.map(PageWalk.editable.contains) == true })
+        else { return nil }
+        let el = chain[i]
+        guard el.role == hit.role, el.subrole != "AXSecureTextField", el.enabled != false, el.settable else { return nil }
+        let label = [el.title, el.description, el.placeholder]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+        guard NoteAnchor.norm(label) == NoteAnchor.norm(hit.label) else { return nil }
+        return i
+    }
+
+    /// The value read back is exactly the text, compared in UTF-16 (as Accessibility counts), with no normalisation.
+    static func matches(_ actual: String?, _ expected: String) -> Bool {
+        guard let actual else { return false }
+        return actual.utf16.elementsEqual(expected.utf16)
+    }
+
+    static func resolve(_ app: NSRunningApplication, _ hit: PageElement) -> HeadlessClick.LiveField? {
+        guard let frame = hit.frame else { return nil }
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(axApp, 0.5)
+        var found: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(axApp, Float(frame.midX), Float(frame.midY), &found) == .success,
+              var el = found else { return nil }
+        var chain: [Seen] = [], elements: [AXUIElement] = []
+        while chain.count < LivePress.climb {
+            let role = AX.string(el, kAXRoleAttribute)
+            var enabled: CFTypeRef?
+            let known = AXUIElementCopyAttributeValue(el, kAXEnabledAttribute as CFString, &enabled) == .success
+            var settable = DarwinBoolean(false)
+            let canSet = AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &settable) == .success && settable.boolValue
+            chain.append(Seen(role: role, subrole: AX.string(el, kAXSubroleAttribute), title: AX.string(el, kAXTitleAttribute),
+                              description: AX.string(el, kAXDescriptionAttribute),
+                              placeholder: AX.string(el, kAXPlaceholderValueAttribute),
+                              enabled: known ? enabled as? Bool : nil, settable: canSet))
+            elements.append(el)
+            if role.map(PageWalk.editable.contains) == true { break }
+            guard let parent = AX.element(el, kAXParentAttribute) else { break }
+            el = parent
+        }
+        guard let i = pick(chain, for: hit) else { return nil }
+        let target = elements[i]
+        let pid = app.processIdentifier
+        let hadValue = !(AX.string(target, kAXValueAttribute) ?? "").isEmpty
+        return HeadlessClick.LiveField(
+            hadValue: hadValue,
+            set: { text in
+                AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                guard AXUIElementSetAttributeValue(target, kAXValueAttribute as CFString, text as CFString) == .success
+                else { return false }
+                return matches(AX.string(target, kAXValueAttribute), text)
+            },
+            focused: {
+                guard let now = AX.element(axApp, kAXFocusedUIElementAttribute), CFEqual(now, target) else { return false }
+                return AX.string(target, kAXSubroleAttribute) != "AXSecureTextField"
+            },
+            submit: {
+                // Return: virtual key 36.
+                guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true),
+                      let up = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: false) else { return false }
+                down.postToPid(pid)
+                up.postToPid(pid)
+                return true
+            })
+    }
 }

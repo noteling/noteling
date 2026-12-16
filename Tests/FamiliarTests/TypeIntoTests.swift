@@ -238,7 +238,7 @@ struct TypeIntoTests {
         let log = Log()
         let (_, r, json) = Self.run([], hands: Self.hands(log, windows: [Self.window()], hadValue: true))
         #expect(r.had_value == true && r.typed == true)
-        #expect(!json.contains("value\":"))
+        #expect(!json.contains("\"value\""))
     }
 
     @Test func aValueThatDidntTakeIsValueNotSetAndNothingElseIsTried() {
