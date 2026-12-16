@@ -337,6 +337,19 @@ build/Noteling.app/Contents/MacOS/Noteling --ensure audio --profile zoom --json 
 - `read fresh=F attempts=N total_ms=T` after the last attempt.
 - `settle` just before the command lets the browser go, then `flag off pid=P set_ms=S span_ms=T` once setting it off has returned, where T runs from just before it was set on. A page read falls inside the span: don't add them.
 
+**One hold across several commands (`--session`, 0.10.44, #301).** Each call above turns the browser's page trees on and lets them go as it returns, so a find, a prepare and a fire made as three calls build the page tree three times. A session runs them in one process under one hold:
+
+```bash
+build/Noteling.app/Contents/MacOS/Noteling --session    # no other arguments; commands come on stdin
+```
+
+- **Line format.** Each stdin line is one command: a JSON array of the arguments that call would take alone, without the program, e.g. `["--find","Add to cart","--json"]`, then `["--click","Add to cart","--prepare","--json","--token","T"]`, then the `--fire` line with the `--expect` from the prepare's reply. Write one line, read its reply, then write the next.
+- **Allowed commands.** `--find`, `--read-page --json`, `--click`, `--click-at` and `--type`, each with its own flags, rules and exits, unchanged. Refused on their own line, as usage (exit 2): `--ensure`, a nested `--session`, any option that reads stdin (`*-stdin`, since stdin carries the commands), any other command, and a line that isn't a non-empty JSON array of strings. A refused line reads nothing and the session goes on.
+- **Output.** stdout is exactly one line per command, flushed as it is written: the JSON object that command prints when called alone, byte for byte, with its own `exit`. There is no other stdout line, before or after.
+- **The hold spans lines.** The page trees go on with the first command that needs them and go off once, as the session ends. Every command still reads the page afresh and makes all of its checks: tokens, `--expect`, guards, the front and idle checks. A token still fires at most once. An empty read under a hold Noteling owns, including the 2nd and later commands', is read again for the page to build, as a single call's is (up to 10 × 500 ms). A browser that another assistive app had on (`took=foreign`) is read once per command, as today, and is never turned off.
+- **Bounds (fixed, not settable).** 30 s with no new line, 120 s in all, 50 commands. A line after the 50th isn't run. If the gap between your lines can be longer than 30 s, make single calls instead.
+- **Process exit.** **0** at EOF, whatever each line's `exit` was: a bad line changes only its own line's object. **15** when a bound or a signal (SIGINT, SIGTERM, SIGHUP) ends the session. Both settle the browser once. The reason is on stderr only: `timing: session end reason=eof|idle|total|count|signal commands=N`. Each command also gets `timing: session line n=N exit=E ms=M`. `--session` with any other argument exits 2.
+
 First launch creates `~/.noteling/` (or `$NOTELING_HOME`) with `config.json`, `tools/` (example packs copied in) and `noteling.log`. If you used the app before it was renamed, an existing `~/.familiar` is moved there on first launch, and `$FAMILIAR_HOME` still works.
 Right-click the bubble → **Settings…** to choose the Claude connection, enter pack secrets, and set the hotkey, hold time and start-at-login.
 Secrets never go into `config.json`: dev builds keep them owner-only in `~/.noteling/secrets.json` (a self-signed app is re-identified by macOS on every rebuild, so the Keychain would prompt each time); set `secretsStore` to `keychain` for Developer ID builds.

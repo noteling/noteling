@@ -24,7 +24,21 @@ if CommandLine.arguments.contains("--probe-main-thread-diagnostics") {
 }
 #endif
 
-if CommandLine.arguments.contains("--record-synthetic") {
+if CommandLine.arguments == [CommandLine.arguments[0], "--session"] {
+    // 0.10.44 (#301): several headless commands, one per stdin line, under one browser hold, settled once on the way
+    // out (HeadlessSession). stdout is one JSON line per command; exit 0 at EOF, HeadlessSession.boundExit on a bound
+    // or SIGINT/TERM/HUP.
+    Timing.on = true
+    let feed = HeadlessSession.Feed()
+    let sessionSignals = HeadlessSession.endOnSignals()
+    Task.detached { exit(HeadlessSession.run(next: feed.next)) }
+    RunLoop.main.run()
+    withExtendedLifetime(sessionSignals) {}
+} else if CommandLine.arguments.contains("--session") {
+    print(HeadlessRead.json(HeadlessRead.Report(ok: false, exit: HeadlessRead.Exit.usage.rawValue,
+                                                error: "--session takes no other arguments: each command comes on stdin.")))
+    exit(HeadlessRead.Exit.usage.rawValue)
+} else if CommandLine.arguments.contains("--record-synthetic") {
     Task { @MainActor in
         await runRecordSynthetic()
         exit(0)
