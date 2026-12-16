@@ -65,5 +65,6 @@ fi
 
 spctl -a -vv "$APP" 2>&1 | tail -1
 spctl -a -vv -t open --context context:primary-signature "$DMG" 2>&1 | tail -1
-(cd "$DIST" && shasum -a 256 *.dmg *.pkg > SHA256SUMS.txt)
+# SHA256SUMS.txt is published next to the DMG, so it lists only the DMG; the .pkg (MDM, not published) gets its own file.
+(cd "$DIST" && shasum -a 256 *.dmg > SHA256SUMS.txt && shasum -a 256 *.pkg > SHA256SUMS-pkg.txt)
 ls -la "$DIST"
