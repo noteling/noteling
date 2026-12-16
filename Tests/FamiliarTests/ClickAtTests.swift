@@ -213,6 +213,8 @@ struct ClickAtTests {
         let named = AnyAppTests.prepare(Self.window, "Clear")
         let at = Self.prepare()
         #expect(named.page_token != at.page_token)
+        // Neither half gives away (or is) the named click's token.
+        #expect(named.page_token!.prefix(32) != at.page_token!.prefix(32))
         #expect(named.hit_token != at.hit_token && at.hit_token == HeadlessClick.atHitToken(Self.clear, key: Self.key))
         #expect(HeadlessClick.atHitToken(Self.clear, key: Self.key) != HeadlessClick.hitToken(Self.clear, key: Self.key))
     }
