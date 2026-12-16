@@ -282,6 +282,11 @@ struct BackgroundTaskPanelView: View {
                     .buttonStyle(TaskActionStyle(accent: false))
                     .help("Stop this task")
             } else {
+                if let record = store.selectedRecord, record.handback?.canKeepGoing == true, store.onKeepGoing != nil {
+                    Button("Keep going") { _ = store.onKeepGoing?(record.report) }
+                        .buttonStyle(TaskActionStyle(accent: true))
+                        .help("Carries on from where it stopped, in the same conversation")
+                }
                 if let record = store.selectedRecord, store.onChatAbout != nil {
                     Button("Chat about it") { store.onChatAbout?(record.report) }
                         .buttonStyle(TaskActionStyle(accent: true))
@@ -316,6 +321,12 @@ struct BackgroundTaskPanelView: View {
 
     private func result(_ record: BackgroundTaskRecord) -> some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let handback = record.handback {
+                // Where it stopped, in the person's words (#306); what it did follows as its own text.
+                Text(handback.stoppedAt).font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(handback.canKeepGoing ? Pad.ink : Pad.redInk)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             TaskResultText(text: record.text.isEmpty ? record.outcome.label : record.text)
                 .font(.system(size: 12.5)).lineSpacing(3)
                 .textSelection(.enabled)

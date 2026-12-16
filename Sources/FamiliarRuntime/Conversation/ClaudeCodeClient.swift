@@ -166,7 +166,11 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
                 }
                 if Date() > deadline {
                     endKind = .timeout
-                    throw ClaudeError(message: "Claude Code timed out. Try again with a smaller request.")
+                    // A step still running is answered as interrupted, so the kept history stays valid to resend;
+                    // the catch below stops it before the turn ends.
+                    if let pending { Self.appendResult(.text(ToolHistory.interruptedText, isError: true), pending: pending, messages: &messages) }
+                    // The steps taken so far are in `messages`: the turn is kept and can be continued (#306).
+                    throw ConversationCut(ended: ended(), message: "Claude Code timed out, so I stopped here.")
                 }
                 let outputSize = (try? FileManager.default.attributesOfItem(atPath: workspace.output.path)[.size] as? NSNumber)?.intValue ?? 0
                 if outputSize > 64 * 1024 * 1024 { throw ClaudeError(message: "Claude Code returned too much output. Start a new conversation and try a smaller request.") }
@@ -240,7 +244,7 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
                   result["subtype"] as? String == "success" else {
                 if result["subtype"] as? String == "error_max_turns" {
                     endKind = .toolLimit
-                    throw ClaudeError(message: "Claude Code reached Noteling's tool limit. Ask a follow-up to continue.")
+                    throw ConversationCut(ended: ended(), message: "I used up my \(maxToolRounds) steps before finishing, so I stopped here.")
                 }
                 throw ClaudeError(message: Self.failureMessage(String(decoding: stdout, as: UTF8.self)))
             }

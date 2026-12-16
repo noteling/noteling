@@ -63,6 +63,93 @@ struct ExecutionCoordinatorTests {
         #expect(coordinator.conversation.messages.count == 2)
     }
 
+    /// #306: a turn cut short (tool limit, timeout) keeps the request and the steps taken, so Keep going can continue
+    /// it; other failures still drop the turn (the test below).
+    @Test(arguments: [TurnEnd.Kind.toolLimit, .timeout])
+    func aCutTurnKeepsTheRequestAndItsStepsAndEndsAsAReplyThatSaysHowItEnded(kind: TurnEnd.Kind) async throws {
+        let session = ConversationSession()
+        let coordinator = ExecutionCoordinator(conversation: session)
+        let step: [[String: Any]] = [
+            ["role": "assistant", "content": [["type": "tool_use", "id": "t1", "name": "echo", "input": [:] as [String: Any]]]],
+            ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t1", "content": "done"]]],
+        ]
+        let client = FakeClient { _, _, _, _, _, _ in
+            throw ConversationCut(ended: TurnEnd(kind: kind, calls: 40, cap: 40), message: "cut")
+        }
+        client.historyBeforeBehavior = step
+        var cleanups = 0
+        let result = try await coordinator.run(client: client, content: [text("Fill the form")], prepareImages: false,
+                                               prepare: { try plan() }, cleanup: { cleanups += 1 })
+
+        guard case .reply(let reply) = result.outcome else { Issue.record("Expected a kept turn, got \(result.outcome)"); return }
+        #expect(reply.ended?.kind == kind)
+        #expect(result.accepted)
+        #expect(cleanups == 1)
+        #expect(!session.isRunning)
+        // The request, the step and its result, then one assistant note, so the history stays valid to continue.
+        #expect(session.messages.count == 4)
+        let first = try #require(session.messages.first?["content"] as? [[String: Any]])
+        #expect(first.first?["text"] as? String == "Fill the form")
+        #expect(NSArray(array: Array(session.messages[1...2])).isEqual(to: step))
+        #expect(session.messages.last?["role"] as? String == "assistant")
+        #expect(ToolHistory.isWellFormed(session.messages))
+    }
+
+    /// #306: a timeout can cut a step off mid-flight, leaving a tool_use with no result. The kept history must still
+    /// be valid to resend: the step gets an "interrupted" result, and the request Keep going builds is well-formed.
+    @Test
+    func aStepCutOffMidFlightGetsAnInterruptedResultSoTheKeptHistoryIsValidToResend() async throws {
+        let session = ConversationSession()
+        let coordinator = ExecutionCoordinator(conversation: session)
+        let open: [[String: Any]] = [
+            ["role": "assistant", "content": [["type": "tool_use", "id": "t1", "name": "echo", "input": [:] as [String: Any]]]],
+            ["role": "user", "content": [["type": "tool_result", "tool_use_id": "t1", "content": "done"]]],
+            ["role": "assistant", "content": [["type": "tool_use", "id": "t2", "name": "computer", "input": [:] as [String: Any]]]],
+        ]
+        let client = FakeClient { _, _, _, _, _, _ in
+            throw ConversationCut(ended: TurnEnd(kind: .timeout, calls: 2, cap: 40), message: "cut")
+        }
+        client.historyBeforeBehavior = open
+        let result = try await coordinator.run(client: client, content: [text("Fill the form")], prepareImages: false,
+                                               prepare: { try plan() }, cleanup: {})
+
+        guard case .reply(let reply) = result.outcome else { Issue.record("Expected a kept turn, got \(result.outcome)"); return }
+        #expect(reply.ended?.kind == .timeout)
+        #expect(result.accepted)
+        // request, t1 + result, t2 + interrupted result, note
+        #expect(session.messages.count == 6)
+        let closing = try #require(session.messages[4]["content"] as? [[String: Any]])
+        #expect(session.messages[4]["role"] as? String == "user")
+        #expect(closing.first?["tool_use_id"] as? String == "t2")
+        #expect(closing.first?["is_error"] as? Bool == true)
+        #expect((closing.first?["content"] as? String)?.lowercased().contains("interrupted") == true)
+        #expect(ToolHistory.isWellFormed(session.messages))
+
+        // Keep going: the next turn resends this history plus the new request, and that request is well-formed.
+        var sent: [[String: Any]] = []
+        let next = FakeClient { _, _, _, messages, _, _ in
+            sent = messages
+            return .init(reply: ClaudeReply(text: "ok", inputTokens: 0, outputTokens: 0, cacheRead: 0, toolCalls: 0), appended: [])
+        }
+        _ = try await coordinator.run(client: next, content: [text("Keep going")], prepareImages: false,
+                                      prepare: { try plan() }, cleanup: {})
+        #expect(sent.count == 7)
+        #expect(ToolHistory.isWellFormed(sent))
+    }
+
+    @Test
+    func toolHistoryWellFormednessCatchesUnansweredAndOrphanedSteps() {
+        let use: [String: Any] = ["role": "assistant", "content": [["type": "tool_use", "id": "a", "name": "x", "input": [:] as [String: Any]]]]
+        let answer: [String: Any] = ["role": "user", "content": [["type": "tool_result", "tool_use_id": "a", "content": "ok"]]]
+        let other: [String: Any] = ["role": "user", "content": [["type": "tool_result", "tool_use_id": "b", "content": "ok"]]]
+        let ask: [String: Any] = ["role": "user", "content": "hi"]
+        #expect(ToolHistory.isWellFormed([ask, use, answer]))
+        #expect(!ToolHistory.isWellFormed([ask, use]))
+        #expect(!ToolHistory.isWellFormed([ask, use, other]))
+        #expect(!ToolHistory.isWellFormed([ask, use, ask, answer]))
+        #expect(!ToolHistory.isWellFormed([ask, other]))
+    }
+
     @Test(arguments: [true, false])
     func preparationAndProviderFailuresCleanUpOnceAndDropOnlyTheFailedTurn(failPreparation: Bool) async throws {
         let session = ConversationSession()

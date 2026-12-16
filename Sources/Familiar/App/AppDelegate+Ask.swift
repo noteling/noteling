@@ -17,6 +17,7 @@ extension AppDelegate {
         briefs = PageBriefs(registry: registry)
         assistant = Assistant(config: effectiveConfig, watcher: watcher, registry: registry, shell: shell, learning: learning, execution: execution, desktop: desktop)
         desktop.tasks.onChatAbout = { [weak self] record in self?.assistant.chatAbout(record) }   // the task window's door into the chat
+        desktop.tasks.onKeepGoing = { [weak self] record in self?.assistant.keepGoing(record) ?? false }   // #306
         assistant.briefs = briefs
         assistant.recall = recall
         assistant.onStartWand = { [weak self] in self?.startWand() }

@@ -10,4 +10,7 @@ struct TaskReport {
     let text: String
     let line: String
     let image: CGImage?
+    /// Handed back with Keep going offered (#306), and the window it worked in, to carry on there.
+    var canKeepGoing = false
+    var window: CGWindowID? = nil
 }

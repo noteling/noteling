@@ -615,6 +615,72 @@ struct ClaudeClientTests {
         #expect(!String(describing: messages).contains("cut-call"))       // the history stays valid for the next turn
     }
 
+    /// #306 ruling A: the API connection says how a turn ended, like Claude Code does, so a tool cap shows the same
+    /// handback on either connection. The cap is recorded when the summarizing round starts; the latch from the batch rule.
+    @Test
+    func aTurnThatHitsTheToolCapEndsAsToolLimitAndNamesTheLatch() async throws {
+        func use(_ id: String, _ name: String, computer: Bool = false) -> [String: Any] {
+            var block: [String: Any] = ["type": "tool_use", "id": id, "name": name, "input": [:]]
+            if computer { block["toolset_name"] = "computer" }
+            return block
+        }
+        let fixture = try HTTPFixture(responses: [
+            HTTPFixture.Response(json: ["stop_reason": "tool_use", "content": [use("c1", "left_click", computer: true), use("c2", "type", computer: true)]]),
+            HTTPFixture.Response(json: ["stop_reason": "tool_use", "content": [use("l1", "notes__lookup")]]),
+            HTTPFixture.Response(json: ["stop_reason": "tool_use", "content": [use("l2", "notes__lookup")]]),
+            HTTPFixture.Response(json: ["stop_reason": "end_turn", "content": [["type": "text", "text": "I tried Save and looked up the notes."]]]),
+        ])
+        defer { fixture.close() }
+        let client = ClaudeClient(options: options(baseURL: fixture.baseURL), session: fixture.session)
+        client.maxToolRounds = 2
+        var messages: [[String: Any]] = [["role": "user", "content": "Save it."]]
+        var calls: [String] = []
+        let reply = try await client.converse(system: "Fixture prompt", tools: [["type": "computer_toolset_20260801"], ["name": "notes__lookup"]],
+                                              messages: &messages, executor: { name, _, _ in
+            calls.append(name)
+            return name == "left_click" ? .text("Not done: the button moved.", isError: true) : .text("ok")
+        }, onStatus: { _ in })
+
+        #expect(calls == ["left_click", "notes__lookup"])
+        #expect(reply.ended == TurnEnd(kind: .toolLimit, calls: 2, cap: 2, latchedBy: "left_click"))
+        #expect(reply.text == "I tried Save and looked up the notes.")
+        #expect(ToolHistory.isWellFormed(messages))
+    }
+
+    @Test
+    func aTurnThatAnswersWithoutTheCapEndsAsAnAnswer() async throws {
+        let fixture = try HTTPFixture(responses: [
+            HTTPFixture.Response(json: ["stop_reason": "end_turn", "content": [["type": "text", "text": "Done."]]]),
+        ])
+        defer { fixture.close() }
+        let reply = try await ask(fixture)
+        #expect(reply.ended == TurnEnd(kind: .answer, calls: 0, cap: ClaudeClient(options: options(baseURL: fixture.baseURL)).maxToolRounds))
+    }
+
+    /// The summarizing round is the last one. Before, the counter went back to one under the cap, so a model that kept
+    /// calling tools alternated a real round with a refused one and never stopped.
+    @Test
+    func toolsCalledAgainAfterTheSummarizingRoundDoNotRunAndTheTurnEnds() async throws {
+        let again = try HTTPFixture.Response(json: ["stop_reason": "tool_use", "content": [
+            ["type": "text", "text": "Still looking."],
+            ["type": "tool_use", "id": "x", "name": "notes__lookup", "input": [:]]]])
+        let fixture = HTTPFixture(responses: [again, again, again, again, again, again])
+        defer { fixture.close() }
+        let client = ClaudeClient(options: options(baseURL: fixture.baseURL), session: fixture.session)
+        client.maxToolRounds = 1
+        var messages: [[String: Any]] = [["role": "user", "content": "Find it."]]
+        var calls = 0
+        let reply = try await client.converse(system: "Fixture prompt", tools: [["name": "notes__lookup"]], messages: &messages,
+                                              executor: { _, _, _ in calls += 1; return .text("ok") }, onStatus: { _ in })
+
+        #expect(calls == 1)
+        #expect(fixture.requests.count == 3)       // one real round, the summarizing round, then the turn ends
+        #expect(reply.ended?.kind == .toolLimit)
+        #expect(reply.text == "Still looking.")
+        #expect(ToolHistory.isWellFormed(messages))
+        #expect(messages.last?["role"] as? String == "assistant")
+    }
+
     private func ask(_ fixture: HTTPFixture) async throws -> ClaudeReply {
         let client = ClaudeClient(options: options(baseURL: fixture.baseURL), session: fixture.session)
         client.retryDelays = [0, 0]

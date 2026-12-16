@@ -65,6 +65,13 @@ package final class ClaudeClient: ConversationClient, ModelSwitchable, StreamsTe
         var totalIn = 0, totalOut = 0, cacheRead = 0, toolCalls = 0
         var rounds = 0
         var budget = maxTokens
+        // How the turn ended (#306), as Claude Code reports it: the cap once the summarizing round starts, and the
+        // first computer action the batch rule stopped on.
+        var capped = false
+        var latchedBy: String?
+        func ended(_ kind: TurnEnd.Kind) -> TurnEnd {
+            TurnEnd(kind: capped ? .toolLimit : kind, calls: toolCalls, cap: maxToolRounds, latchedBy: latchedBy)
+        }
         while true {
             let json = try await post(system: system, tools: tools, messages: messages, maxTokens: budget)
             let usage = json["usage"] as? [String: Any] ?? [:]
@@ -94,6 +101,18 @@ package final class ClaudeClient: ConversationClient, ModelSwitchable, StreamsTe
                     content.append(["type": "text", "text": "I ran out of room before finishing."])
                 }
             }
+            if capped, stop == "tool_use" {
+                // The summarizing round was the last: tools asked for after it don't run, and they're left out so the
+                // history stays valid to send again. Without this the turn never ended.
+                content.removeAll { $0["type"] as? String == "tool_use" }
+                if !content.contains(where: { $0["type"] as? String == "text" }) {
+                    content.append(["type": "text", "text": "I reached the step limit before finishing."])
+                }
+                messages.append(["role": "assistant", "content": content])
+                let text = content.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
+                return ClaudeReply(text: text, inputTokens: totalIn, outputTokens: totalOut, cacheRead: cacheRead, toolCalls: toolCalls,
+                                   ended: ended(.toolLimit))
+            }
             // Echo the assistant turn back unchanged (including thinking blocks) so tool loops stay valid.
             messages.append(["role": "assistant", "content": content])
 
@@ -101,6 +120,7 @@ package final class ClaudeClient: ConversationClient, ModelSwitchable, StreamsTe
             if stop == "tool_use", !uses.isEmpty {
                 let stopped = shouldStop()
                 let overBudget = rounds >= maxToolRounds
+                if overBudget && !stopped { capped = true }
                 rounds += 1
                 var results: [[String: Any]] = []
                 var computerFailed = false
@@ -126,7 +146,10 @@ package final class ClaudeClient: ConversationClient, ModelSwitchable, StreamsTe
                         block["content"] = r.content
                         if r.isError {
                             block["is_error"] = true
-                            if toolset == "computer" { computerFailed = true }
+                            if toolset == "computer" {
+                                computerFailed = true
+                                if latchedBy == nil { latchedBy = name }
+                            }
                             logger("tool error: \(toolset.map { "\($0)." } ?? "")\(name): \(Self.errorLine(r.content))")
                         }
                     }
@@ -134,16 +157,17 @@ package final class ClaudeClient: ConversationClient, ModelSwitchable, StreamsTe
                 }
                 messages.append(["role": "user", "content": results])
                 if stopped {
-                    return ClaudeReply(text: "Stopped.", inputTokens: totalIn, outputTokens: totalOut, cacheRead: cacheRead, toolCalls: toolCalls)
+                    return ClaudeReply(text: "Stopped.", inputTokens: totalIn, outputTokens: totalOut, cacheRead: cacheRead, toolCalls: toolCalls,
+                                       ended: TurnEnd(kind: .stopped, calls: toolCalls, cap: maxToolRounds, latchedBy: latchedBy))
                 }
-                if overBudget { rounds = maxToolRounds - 1 }   // allow one final summarizing round
                 onStatus("Thinking…")
                 continue
             }
 
             var text = content.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n")
             if stop == "max_tokens" { text += "\n\n" + Self.cutOffNote }
-            return ClaudeReply(text: text, inputTokens: totalIn, outputTokens: totalOut, cacheRead: cacheRead, toolCalls: toolCalls)
+            return ClaudeReply(text: text, inputTokens: totalIn, outputTokens: totalOut, cacheRead: cacheRead, toolCalls: toolCalls,
+                               ended: ended(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .emptyAnswer : .answer))
         }
     }
 

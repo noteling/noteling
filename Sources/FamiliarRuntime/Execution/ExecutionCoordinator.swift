@@ -68,6 +68,7 @@ package final class ExecutionCoordinator {
             let outcome: ExecutionResult.Outcome
             let accepted: Bool
             let tools = CancellationToolJournal()
+            var messages = turn.messages
             do {
                 try Task.checkCancellation()
                 let plan = try await prepare()
@@ -80,7 +81,6 @@ package final class ExecutionCoordinator {
                 if self.conversation.isCurrent(turn) { self.publish(turn.id, .running, "Thinking…") }
                 // An update subscriber can synchronously request Stop.
                 try Task.checkCancellation()
-                var messages = turn.messages
                 let reply = try await client.converse(system: plan.system, tools: plan.router.definitions,
                                                        messages: &messages, executor: { name, input, toolset in
                     let attempt = tools.begin(name: name, input: input, toolset: toolset)
@@ -105,6 +105,16 @@ package final class ExecutionCoordinator {
                     // Retain the valid starting turn and our own account of tool outcomes.
                     accepted = self.conversation.complete(turn, messages: turn.messages + [tools.stoppedMessage()])
                     outcome = .cancelled
+                } else if let cut = error as? ConversationCut,
+                          case let kept = ToolHistory.closingInterrupted(messages),
+                          kept.last?["role"] as? String == "user", ToolHistory.isWellFormed(kept) {
+                    // Cut short (#306): keep the request and the steps taken (a step cut off mid-flight answered as
+                    // interrupted), closed by a note of where it stopped, so the next turn (Keep going) continues
+                    // from here with a history that is valid to resend. Anything else drops the turn as before.
+                    let note: [String: Any] = ["role": "assistant", "content": [["type": "text", "text": cut.message]]]
+                    accepted = self.conversation.complete(turn, messages: kept + [note])
+                    outcome = .reply(ClaudeReply(text: cut.message, inputTokens: 0, outputTokens: 0, cacheRead: 0,
+                                                 toolCalls: cut.ended.calls, ended: cut.ended))
                 } else {
                     accepted = self.conversation.fail(turn)
                     outcome = .failed(error)

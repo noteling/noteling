@@ -237,6 +237,28 @@ final class Assistant: ObservableObject {
 
     func showBackgroundTasks() { desktop?.tasks.show() }
 
+    /// Keep going (#306), the handed-back task's one tap: the person's next message in the same conversation, which kept
+    /// the task's request and steps, so it carries on from there with a fresh step budget. Nothing carries over:
+    /// approvals are asked again. False, and nothing is sent, when the chat that held the task was cleared or is busy.
+    /// It carries on in the task's own window, never whichever is in front when the person taps.
+    @discardableResult
+    func keepGoing(_ report: TaskReport) -> Bool {
+        guard report.canKeepGoing, !busy, pendingPick == nil, !awaitingPurpose, !awaitingContext else { return false }
+        guard transcript.contains(where: { $0.task == report.id }) else {
+            status = "This task's conversation is gone, so it can't carry on. Ask again in the chat."
+            return false
+        }
+        continuing = Continuation(window: report.window)
+        question = Self.keepGoingText
+        ask()
+        return true
+    }
+
+    static let keepGoingText = "Keep going."
+    /// Keep going's window, taken by the request it starts (#306).
+    struct Continuation { let window: CGWindowID? }
+    var continuing: Continuation?
+
     /// The pad's Stop on a tour that is running, and Show again on one that is over.
     func tourAction(_ id: UUID, again: Bool) {
         if again { showMe?.again(id) } else { showMe?.stop() }
@@ -1099,6 +1121,8 @@ final class Assistant: ObservableObject {
         chatBusy = true
         suggestions = []
         status = "Thinking…"
+        let continuing = self.continuing   // Keep going's window, for this request only (#306)
+        self.continuing = nil
         // A pen question is a short glance: it runs on the pen's model and effort, then the connection goes back.
         let switchable = client as? ModelSwitchable
         let usual = (model: switchable?.model, effort: client.effort)
@@ -1151,7 +1175,8 @@ final class Assistant: ObservableObject {
                 let sourceRoutes = (folderJobs?.routes() ?? []) + teaching + extraRoutes()
                 if controlAllowed, let desktop {
                     return try await desktop.prepare(id: id, registry: registry, context: ctx, background: background,
-                                                     title: title, systemExtra: wanted, facts: facts, additionalRoutes: sourceRoutes,
+                                                     title: title, systemExtra: wanted,
+                                                     keepGoing: continuing != nil, keepGoingWindow: continuing?.window, facts: facts, additionalRoutes: sourceRoutes,
                                                      recall: recall, lookAtScreen: capture, readScreen: read)
                 }
                 let router = try ExecutionTools.make(registry: registry, context: ctx, control: nil, background: false,
@@ -1196,17 +1221,14 @@ final class Assistant: ObservableObject {
     func completeExecution(_ result: ExecutionResult, task: TaskExecution?) {
         let wasTask = task?.isPresented == true
         if let task {
-            let outcome: BackgroundTaskOutcome
-            let text: String
             switch result.outcome {
             case .reply(let reply):
-                // A turn whose computer actions a failed one stopped didn't finish, whatever the reply says (#268).
-                outcome = task.receipt?.stopped == true ? .stopped : reply.ended?.latchedBy != nil ? .failed : .completed
-                text = Self.splitSuggestions(reply.text).0
-            case .cancelled: outcome = .stopped; text = "Stopped."
-            case .failed(let error): outcome = .failed; text = error.localizedDescription
+                // The task files it by how the turn ended: a turn a failed computer action stopped didn't finish,
+                // whatever the reply says (#268), nor did one cut at its step limit or by a timeout (#306).
+                task.finish(reply: Self.splitSuggestions(reply.text).0, ended: reply.ended, elapsed: result.elapsed)
+            case .cancelled: task.finish(outcome: .stopped, text: "Stopped.", elapsed: result.elapsed)
+            case .failed(let error): task.finish(outcome: .failed, text: error.localizedDescription, elapsed: result.elapsed)
             }
-            task.finish(outcome: outcome, text: text, elapsed: result.elapsed)
         }
         presentExecutionResult(result, wasTask: wasTask, report: wasTask ? desktop?.tasks.history.first?.report : nil)
     }
@@ -1265,6 +1287,7 @@ final class Assistant: ObservableObject {
 
     private func finishRequest() {
         chatBusy = false
+        continuing = nil
         onTurnEnd?()
         diagnoseChat(.requestFinished)
     }

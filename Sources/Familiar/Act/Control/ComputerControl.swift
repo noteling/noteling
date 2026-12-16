@@ -86,6 +86,9 @@ final class ComputerController {
     var peek: PeekFeed?
 
     private(set) var stopped = false
+    /// The first step this request's guard refused or the person declined, in their words (#306). A refused task is
+    /// not offered Keep going.
+    private(set) var refusedBy: String?
     private(set) var active = false
     private var stopReason = ""
     private var screen: NSScreen = NSScreen.main ?? NSScreen.screens[0]
@@ -155,6 +158,11 @@ final class ComputerController {
         if grantActive { leaveGrant(reason: "New request") }
         grantRevoked = false; pendingGrantNotice = nil
         stopped = false; stopReason = ""; taskActivation.reset()
+        refusedBy = nil
+    }
+
+    func noteRefusal(_ line: String) {
+        if refusedBy == nil { refusedBy = line }
     }
 
     func begin() {
@@ -197,6 +205,7 @@ final class ComputerController {
         l.declaredIrreversible = declaredIrreversible
         l.warningNoteLabels = warningNoteLabels
         l.pressRefusal = pressRefusal
+        l.onRefused = { [weak self] line in self?.noteRefusal(line) }
         l.asksFirst = asksFirst
         l.requestApproval = { [weak self, weak l] label in
             guard let self, let l, self.active, !self.stopped, self.ladder === l else { return .cancelled }
@@ -822,6 +831,7 @@ final class ComputerController {
             return .text("Stopped before sending. No Return was pressed.", isError: true)
         }
         guard decision == .approved else {
+            if decision == .denied { noteRefusal(TaskHandback.refusal(declined: "Send message to \(recipient)")) }
             return .text("Not sent: send approval was \(decision). Leave the draft unsent; do not request the same send again unless the user asks.", isError: true)
         }
         let valid: () -> Bool = { [weak self, weak ladder] in
