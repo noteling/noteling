@@ -1,11 +1,11 @@
 import AppKit
 import ApplicationServices
 
-/// What `--read-page --json` and `--find` tell a program reading the front browser page: one JSON object, and an exit
-/// code it can act on. By default only counts and the control asked for: an agent's run never copies what a page says
+/// What `--read-page --json` and `--find` tell a program reading the front browser page, or with `--app` naming an app
+/// that isn't a browser, that app's focused window: one JSON object, and an exit code it can act on. By default only counts and the control asked for: an agent's run never copies what a page says
 /// unless `--full` asks for it.
 enum HeadlessRead {
-    /// 0 read or found (for `--find`: at least one hit in the read, on screen or not; see `Found.visible`), 1 not found, 2 a usage mistake, 3 no browser window with a page, 4 Accessibility not granted,
+    /// 0 read or found (for `--find`: at least one hit in the read, on screen or not; see `Found.visible`), 1 not found, 2 a usage mistake, 3 no browser window with a page (or, for a native `--app`, no window of it), 4 Accessibility not granted,
     /// 5 read only in part (the page still loading, or the walk stopped at its budget).
     enum Exit: Int32 { case ok = 0, notFound = 1, usage = 2, noWindow = 3, noPermission = 4, partial = 5 }
 
@@ -26,6 +26,12 @@ enum HeadlessRead {
         var ms: Int
         /// How many things on the page have the `--contains` words in their name or value; nil without `--contains`.
         var contains: Int?
+        /// "window" when a native app's window was read (an `--app` that isn't a browser); absent for a browser page.
+        var surface: String? = nil
+        /// That window's frame, [x, y, w, h] in points from the top-left of the main screen; native windows only.
+        var window: [Double]? = nil
+        /// The backing scale of the screen the window is on; native windows only.
+        var scale: Double? = nil
     }
 
     /// A control `--find` met: its role, its name and its state. Nothing around it.
@@ -66,8 +72,8 @@ enum HeadlessRead {
         /// The page's text, only with `--full`.
         var text: String?
         /// Exit 3 only: "no_browser_window" (no on-screen browser window was found, or `--app`'s browser isn't
-        /// running) or "page_not_read" (a browser was found, but no window answered Accessibility in time or no page
-        /// was built under it).
+        /// running), "page_not_read" (a browser was found, but no window answered Accessibility in time or no page
+        /// was built under it) or "no_app_window" (a native `--app` isn't running, or no window of it answered).
         var reason: String?
         /// With "page_not_read": the browser's bundle id, and whether this call turned its page tree on (false: it was
         /// already on, so the page was read once with no time to build).
@@ -80,7 +86,7 @@ enum HeadlessRead {
 
     static func counts(_ page: PageSnapshot, contains: String? = nil) -> Counts {
         let words = NoteAnchor.norm(contains)
-        return Counts(app: page.appName, bundle: page.bundleID, site: ReadPageCommand.site(page), documents: page.documents.count,
+        var counts = Counts(app: page.appName, bundle: page.bundleID, site: ReadPageCommand.site(page), documents: page.documents.count,
                       tabs: page.tabs.count, sheetOpen: page.sheet != nil,
                       kinds: Dictionary(grouping: page.elements, by: \.kind).mapValues(\.count),
                       withPageID: page.elements.filter { $0.domID != nil }.count,
@@ -89,6 +95,17 @@ enum HeadlessRead {
                       contains: words.map { w in page.elements.filter {
                           (NoteAnchor.norm($0.label)?.contains(w) ?? false) || (NoteAnchor.norm($0.value)?.contains(w) ?? false)
                       }.count })
+        if page.window != nil {
+            counts.surface = "window"
+            counts.window = page.windowFrame.map { [$0.minX, $0.minY, $0.width, $0.height].map(Double.init) }
+            counts.scale = page.scale
+        }
+        return counts
+    }
+
+    /// An `--app` that names something other than a browser: its focused window is read as a native window.
+    static func isNative(_ bundle: String?) -> Bool {
+        bundle.map { !ContextWatcher.browserBundles.contains($0) } ?? false
     }
 
     /// What `--role R` takes in `--find` and `--click`: the Accessibility role, exactly ("AXButton"), or the kind word
@@ -118,12 +135,16 @@ enum HeadlessRead {
 
     /// The report for a page read (or not), and the exit code a caller acts on.
     static func report(_ page: PageSnapshot?, trusted: Bool, full: Bool = false, contains: String? = nil,
-                       find name: String? = nil, role: String? = nil, seen: Seen? = nil) -> Report {
+                       find name: String? = nil, role: String? = nil, seen: Seen? = nil, native: String? = nil) -> Report {
         guard trusted else {
             return Report(ok: false, exit: Exit.noPermission.rawValue,
                           error: "Accessibility permission isn't granted to the app running this.")
         }
         guard let page else {
+            if let native {
+                return Report(ok: false, exit: Exit.noWindow.rawValue, error: "No window of that app answered Accessibility.",
+                              reason: "no_app_window", bundle: native)
+            }
             var report = Report(ok: false, exit: Exit.noWindow.rawValue, error: "No browser window with a page was found.",
                                 reason: seen == nil ? "no_browser_window" : "page_not_read")
             report.bundle = seen?.bundle
@@ -160,6 +181,8 @@ enum HeadlessRead {
     typealias Browser = ReadPageCommand.Browser
 
     /// `--read-page --json [--full] [--contains T] [--app BUNDLE]` and `--find NAME [--role R] [--app BUNDLE]`.
+    /// A browser's BUNDLE (or none: the browser nearest the front) reads its page; any other BUNDLE reads that app's
+    /// own focused window, falling back to its main window.
     /// R is an Accessibility role ("AXButton") or a kind word ("button", "link", "text field"); see `roleFits`.
     /// Every way out settles the browser, so none is left in enhanced-UI mode after the process exits.
     static func run(_ args: [String], browser: Browser = .live, print say: (String) -> Void = { print($0) }) -> Int32 {
@@ -170,22 +193,20 @@ enum HeadlessRead {
             say(json(Report(ok: false, exit: Exit.usage.rawValue, error: "A flag is missing its value.")))
             return Exit.usage.rawValue
         }
-        // Only a browser's page is read: the page walker reads web areas, and a native window would come back as
-        // "no browser window" with no word of why. Say so instead.
-        if let bundle = app ?? nil, !ContextWatcher.browserBundles.contains(bundle) {
-            say(json(Report(ok: false, exit: Exit.usage.rawValue,
-                            error: "--app takes a browser's bundle id (\(ContextWatcher.browserBundles.sorted().joined(separator: ", "))); \(bundle) isn't one.")))
-            return Exit.usage.rawValue
-        }
+        let native = isNative(app ?? nil) ? app ?? nil : nil
         let trusted = browser.trusted()
         var page: PageSnapshot?, seen: Seen?
         if trusted, let running = browser.app(app ?? nil) {
-            let held = ReadPageCommand.readHeld(running, with: browser)
-            page = held.page
-            seen = Seen(bundle: running.bundleIdentifier, heldNow: held.fresh)
+            if native != nil {
+                page = browser.readWindow(running)
+            } else {
+                let held = ReadPageCommand.readHeld(running, with: browser)
+                page = held.page
+                seen = Seen(bundle: running.bundleIdentifier, heldNow: held.fresh)
+            }
         }
         let report = report(page, trusted: trusted, full: args.contains("--full"), contains: contains ?? nil,
-                            find: find ?? nil, role: role ?? nil, seen: seen)
+                            find: find ?? nil, role: role ?? nil, seen: seen, native: native)
         say(json(report))
         return report.exit
     }
