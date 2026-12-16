@@ -85,6 +85,19 @@ struct TypeIntoTests {
         #expect(!r.ok && r.exit == 7 && r.reason == "guard_forbidden" && r.guard == "forbidden")
     }
 
+    @Test func aSecureFieldWithAnOrdinaryNameIsForbiddenByItsKind() {
+        let pin = Self.field("AXTextField", "Your entry", subrole: "AXSecureTextField", kind: "password field", y: 340)
+        let r = Self.prepare(Self.window([pin]), "Your entry")
+        #expect(!r.ok && r.exit == 7 && r.reason == "guard_forbidden" && r.hit_token == nil)
+    }
+
+    @Test func aWindowStillMovingDuringFireIsRefusedBeforeAnything() {
+        var moving = Self.window()
+        moving.windowMoved = true
+        let (r, hit) = Self.fire(moving)
+        #expect(r.exit == 6 && r.reason == "window_moved" && hit == nil)
+    }
+
     @Test func aFieldNamedLikeASecretIsForbiddenToo() {
         let plain = Self.field("AXTextField", "API key", y: 340)
         let r = Self.prepare(Self.window([plain]), "API key")
@@ -230,8 +243,9 @@ struct TypeIntoTests {
 
     @Test func typedCharsCountsUnicodeScalars() {
         let log = Log()
-        let (_, r, _) = Self.run([], text: "h\u{E9}llo \u{1F408}", hands: Self.hands(log, windows: [Self.window()]))
-        #expect(r.typed_chars == 7)
+        // "e" plus a combining acute is one Character but two scalars; the cat is one of each.
+        let (_, r, _) = Self.run([], text: "he\u{301}llo \u{1F408}", hands: Self.hands(log, windows: [Self.window()]))
+        #expect(r.typed_chars == 8)
     }
 
     @Test func hadValueSaysOnlyThatTheFieldWasntEmpty() {
