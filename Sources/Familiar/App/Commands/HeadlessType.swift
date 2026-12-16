@@ -103,12 +103,17 @@ extension HeadlessClick {
                 return refuse(Exit.notUniqueOrNotExact.rawValue, "named_field")
             }
         }
-        let hits = roleOnly(ask) ? roleHits : exact(ask.name, role: ask.role, in: page)
+        var hits = roleOnly(ask) ? roleHits : exact(ask.name, role: ask.role, in: page)
         if !roleOnly(ask) {
             let found = HeadlessRead.find(ask.name, role: ask.role, in: page)
             report.find = found.match == "exact" ? found
                 : HeadlessRead.Found(name: ask.name, role: ask.role, match: found.match, count: found.count,
                                      unique: found.unique, visible: found.visible, hits: [])
+            // #287: a web field's `<label>` is an exact hit of its own beside the field. Only fields are counted, so
+            // "Password" finds the one field; two fields of the name are still not unique. `report.find` keeps every hit.
+            let fields = hits.filter(isField)
+            if fields.isEmpty, !hits.isEmpty { return refuse(Exit.notUniqueOrNotExact.rawValue, "not_a_field") }
+            hits = fields
         }
         if hits.isEmpty {
             if report.find?.match == "alike" { return refuse(Exit.notUniqueOrNotExact.rawValue, "not_exact") }
