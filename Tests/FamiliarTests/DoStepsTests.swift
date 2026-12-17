@@ -309,6 +309,61 @@ struct DoStepsTests {
         #expect(result.isError)
     }
 
+    // MARK: find_on_screen log line: counts only, so an a-run tells "never looked" from "looked, then typed" (#324)
+
+    /// Plants `hits[query]` result lines per query; the walk itself needs a live Accessibility tree.
+    private func plantFind(_ f: Fixture, _ hits: [String: Int]) {
+        f.ladder.collectOverride = { query, firstID, limit in
+            (0..<min(hits[query] ?? 0, limit)).map { "#\(firstID + $0) Button “\(query) \($0)”" }
+        }
+    }
+
+    @Test
+    func aMultiQueryFindLogsQueryHitAndEmptyCountsOnly() {
+        let f = Fixture(ids: 0)
+        plantFind(f, ["Full Name": 3, "Email": 1, "Postcode": 0])   // 4 hits over 3 queries: hits counts ids, not queries
+
+        _ = f.ladder.find(queries: ["Full Name", "Email", "Postcode"])
+
+        #expect(f.logged == ["bg: find q=3 hits=4 empty=1"])
+        #expect(!f.logged.joined().contains("Name") && !f.logged.joined().contains("Email") && !f.logged.joined().contains("#"))
+    }
+
+    @Test
+    func aSingleQueryFindLogsTheSameLine() {
+        let f = Fixture(ids: 0)
+        plantFind(f, ["Save": 2])
+
+        _ = f.ladder.find("Save")
+        _ = f.ladder.find(queries: ["Nothing here"])
+
+        #expect(f.logged == ["bg: find q=1 hits=2 empty=0", "bg: find q=1 hits=0 empty=1"])
+    }
+
+    @Test
+    func aRejectedFindLogsNothing() {
+        let f = Fixture(ids: 0)
+        plantFind(f, ["Save": 1])
+
+        _ = f.ladder.find("")
+        _ = f.ladder.find(queries: (0..<7).map { "q\($0)" })
+        _ = f.ladder.find(queries: ["Save", ""])
+
+        #expect(f.logged.isEmpty)
+    }
+
+    // MARK: prompt: say plainly to fill forms with find_on_screen queries + do_steps (#324, variant P)
+
+    @Test(arguments: [false, true])
+    func theBackgroundPromptSaysToFillFormsWithOneFindAndDoSteps(smooth: Bool) {
+        let lane = Prompt.background(smooth: smooth)
+
+        #expect(lane.contains("To fill a form or do several known steps: call find_on_screen once with queries for every label you need (up to 6), then do them with do_steps (up to 6 steps per call)."))
+        #expect(lane.contains("Don't fill a form field by field with click and type."))
+        #expect(lane.contains("Use single actions only when do_steps stopped or nothing has a label."))
+        #expect(!lane.contains("For several known steps in one go"))
+    }
+
     // MARK: wiring
 
     @Test
