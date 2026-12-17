@@ -230,6 +230,29 @@ struct HeadlessEnsureGenericTests {
     }
 
     @Test
+    func theStrictRerunReusesTheLoopsSpendOnceOnly() {
+        // Quill event-a71fdd0d (b): the strict rerun counts the loop's spend as its own, once. A second spend of the
+        // same token in that call goes to the real spend (already used, so refused), and so does any other token.
+        let (world, _) = Self.preflightOver()
+        var real: [String] = []
+        var h = world.hands()
+        h.spend = { k in real.append(k); return false }
+        let strict = HeadlessEnsure.strictAfterLoop(h, spent: true, key: T.key)
+        #expect(strict.generic == nil)
+        #expect(strict.spend(T.key))
+        #expect(real.isEmpty)
+        #expect(!strict.spend(T.key))
+        #expect(real == [T.key])
+        let other = String(repeating: "cd", count: 32)
+        #expect(!strict.spend(other))
+        #expect(real == [T.key, other])
+        // Nothing was spent by a loop: no reuse at all.
+        let fresh = HeadlessEnsure.strictAfterLoop(h, spent: false, key: T.key)
+        #expect(!fresh.spend(T.key))
+        #expect(real == [T.key, other, T.key])
+    }
+
+    @Test
     func aStuckCallThatPressedNothingLeavesTheTokenUnspent() {
         let (world, b) = Self.preflightOver()
         let model = Model(); model.answers = ["{\"give_up\": true}"]
