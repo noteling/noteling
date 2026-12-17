@@ -304,6 +304,15 @@ enum HeadlessEnsure {
         String(HeadlessClick.mac(secret, ["ensure-ident", w.role, w.subrole ?? "", w.identifier ?? ""].joined(separator: "\u{1F}")).prefix(16))
     }
 
+    /// What the generic loop's model is told the call is for.
+    static func genericGoal(_ s: State) -> String {
+        switch s {
+        case .left: return "show the Zoom meeting window, so the program can leave the meeting"
+        case .audio, .audio_joined: return "show the Zoom meeting window, so the program can join the meeting's audio"
+        case .muted, .unmuted: return "show the Zoom meeting window, so the program can set the microphone"
+        }
+    }
+
     // MARK: - Arguments
 
     struct Ask: Equatable {
@@ -427,6 +436,56 @@ enum HeadlessEnsure {
             want = d
         }
 
+        // #298 generic path (Quill scope r2, event-c8ef4d31): on not_recognized or a dialog with no known route, look →
+        // one press → strict reread (EnsureGeneric). Only the strict path presses the asked control: on cleared it runs
+        // once more, without the loop. nil when the loop doesn't apply (no generic hands, or the read-only `audio`).
+        func generic() -> Int32? {
+            guard let g = hands.generic, ask.state != .audio else { return nil }
+            let known = parseBaseline(token, secret: secret)?.ids ?? []
+            var target: UInt32?
+            let zoomOwner = EnsureGeneric.Owner(pid: copy.pid, bundle: g.bundle(copy))
+            let loop = EnsureGeneric.Hands(
+                now: hands.now,
+                userActive: {
+                    // A person touched the Mac since this call began; an unreadable idle counts as a person.
+                    guard let idle = hands.idle() else { return true }
+                    return idle <= hands.now().timeIntervalSince(started)
+                },
+                frontOwner: g.frontOwner,
+                turn: EnsureGeneric.modelTurn(goal: genericGoal(ask.state), look: {
+                    // The blocker: a pre-join dialog, else a window that is neither a meeting nor there at the baseline.
+                    let ws = hands.windows(copy)
+                    let w = ws.first(where: isPreflight) ?? ws.first(where: { !isMeeting($0) && !known.contains($0.id) }) ?? ws.first
+                    target = w?.id
+                    return w.map(EnsureGeneric.snapshot) ?? EnsureGeneric.Snapshot(controls: [], text: "")
+                }, ask: g.ask),
+                press: { info in
+                    // Exact re-find by label in the window that was sent (hands.press refuses none, two or disabled).
+                    let el = PageElement(kind: PageWalk.kinds[info.role ?? ""] ?? "button", role: info.role ?? "",
+                                         label: info.label, visible: true, enabled: true, document: 0)
+                    guard let id = target, let press = hands.press(copy, id, el) else { return .ambiguous }
+                    return press() ? .pressed : .failed
+                },
+                readback: {
+                    let now = hands.windows(copy)
+                    if now.contains(where: isPreflight) { return .notYet("preflight") }
+                    return now.contains(where: isMeeting) ? .reached("recognized") : .notYet("not_recognized")
+                })
+            let o = EnsureGeneric.run(bound: zoomOwner, limits: g.limits, hands: loop)
+            guard o.exit == EnsureGeneric.Exit.cleared.rawValue else {
+                report.path = "generic"; report.steps = o.steps; report.detail = o.detail
+                return fail(o.exit, o.reason)
+            }
+            var strict = hands
+            strict.generic = nil
+            var printed = ""
+            let code = run(args, hands: strict, stdin: { want }, print: { printed += $0 })
+            guard var again = try? JSONDecoder().decode(Report.self, from: Data(printed.utf8)) else { say(printed); return code }
+            again.path = "generic"; again.steps = o.steps
+            report = again
+            return out()
+        }
+
         // Bind: which meeting window this call is about, from Noteling's record for B, under the file's lock so two
         // calls can't both make the first bind.
         var wins = hands.windows(copy)
@@ -494,7 +553,7 @@ enum HeadlessEnsure {
             let new = wins.filter { w in parseBaseline(token, secret: secret).map { !$0.ids.contains(w.id) } ?? true }
             report.seen = seen(copies: copies.count, wins, helpers: helpers(copies, hands))
             // Zoom's test microphone / camera dialog: its own state, never no_meeting (#298 r7).
-            if new.contains(where: isPreflight) { return fail(HeadlessRead.Exit.noWindow.rawValue, "preflight") }
+            if new.contains(where: isPreflight) { return generic() ?? fail(HeadlessRead.Exit.noWindow.rawValue, "preflight") }
             if new.filter(isPrompt).count == 1 {
                 report.audio_state = AudioState.notJoined.name
                 return fail(HeadlessRead.Exit.noWindow.rawValue, "audio_prompt_only")
@@ -503,6 +562,7 @@ enum HeadlessEnsure {
             return fail(HeadlessRead.Exit.noWindow.rawValue, "no_meeting")
         case .unrecognized?:
             report.seen = seen(copies: copies.count, wins, helpers: helpers(copies, hands))
+            if let code = generic() { return code }
             if wins.contains(where: isPreflight) { return fail(HeadlessRead.Exit.noWindow.rawValue, "preflight") }
             return fail(HeadlessRead.Exit.noWindow.rawValue, "not_recognized")
         case .alreadyLeft?:
@@ -513,7 +573,7 @@ enum HeadlessEnsure {
         // The dialog over the bound meeting: nothing is read or pressed through it (`recover` dismisses it).
         if wins.contains(where: isPreflight) {
             report.seen = seen(copies: copies.count, wins, helpers: helpers(copies, hands))
-            return fail(HeadlessRead.Exit.noWindow.rawValue, "preflight")
+            return generic() ?? fail(HeadlessRead.Exit.noWindow.rawValue, "preflight")
         }
         report.binding = want == nil ? "token-only" : "verified number"
         let before = audio(bound)
