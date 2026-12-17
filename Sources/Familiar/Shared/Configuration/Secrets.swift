@@ -25,7 +25,8 @@ enum Secrets {
         } catch { return false }
     }
 
-    /// One-time: copy known keys out of the Keychain into the file store (prompts once, then never again).
+    /// One-time: copy known keys out of the Keychain into the file store (prompts once, then never again). The default
+    /// home only; never a home set by the environment.
     static func migrateKeychainToFile(keys: [String]) {
         migrate(keys: keys, environment: ProcessInfo.processInfo.environment, file: fileURL) { k in
             read(k, service: service) ?? legacyServices.lazy.compactMap({ read(k, service: $0) }).first
@@ -37,6 +38,12 @@ enum Secrets {
     @discardableResult
     static func migrate(keys: [String], environment: [String: String], file: URL, keychain: (String) -> String?) -> [String] {
         guard store == .file, loadFile(file).isEmpty else { return [] }
+        // Only the person's own home takes their Keychain secrets: a home named by $NOTELING_HOME or $FAMILIAR_HOME
+        // (a test or scratch copy of the app) would otherwise get a copy of every key its packs require.
+        guard Config.overrideDir(environment) == nil else {
+            if !keys.isEmpty { Log.info("secrets: Keychain not copied, the home is set by the environment (\(file.deletingLastPathComponent().path))") }
+            return []
+        }
         var d: [String: String] = [:]
         for k in keys {
             if let v = keychain(k) { d[k] = v }
