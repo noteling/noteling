@@ -604,8 +604,11 @@ enum HeadlessEnsure {
         let anyMeeting = windows.contains { $0.1.contains(where: isMeeting) }
         guard let only = found.first else {
             if anyMeeting { return fail(HeadlessRead.Exit.noWindow.rawValue, "no_candidate", nil) }
-            report.ok = true; report.pressed = false; report.state_before = "left"; report.state_after = "left"
-            return report
+            // Quill 12-17 (#298 r7): finding no meeting is not a readback that one was left; a missed window looks
+            // the same. Say what was seen, in counts, and never "left".
+            report.pressed = false
+            report.seen = seen(copies: copies.count, windows.flatMap(\.1))
+            return fail(HeadlessRead.Exit.noWindow.rawValue, "no_meeting", nil)
         }
         // Two candidates, or another meeting window on the candidate's copy: no guess.
         let others = windows.first { $0.0 == only.copy }?.1.filter { isMeeting($0) && $0.id != only.window.id } ?? []
