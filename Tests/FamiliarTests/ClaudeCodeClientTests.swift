@@ -854,3 +854,50 @@ extension ClaudeCodeClientTests {
         try await fixture.assertProcessTerminated()
     }
 }
+
+/// #320: killing a turn doesn't leave Claude Code's helpers or its folder's owner unknown.
+extension ClaudeCodeClientTests {
+    /// The CLI ignores SIGTERM, so only the 1 s SIGKILL ends it; its helper (a stand-in for uv/Python) must go too.
+    /// The helper ignores SIGTERM as well, so only a SIGKILL to the whole group ends it.
+    @Test
+    func testAKilledCLIDoesNotLeaveItsHelperRunning() async throws {
+        let fixture = try FakeClaude(script: #"""
+        helper = subprocess.Popen(["/bin/sh", "-c", "trap '' TERM; exec /bin/sleep 30"])
+        (capture_file.parent / "helper.pid").write_text(str(helper.pid))
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        time.sleep(30)
+        """#)
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        client.requestTimeout = 1
+        var messages: [[String: Any]] = [["role": "user", "content": "Hello"]]
+        _ = try? await client.converse(system: "Test", tools: [], messages: &messages,
+                                       executor: { _, _, _ in .text("unexpected") }, onStatus: { _ in })
+        try await fixture.assertProcessTerminated()
+        let text = try String(contentsOf: fixture.directory.appendingPathComponent("helper.pid"), encoding: .utf8)
+        let helper = try #require(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+        defer { if kill(helper, 0) == 0 { _ = kill(helper, SIGKILL) } }
+        let deadline = Date().addingTimeInterval(3)
+        while kill(helper, 0) == 0, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        #expect(kill(helper, 0) == -1 && errno == ESRCH, "The CLI's helper outlived it.")
+    }
+
+    @Test
+    func testTheWorkspaceRecordsItsOwner() async throws {
+        let fixture = try FakeClaude(script: #"""
+        owner = Path("owner.pid")
+        (capture_file.parent / "owner.txt").write_text(owner.read_text() if owner.is_file() else "missing")
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ok", "usage": {}}))
+        """#)
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        var messages: [[String: Any]] = [["role": "user", "content": "Hello"]]
+        _ = try await client.converse(system: "Test", tools: [], messages: &messages,
+                                      executor: { _, _, _ in .text("unexpected") }, onStatus: { _ in })
+        let owner = try String(contentsOf: fixture.directory.appendingPathComponent("owner.txt"), encoding: .utf8)
+        #expect(owner.trimmingCharacters(in: .whitespacesAndNewlines) == String(getpid()))
+        let cwd = try #require(try fixture.capture()["cwd"] as? String)
+        #expect(URL(fileURLWithPath: cwd).lastPathComponent.hasPrefix(CLIWorkspaceSweep.prefix))
+        try fixture.assertWorkingDirectoryRemoved()
+    }
+}
