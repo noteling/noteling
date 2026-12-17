@@ -40,6 +40,10 @@ struct OrphanCleanupTests {
     @Test func noPidIsNeverSignalled() {
         let (grouped, calls) = send(pid: 0, group: 0, own: 77)
         #expect(!grouped && calls.group.isEmpty && calls.one.isEmpty)
+        // No pid leads a group, so neither the quit's liveness check nor a launch-time record can ever reach group 0
+        // (killpg(0) is our own group) or -1 (every process we may signal).
+        #expect(!CLIChildren.leadsOwnGroup(0, group: 0, ownGroup: 77))
+        #expect(!CLIChildren.leadsOwnGroup(-1, group: -1, ownGroup: 77))
     }
 
     // MARK: (a) the app's quit stops live children, and SIGTERM/SIGHUP quit through the handler
@@ -93,6 +97,7 @@ struct OrphanCleanupTests {
         try input.fileHandleForWriting.close()   // the child reads EOF and exits; the helper stays
         child.waitUntilExit()
         #expect(kill(helper, 0) == 0, "the helper should still be running before the quit")
+        #expect(CLIChildren.isAlive(child, in: registry), "a child whose group still has a member reads as over")
         registry.stopAll(grace: 0.3)
         let deadline = Date().addingTimeInterval(3)
         while (child.isRunning || kill(helper, 0) == 0) && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
@@ -102,6 +107,27 @@ struct OrphanCleanupTests {
 
     private final class Signals: @unchecked Sendable {
         var group: [(pid_t, Int32)] = []; var one: [(pid_t, Int32)] = []
+    }
+
+    /// A child that ends on SIGTERM ends the quit's wait as soon as it is gone, not after the whole grace, and gets no
+    /// SIGKILL afterwards: its pid and group may already belong to something else.
+    @Test func quitStopsWaitingOnceTheChildIsGoneAndSendsNoKill() throws {
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["30"]
+        try child.run()
+        defer { if child.isRunning { _ = kill(child.processIdentifier, SIGKILL) } }
+        let signals = Signals()
+        let registry = CLIChildRegistry()
+        registry.add(child)
+        let started = Date()
+        registry.stopAll(grace: 3,
+                         killGroup: { signals.group.append(($0, $1)); return killpg($0, $1) },
+                         killOne: { signals.one.append(($0, $1)); return kill($0, $1) })
+        #expect(Date().timeIntervalSince(started) < 1.5, "the quit waited out the grace for a child already gone")
+        #expect(!child.isRunning)
+        #expect(!(signals.group + signals.one).contains { $0.1 == SIGKILL }, "a child already gone was sent SIGKILL")
+        #expect(signals.group.map(\.1) == [SIGTERM] && signals.one.isEmpty)
     }
 
     /// The group recorded at launch decides, never a lookup at quit: a recorded group that is ours is never signalled,
