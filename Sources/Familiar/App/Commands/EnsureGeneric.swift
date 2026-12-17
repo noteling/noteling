@@ -71,6 +71,17 @@ enum EnsureGeneric {
         var readback: () -> Readback
     }
 
+    /// One on-screen window from CGWindowList, front to back: owner pid, layer and alpha only (never a title).
+    struct WindowEntry: Equatable {
+        var pid: Int32
+        var layer: Int
+        var alpha: Double = 1
+    }
+
+    static func frontOwner(_ windows: [WindowEntry], ownBundle: String?, bundleOf: (Int32) -> String?) -> Owner? {
+        nil
+    }
+
     /// The front window belongs to the bound Zoom app: the same pid, or another process of the same app (Zoom draws
     /// some sheets from a helper). Anything else, or no owner read at all, is for a person.
     static func isBoundApp(_ owner: Owner?, bound: Owner) -> Bool {
