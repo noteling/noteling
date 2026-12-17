@@ -236,10 +236,9 @@ struct DoStepsTests {
             var map: [Int: AXUIElement] = [:]
             for id in 0..<ids { map[id + 1] = AXUIElementCreateApplication(pid_t(-30000 - id - 1)) }
             ladder.setHitsForTesting(map)
+            // AXUIElementGetPid doesn't answer for these fake elements; match the planted handle instead.
             func idOf(_ el: AXUIElement) -> Int {
-                var pid: pid_t = 0
-                AXUIElementGetPid(el, &pid)
-                return Int(-30000 - pid)
+                map.first(where: { CFEqual($0.value, el) })?.key ?? -1
             }
             ladder.readPressInfo = { [unowned self] el in
                 let id = idOf(el)
