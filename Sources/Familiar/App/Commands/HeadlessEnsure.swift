@@ -24,12 +24,18 @@ import IOKit
 /// The meeting number, when given, comes on stdin, is compared as digits only, and never appears in the report, a
 /// token or a log. Exits: HeadlessRead's 0-5 and HeadlessClick's 6-8, plus 11 binding_lost, 12 ambiguous,
 /// 13 unknown_outcome (pressed, no positive readback by the deadline; never success), 14 number_mismatch,
-/// 20 ensure_busy (another acting call holds the act lock; nothing was read, pressed, spent or bound).
+/// 20 ensure_busy (another acting call holds the act lock; nothing was read, pressed, spent or bound),
+/// 21 mic_only_refused (`--mic-only`, Quill 12-17 M1-M6: the strict mic press couldn't be made safely; reason is one of
+/// not_bound, binding_left, preflight, not_recognized, deadline_before_press; nothing was pressed).
+///
+/// `--mic-only` (only with `--ensure muted|unmuted`): the one press is the asked mic control on the same verified
+/// session. No first bind, never the generic loop, never a join; the deadline counts from the call's start.
 ///
 /// UNVERIFIED: every Zoom label below, the meeting-window marks, the "Meeting ID" text and the "left" signal are
 /// assumptions until a consented live probe. No release says this works on Zoom before one.
 enum HeadlessEnsure {
-    enum Exit: Int32 { case bindingLost = 11, ambiguous = 12, unknownOutcome = 13, numberMismatch = 14, busy = 20 }
+    enum Exit: Int32 { case bindingLost = 11, ambiguous = 12, unknownOutcome = 13, numberMismatch = 14, busy = 20,
+                       micOnlyRefused = 21 }
 
     /// How long after a baseline the first call may still bind a new meeting window.
     static let baselineFresh: TimeInterval = 180
@@ -392,6 +398,8 @@ enum HeadlessEnsure {
         var baselineToken: String?
         var numberStdin = false
         var deadline: TimeInterval = 2
+        /// `--mic-only`: strict mic press on an already bound session only (Quill 12-17 M1-M6).
+        var micOnly = false
     }
 
     static func ask(_ args: [String]) -> Result<Ask, HeadlessClick.Usage> {
@@ -405,6 +413,9 @@ enum HeadlessEnsure {
         guard profile == "zoom" else { return bad("--profile takes zoom.") }
         guard args.contains("--json") else { return bad("--ensure needs --json.") }
         var a = Ask()
+        a.micOnly = args.contains("--mic-only")
+        let micOnlyMisused = HeadlessClick.Usage(message: "--mic-only goes only with --ensure muted or unmuted.")
+        if a.micOnly && (state == "baseline" || state == "recover") { return .failure(micOnlyMisused) }
         if state == "baseline" { a.baseline = true; return .success(a) }
         if state == "recover" {
             // Recovery works from Noteling's records alone: no baseline, no number, only a fresh one-use token.
@@ -421,6 +432,7 @@ enum HeadlessEnsure {
             return bad("--ensure takes baseline, muted, unmuted, left, audio, audio_joined or recover.")
         }
         a.state = s
+        guard !a.micOnly || s == .muted || s == .unmuted else { return .failure(micOnlyMisused) }
         // `audio` only reads, so it spends nothing and needs no token; one given is checked but never spent.
         if s != .audio || token != nil {
             guard let key = token ?? nil, HeadlessClick.isToken(key) else { return bad("--token takes 64 lowercase hex characters.") }
@@ -443,6 +455,7 @@ enum HeadlessEnsure {
 
     static func run(_ args: [String], hands: Hands = .live, stdin: () -> String? = { readLine(strippingNewline: true) },
                     print say: (String) -> Void = { print($0) }) -> Int32 {
+        let callStart = hands.now()
         var report = Report(ok: false, exit: 0)
         func out() -> Int32 {
             let encoder = JSONEncoder()
@@ -512,7 +525,9 @@ enum HeadlessEnsure {
         guard !copies.isEmpty else { return fail(HeadlessRead.Exit.noWindow.rawValue, "no_app") }
         guard copies.count == 1, let copy = copies.first else { return fail(Exit.ambiguous.rawValue, "two_copies") }
         let started = hands.now()
-        let end = started.addingTimeInterval(ask.deadline)
+        // `--mic-only` (M4): a hard deadline from the call's own start, the lock and the first reads included.
+        let end = (ask.micOnly ? callStart : started).addingTimeInterval(ask.deadline)
+        func micOnlyRefused(_ reason: String) -> Int32 { fail(Exit.micOnlyRefused.rawValue, reason) }
         var want: String?
         if ask.numberStdin {
             let d = digits(stdin())
@@ -524,7 +539,7 @@ enum HeadlessEnsure {
         // one press → strict reread (EnsureGeneric). Only the strict path presses the asked control: on cleared it runs
         // once more, without the loop. nil when the loop doesn't apply (no generic hands, or the read-only `audio`).
         func generic() -> Int32? {
-            guard let g = hands.generic, ask.state != .audio else { return nil }
+            guard let g = hands.generic, ask.state != .audio, !ask.micOnly else { return nil }
             let known = parseBaseline(token, secret: secret)?.ids ?? []
             let o = genericLoop(g, copy: copy, hands: hands, started: started, goal: genericGoal(ask.state), key: ask.key,
                                 refuse: ensureRefuse(ask.state),
@@ -559,7 +574,9 @@ enum HeadlessEnsure {
             }
             guard let base = parseBaseline(token, secret: secret) else { return .failed(Exit.ambiguous.rawValue, "no_baseline") }
             guard let record = records[slot] else { return .failed(Exit.bindingLost.rawValue, "binding_missing") }
-            if record.left == true { return .failed(Exit.bindingLost.rawValue, "binding_left") }
+            if record.left == true {
+                return .failed(ask.micOnly ? Exit.micOnlyRefused.rawValue : Exit.bindingLost.rawValue, "binding_left")
+            }
             func number(_ w: Window, _ stored: String?) -> Bound? {
                 guard let want else { return nil }
                 if let stored { return EnsureBindings.numberMac(want, secret: secret) == stored ? nil : .failed(Exit.numberMismatch.rawValue, "number_mismatch") }
@@ -567,6 +584,8 @@ enum HeadlessEnsure {
                 return shown == want ? nil : .failed(Exit.numberMismatch.rawValue, "number_mismatch")
             }
             guard let pid = record.pid, let wid = record.window else {
+                // `--mic-only` (M3) never makes the first bind: the session must already be verified.
+                if ask.micOnly { return .failed(Exit.micOnlyRefused.rawValue, "not_bound") }
                 // The first bind of an unbound B: only here does the baseline's age count.
                 let age = started.timeIntervalSince1970 - base.at
                 guard age >= 0, age <= baselineFresh else { return .failed(Exit.ambiguous.rawValue, "baseline_stale") }
@@ -623,6 +642,7 @@ enum HeadlessEnsure {
             return fail(HeadlessRead.Exit.noWindow.rawValue, "no_meeting")
         case .unrecognized?:
             report.seen = seen(copies: copies.count, wins, helpers: helpers(copies, hands))
+            if ask.micOnly { return micOnlyRefused("not_recognized") }
             if let code = generic() { return code }
             if wins.contains(where: isPreflight) { return fail(HeadlessRead.Exit.noWindow.rawValue, "preflight") }
             return fail(HeadlessRead.Exit.noWindow.rawValue, "not_recognized")
@@ -634,6 +654,7 @@ enum HeadlessEnsure {
         // The dialog over the bound meeting: nothing is read or pressed through it (`recover` dismisses it).
         if wins.contains(where: isPreflight) {
             report.seen = seen(copies: copies.count, wins, helpers: helpers(copies, hands))
+            if ask.micOnly { return micOnlyRefused("preflight") }
             return generic() ?? fail(HeadlessRead.Exit.noWindow.rawValue, "preflight")
         }
         report.binding = want == nil ? "token-only" : "verified number"
@@ -674,6 +695,7 @@ enum HeadlessEnsure {
         guard found.count == 1, let control = found.first else { return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "not_unique") }
         guard control.enabled else { return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "disabled") }
         guard !denied(control.label) else { return fail(HeadlessClick.Exit.guardRefused.rawValue, "denied") }
+        if ask.micOnly && hands.now() >= end { return micOnlyRefused("deadline_before_press") }
 
         report.pressed = false
         guard hands.spend(ask.key) else { return fail(HeadlessClick.Exit.pageChanged.rawValue, "token_used") }
@@ -690,7 +712,9 @@ enum HeadlessEnsure {
         guard let now = continuous(), controls(now, label).count == 1 else { return fail(Exit.bindingLost.rawValue, "binding_lost") }
         // Audio joined on its own since the read: "Join Audio" is no longer the press that was decided.
         if ask.state == .audio_joined, audioState(now) != .notJoined { return fail(Exit.ambiguous.rawValue, "state_changed") }
-        guard hands.now() < end else { return fail(Exit.unknownOutcome.rawValue, "deadline") }
+        guard hands.now() < end else {
+            return ask.micOnly ? micOnlyRefused("deadline_before_press") : fail(Exit.unknownOutcome.rawValue, "deadline")
+        }
         guard let press = hands.press(copy, bound.id, control), press() else {
             return fail(HeadlessClick.Exit.pageChanged.rawValue, "control_changed")
         }
