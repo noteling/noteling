@@ -120,6 +120,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupAttendHousekeeping()
         setupRunStickers()
         setupMemos()
+        Task.detached(priority: .utility) {   // #320: workspaces left by Noteling runs that were killed
+            let removed = CLIWorkspaceSweep.sweep()
+            if !removed.isEmpty { Log.info("removed \(removed.count) Claude Code workspace(s) left by ended runs") }
+        }
         if let configProblem { assistant.tellSettingsProblem(configProblem) }
         requestPermissionsOnFirstRun()
         Task {
@@ -383,6 +387,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         watchDraftWindow.close()
         folderJobs?.stop()
         execution.cancel()
+        CLIChildren.stopAll()  // #320: the cancels above never reach a turn's own stop before the app exits
         control.end()          // never leave a ghost cursor behind
         taskPanel.close()
         assistant.abortWatching()

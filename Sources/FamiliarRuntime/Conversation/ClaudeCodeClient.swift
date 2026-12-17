@@ -150,6 +150,7 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
             do { try process.run() } catch {
                 throw ClaudeError(message: "Could not start Claude Code. Check its executable path in Noteling Settings.")
             }
+            CLIChildren.add(process)   // #320: stopped with the app's quit, which never reaches this turn's defer
             onStatus("Thinking with Claude Code…")
             let deadline = Date().addingTimeInterval(requestTimeout)
             var partial = partials ? CLIPartials(output: workspace.output) : nil
@@ -367,11 +368,14 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
         return "Claude Code could not complete the request. Check your connection and run claude auth status in Terminal, then try again."
     }
 
+    /// #320: by the group recorded at launch (CLIChildren.signal), so a SIGKILL doesn't leave Claude Code's tool helpers
+    /// running, even when Claude Code itself has already exited.
     private static func stop(_ process: Process) {
-        guard process.isRunning else { return }
-        process.terminate()
+        guard CLIChildren.isAlive(process) else { CLIChildren.remove(process); return }
+        CLIChildren.signal(process, SIGTERM)
         DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            if CLIChildren.isAlive(process) { CLIChildren.signal(process, SIGKILL) }
+            CLIChildren.remove(process)
         }
     }
 
@@ -500,12 +504,13 @@ private final class CLIWorkspace {
     private var handles: [FileHandle] = []
 
     init() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("familiar-claude-\(UUID().uuidString)", isDirectory: true)
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(CLIWorkspaceSweep.prefix + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {
             for name in ["requests", "responses"] {
                 try FileManager.default.createDirectory(at: root.appendingPathComponent(name), withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             }
+            try CLIWorkspaceSweep.recordOwner(in: root)   // #320: a later launch removes the folder only once we are over
         } catch { try? FileManager.default.removeItem(at: root); throw error }
     }
 
