@@ -147,6 +147,18 @@ struct HeadlessEnsureTileAudioTests {
         #expect(world.pressed.isEmpty)
     }
 
+    /// The live read: AXTabGroup labels anywhere under the window (title, else description); other roles are skipped.
+    @Test func tileLabelsAreReadFromTabGroupsOnly() {
+        let window = FakeNode("AXWindow", [:], [
+            FakeNode("AXTabGroup", [kAXTitleAttribute: Self.unmutedTile]),
+            FakeNode("AXGroup", [:], [FakeNode("AXTabGroup", [kAXDescriptionAttribute: "Participant tile, Computer audio muted"])]),
+            FakeNode("AXButton", [kAXTitleAttribute: "Self view, Computer audio muted"]),
+            FakeNode("AXTabGroup", [kAXTitleAttribute: "  "]),
+        ])
+        #expect(HeadlessEnsure.tileLabels(window) == [Self.unmutedTile, "Participant tile, Computer audio muted"])
+        #expect(HeadlessEnsure.tileLabels(window, maxNodes: 1) == [Self.unmutedTile])
+    }
+
     // MARK: - F3: the OS prompt is a blocker, never an owner
 
     @Test func anOSPromptInFrontIsASystemPromptBlocker() {

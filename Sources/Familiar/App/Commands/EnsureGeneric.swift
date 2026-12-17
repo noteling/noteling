@@ -137,15 +137,23 @@ enum EnsureGeneric {
         func userActive() -> Outcome {
             Outcome(exit: HeadlessClick.Exit.userActive.rawValue, reason: "user_active", steps: steps, spent: spent)
         }
+        /// Another app in front. An OS prompt is a `system_prompt` blocker and never a step's owner (F3, Quill 12-17);
+        /// any other app is named as the owner of that step.
+        func needsPerson(_ owner: Owner?) -> Outcome {
+            if let b = owner?.bundle, promptBundles.contains(b) {
+                var o = end(.needsPerson, "needs_person")
+                o.blocker = "system_prompt"
+                return o
+            }
+            steps.append(Step(pressed: nil, readback: nil, owner: owner))
+            return end(.needsPerson, "needs_person")
+        }
         func overBounds() -> Bool { calls > limits.calls || hands.now() > deadline }
         while true {
             if steps.count >= limits.presses || calls >= limits.calls || hands.now() >= deadline { return end(.stuck, "generic_stuck") }
             if hands.userActive() { return userActive() }
             let before = hands.frontOwner()
-            guard isBoundApp(before, bound: bound) else {
-                steps.append(Step(pressed: nil, readback: nil, owner: before))
-                return end(.needsPerson, "needs_person")
-            }
+            guard isBoundApp(before, bound: bound) else { return needsPerson(before) }
             let turn = hands.turn(limits.calls - calls, deadline)
             calls += turn.calls
             switch turn.move {
@@ -174,10 +182,7 @@ enum EnsureGeneric {
                 }
                 if hands.userActive() { return userActive() }
                 let now = hands.frontOwner()
-                guard isBoundApp(now, bound: bound) else {
-                    steps.append(Step(pressed: nil, readback: nil, owner: now))
-                    return end(.needsPerson, "needs_person")
-                }
+                guard isBoundApp(now, bound: bound) else { return needsPerson(now) }
                 if !spent {
                     // One token per call, whatever the path (Quill event-a71fdd0d (b)): spent before the first press.
                     guard hands.spend() else {
