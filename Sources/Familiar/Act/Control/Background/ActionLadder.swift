@@ -260,10 +260,14 @@ final class ActionLadder {
         var ids: [Int] {
             switch self { case .press(let id), .type(_, let id): return [id]; case .key: return [] }
         }
+        /// The step's kind for the batch log line: never its label, text or id.
+        var kind: String {
+            switch self { case .press: return "press"; case .type: return "type"; case .key: return "key" }
+        }
     }
 
-    /// One step's end inside a batch: go on only after a verified step.
-    private enum StepEnd { case verified, stop(String), refused(String), stopped }
+    /// One step's end inside a batch: go on only after a verified step. A stop carries its kind for the log line.
+    private enum StepEnd { case verified, stop(String, kind: String), refused(String), stopped }
 
     /// do_steps: 1-6 press / type-into / key steps by #id from the latest find. Every id is checked before step 1.
     /// Steps run in order with the single-step rungs and verifier; the batch stops at the first step that isn't
@@ -271,7 +275,9 @@ final class ActionLadder {
     /// before pressing without asking (the model presses it alone with click_element, which asks). The person's
     /// input is waited for before every step. Exactly one look is taken at the end, finished or stopped.
     func doSteps(_ steps: [[String: Any]]) async -> ToolResult {
+        let rejected = { [logBatch] in logBatch("bg: do_steps n=\(steps.count) ran=0 end=rejected") }
         guard (1...Self.maxSteps).contains(steps.count) else {
+            rejected()
             return .text("Not done: do_steps takes 1 to \(Self.maxSteps) steps; got \(steps.count). Nothing was done.", isError: true)
         }
         var parsed: [BatchStep] = []
@@ -280,30 +286,34 @@ final class ActionLadder {
             else if s.count == 2, let text = s["type"] as? String, let id = (s["into"] as? NSNumber)?.intValue { parsed.append(.type(text, into: id)) }
             else if s.count == 1, let combo = s["key"] as? String { parsed.append(.key(combo)) }
             else {
+                rejected()
                 return .text("Not done: step \(i + 1) must be {\"press\": id}, {\"type\": text, \"into\": id} or {\"key\": combo}. Nothing was done.", isError: true)
             }
         }
         if let stale = parsed.flatMap(\.ids).first(where: { hits[$0] == nil }) {
+            rejected()
             return .text("Not done: no element #\(stale). Call find_on_screen first; ids are only valid for its latest result. Nothing was done.", isError: true)
         }
-        if let gone = refreshTarget() { return gone }
+        if let gone = refreshTarget() { logBatch("bg: do_steps n=\(parsed.count) ran=0 end=no_target"); return gone }
         var lines: [String] = []
         var isError = false
         var ran = 0
+        var endKind = "done"
         for (i, step) in parsed.enumerated() {
             let n = i + 1
-            if isStopped() || Task.isCancelled { lines.append("\(n). Stopped."); isError = true; ran = n; break }
-            guard await clear() else { lines.append("\(n). waiting for you: the user is typing or holding the mouse, so it was not done"); ran = n; break }
+            if isStopped() || Task.isCancelled { lines.append("\(n). Stopped."); isError = true; ran = n; endKind = "stopped at=\(step.kind)"; break }
+            guard await clear() else { lines.append("\(n). waiting for you: the user is typing or holding the mouse, so it was not done"); ran = n; endKind = "waiting at=\(step.kind)"; break }
             ran = n
             let end = await runBatchStep(step)
             switch end {
             case .verified: lines.append("\(n). done (\(describe(step)))"); continue
-            case .stop(let why): lines.append("\(n). stopped: \(why)")
-            case .refused(let why): lines.append("\(n). not done: \(why)"); isError = true
-            case .stopped: lines.append("\(n). Stopped."); isError = true
+            case .stop(let why, let kind): lines.append("\(n). stopped: \(why)"); endKind = "stop:\(kind) at=\(step.kind)"
+            case .refused(let why): lines.append("\(n). not done: \(why)"); isError = true; endKind = "refused at=\(step.kind)"
+            case .stopped: lines.append("\(n). Stopped."); isError = true; endKind = "stopped at=\(step.kind)"
             }
             break
         }
+        logBatch("bg: do_steps n=\(parsed.count) ran=\(ran) end=\(endKind)")
         if ran < parsed.count, !lines.isEmpty {
             for j in ran..<parsed.count { lines.append("\(j + 1). not run (\(describe(parsed[j])))") }
         }
@@ -332,23 +342,23 @@ final class ActionLadder {
             if isStopped() || Task.isCancelled { return .stopped }
             switch verdict {
             case .confirmed?: return .verified
-            case .unverifiable(let why)?: return .stop("not verified (\(why)); look before going on")
-            case .noEffect(let why)?: return .stop("no effect (\(why))")
+            case .unverifiable(let why)?: return .stop("not verified (\(why)); look before going on", kind: "not_verified")
+            case .noEffect(let why)?: return .stop("no effect (\(why))", kind: "no_effect")
             case nil:
                 let text = (result?.content as? String) ?? "not done"
-                return result?.isError == true ? .refused(text) : .stop(text)
+                return result?.isError == true ? .refused(text) : .stop(text, kind: "other")
             }
         }
         switch item {
         case .press(let id):
-            guard let el = hits[id] else { return .stop("no element #\(id)") }
+            guard let el = hits[id] else { return .stop("no element #\(id)", kind: "other") }
             step += 1
             peek?.step = step
             let info = readPressInfo?(el) ?? axInfo(el)
             if let reason = pressRefusal?(info) { return .refused(reason) }
             switch IrreversibleGuard.classifyPress(info, inSheet: isInSheet(el), declared: declaredIrreversible, warningNoteLabels: warningNoteLabels) {
             case .confirm(let label):
-                return .stop("“\(label)” needs the user's approval, so it was not pressed; press it alone with click_element #\(id), which asks")
+                return .stop("“\(label)” needs the user's approval, so it was not pressed; press it alone with click_element #\(id), which asks", kind: "needs_approval")
             case .forbidden, .safe: break   // forbidden: press() refuses it with the usual words and onRefused
             }
             caption("Pressing “\(plainName(info))”")
@@ -356,9 +366,9 @@ final class ActionLadder {
             let r = await press(el, info: info, then: { nil }, verdict: record)
             return end(r)
         case .type(let text, let id):
-            guard let el = hits[id] else { return .stop("no element #\(id)") }
+            guard let el = hits[id] else { return .stop("no element #\(id)", kind: "other") }
             let info = readPressInfo?(el) ?? axInfo(el)
-            guard let role = info.role, Self.textRoles.contains(role) else { return .stop("#\(id) is not a text field") }
+            guard let role = info.role, Self.textRoles.contains(role) else { return .stop("#\(id) is not a text field", kind: "not_text") }
             let f = await focus(el, info: info, verdict: record)
             if case .confirmed? = verdict {} else { return end(f) }
             verdict = nil

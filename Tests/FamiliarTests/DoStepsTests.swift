@@ -253,6 +253,17 @@ struct DoStepsTests {
 
         let x = Fixture(ids: 2)
         #expect(await logLine(x, [["press": 1], ["press": 9]]) == "bg: do_steps n=2 ran=0 end=rejected")
+
+        let y = Fixture(ids: 2)
+        #expect(await logLine(y, [["press": 1], ["scroll": 2]]) == "bg: do_steps n=2 ran=0 end=rejected")
+
+        let z = Fixture(ids: 7)
+        #expect(await logLine(z, (0..<7).map { ["press": NSNumber(value: $0 % 7 + 1)] }) == "bg: do_steps n=7 ran=0 end=rejected")
+
+        let gone = Fixture(ids: 2)
+        gone.ladder.refreshWindow = { _ in false }
+        #expect(await logLine(gone, [["press": 1]]) == "bg: do_steps n=1 ran=0 end=no_target")
+        #expect(gone.pressed.isEmpty)
     }
 
     @Test
