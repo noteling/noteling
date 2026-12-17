@@ -368,6 +368,10 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
         return "Claude Code could not complete the request. Check your connection and run claude auth status in Terminal, then try again."
     }
 
+    /// #298 generic path (Quill event-c8ef4d31): one plain model call, no tools, one turn, through the tracked CLI child
+    /// path (CLIWorkspace with owner.pid, CLIChildren), killed at `timeout`. The answer text, or nil on any failure. STUB.
+    package func oneShot(prompt: String, system: String, timeout: TimeInterval) -> String? { nil }
+
     /// #320: by the group recorded at launch (CLIChildren.signal), so a SIGKILL doesn't leave Claude Code's tool helpers
     /// running, even when Claude Code itself has already exited.
     private static func stop(_ process: Process) {
