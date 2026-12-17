@@ -211,7 +211,7 @@ struct TypeIntoTests {
         let told = HeadlessReadTests.Told()
         var h = HeadlessClick.Hands(browser: HeadlessReadTests.browser(told, pages: [nil], windows: windows),
                                     isFront: { _ in true }, spend: { _ in log.spent += 1; return spend },
-                                    resolve: { _, _ in Issue.record("--type pressed"); return nil },
+                                    resolve: { _, _ in Issue.record("--type pressed"); return .failed(.noPressable, nil) },
                                     idle: { log.idleReads += 1; return idle(log.idleReads) })
         h.field = { _, _ in
             log.resolved += 1

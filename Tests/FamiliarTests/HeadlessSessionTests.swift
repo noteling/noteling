@@ -45,7 +45,7 @@ struct HeadlessSessionTests {
         var hands: HeadlessClick.Hands {
             HeadlessClick.Hands(browser: browser, isFront: { _ in true },
                                 spend: { key in self.spendFile.map { UsedTokens.spend(key, at: $0) } ?? true },
-                                resolve: { _, _ in { self.pressed += 1; return true } })
+                                resolve: { _, _ in .pressing { self.pressed += 1; return true } })
         }
 
         /// Runs a session over `lines`, then EOF (or `tail` in its place). Returns the exit, stdout lines, and waits asked.

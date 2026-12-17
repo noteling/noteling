@@ -19,7 +19,7 @@ struct AppPidTests {
         if let candidates { browser.candidates = { _ in candidates } }
         browser.copy = { $0 == me ? NSRunningApplication.current : nil }
         return HeadlessClick.Hands(browser: browser, isFront: { _ in true }, spend: { _ in true },
-                                   resolve: { _, _ in { Issue.record("pressed"); return false } })
+                                   resolve: { _, _ in .pressing { Issue.record("pressed"); return false } })
     }
 
     static func object(_ line: String) -> [String: Any] {
