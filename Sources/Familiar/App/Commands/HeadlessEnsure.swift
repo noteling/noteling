@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import FamiliarRuntime
 import Foundation
 import IOKit
 
@@ -84,6 +85,9 @@ enum HeadlessEnsure {
         var fullScreen = false
         /// The window has its own title-bar close button (AXCloseButton) that takes AXPress.
         var closable = false
+        /// Which of `elements` is the window's AXDefaultButton (the one Return presses); nil when it has none or it
+        /// couldn't be matched to exactly one read button.
+        var defaultIndex: Int? = nil
     }
 
     /// What a refusal that found no meeting window saw, in counts only: never a label, title or id.
@@ -117,6 +121,30 @@ enum HeadlessEnsure {
         var baseline: String?
         /// Only on a refusal that found no meeting window.
         var seen: Seen?
+        /// #298 generic path: "generic" when the look-and-act loop ran in this call; nil on the strict path alone.
+        var path: String?
+        /// The generic loop's steps: the control's own AX label, the strict reread, the front window's owner.
+        var steps: [EnsureGeneric.Step]?
+        /// Why the generic loop stopped at 16 (no_ax_controls, ambiguous_target, bad_answers).
+        var detail: String?
+    }
+
+    /// #298 generic path hands (Quill event-c8ef4d31): nil runs the strict path only, as every test that doesn't set it.
+    struct Generic {
+        var frontOwner: () -> EnsureGeneric.Owner?
+        /// The bundle id of the copy's app, so a Zoom helper's sheet counts as Zoom.
+        var bundle: (Copy) -> String?
+        /// One plain no-tools model call on the tracked CLI child path, killed at the deadline; nil on any failure.
+        var ask: (_ prompt: String, _ deadline: Date) -> String?
+        var limits = EnsureGeneric.Limits()
+
+        static let live = Generic(
+            frontOwner: { LiveZoom.frontOwner() },
+            bundle: { NSRunningApplication(processIdentifier: $0.pid)?.bundleIdentifier },
+            ask: { prompt, deadline in
+                ClaudeCodeClient(config: Config.load()).oneShot(prompt: prompt, system: EnsureGeneric.system,
+                                                               timeout: max(1, deadline.timeIntervalSinceNow))
+            })
     }
 
     /// What `--ensure` touches, so a test can stand in for each.
@@ -142,6 +170,7 @@ enum HeadlessEnsure {
         var helpers: (Copy) -> Int? = { _ in nil }
         /// That window's own title-bar close button's AXPress; nil when it has none.
         var close: (Copy, UInt32) -> (() -> Bool)? = { _, _ in nil }
+        var generic: Generic? = nil
 
         static let live = Hands(
             trusted: { Permissions.accessibilityGranted },
@@ -156,7 +185,8 @@ enum HeadlessEnsure {
             wait: { Thread.sleep(forTimeInterval: $0) },
             idle: { LiveZoom.hidIdle() },
             helpers: { LiveZoom.helpers($0) },
-            close: { LiveZoom.close($0, $1) })
+            close: { LiveZoom.close($0, $1) },
+            generic: .live)
     }
 
     // MARK: - Pure pieces
@@ -275,6 +305,77 @@ enum HeadlessEnsure {
 
     static func identity(_ w: Window, secret: String) -> String {
         String(HeadlessClick.mac(secret, ["ensure-ident", w.role, w.subrole ?? "", w.identifier ?? ""].joined(separator: "\u{1F}")).prefix(16))
+    }
+
+    /// #298 generic path: EnsureGeneric's loop over one Zoom copy with `--ensure`'s own hands. `pick` chooses the window
+    /// shown to the model from the copy's windows (nil: no controls, no call); `readback` is the strict reread.
+    static func genericLoop(_ g: Generic, copy: Copy, hands: Hands, started: Date, goal: String, key: String,
+                            refuse: @escaping (IrreversibleGuard.ElementInfo) -> Bool = { _ in false },
+                            pick: @escaping ([Window]) -> Window?,
+                            readback: @escaping ([Window]) -> EnsureGeneric.Readback) -> EnsureGeneric.Outcome {
+        var target: UInt32?
+        let loop = EnsureGeneric.Hands(
+            now: hands.now,
+            userActive: {
+                // A person touched the Mac since this call began; an unreadable idle counts as a person.
+                guard let idle = hands.idle() else { return true }
+                return idle <= hands.now().timeIntervalSince(started)
+            },
+            frontOwner: g.frontOwner,
+            turn: EnsureGeneric.modelTurn(goal: goal, look: {
+                let w = pick(hands.windows(copy))
+                target = w?.id
+                return w.map(EnsureGeneric.snapshot) ?? EnsureGeneric.Snapshot(controls: [], text: "")
+            }, ask: g.ask),
+            press: { info in
+                // Exact re-find by label in the window that was sent (hands.press refuses none, two or disabled).
+                let el = PageElement(kind: PageWalk.kinds[info.role ?? ""] ?? "button", role: info.role ?? "",
+                                     label: info.label, visible: true, enabled: true, document: 0)
+                guard let id = target, let press = hands.press(copy, id, el) else { return .ambiguous }
+                return press() ? .pressed : .failed
+            },
+            readback: { readback(hands.windows(copy)) },
+            spend: { hands.spend(key) },
+            refuse: refuse)
+        return EnsureGeneric.run(bound: EnsureGeneric.Owner(pid: copy.pid, bundle: g.bundle(copy)), limits: g.limits, hands: loop)
+    }
+
+    /// The strict rerun after the loop cleared: never a second loop, and the token the loop already spent counts as this
+    /// call's one spend (Quill event-a71fdd0d (b)), once. Any other token goes to the real spend.
+    static func strictAfterLoop(_ hands: Hands, spent: Bool, key: String) -> Hands {
+        var strict = hands
+        strict.generic = nil
+        guard spent else { return strict }
+        var reused = false
+        strict.spend = { k in
+            if k == key && !reused { reused = true; return true }
+            return hands.spend(k)
+        }
+        return strict
+    }
+
+    /// recover's own never-do on top of the guard's (Quill event-a71fdd0d (c)): recover only gets out, so its loop never
+    /// presses anything that would join a meeting or its audio.
+    static func joins(_ el: IrreversibleGuard.ElementInfo) -> Bool {
+        [el.label, el.value ?? "", el.domID ?? ""].contains { $0.range(of: "join", options: .caseInsensitive) != nil }
+    }
+
+    /// `--ensure`'s own never-do for its loop (Quill PR #335 r1 (1)): a call for left or muted never joins a meeting,
+    /// so its loop refuses any join; only audio_joined and unmuted may join from a pre-join dialog.
+    static func ensureRefuse(_ s: State) -> (IrreversibleGuard.ElementInfo) -> Bool {
+        switch s {
+        case .left, .muted: return joins
+        case .audio, .audio_joined, .unmuted: return { _ in false }
+        }
+    }
+
+    /// What the generic loop's model is told the call is for.
+    static func genericGoal(_ s: State) -> String {
+        switch s {
+        case .left: return "show the Zoom meeting window, so the program can leave the meeting"
+        case .audio, .audio_joined: return "show the Zoom meeting window, so the program can join the meeting's audio"
+        case .muted, .unmuted: return "show the Zoom meeting window, so the program can set the microphone"
+        }
     }
 
     // MARK: - Arguments
@@ -400,6 +501,33 @@ enum HeadlessEnsure {
             want = d
         }
 
+        // #298 generic path (Quill scope r2, event-c8ef4d31): on not_recognized or a dialog with no known route, look →
+        // one press → strict reread (EnsureGeneric). Only the strict path presses the asked control: on cleared it runs
+        // once more, without the loop. nil when the loop doesn't apply (no generic hands, or the read-only `audio`).
+        func generic() -> Int32? {
+            guard let g = hands.generic, ask.state != .audio else { return nil }
+            let known = parseBaseline(token, secret: secret)?.ids ?? []
+            let o = genericLoop(g, copy: copy, hands: hands, started: started, goal: genericGoal(ask.state), key: ask.key,
+                                refuse: ensureRefuse(ask.state),
+                                // The blocker: a pre-join dialog, else a window neither a meeting nor there at the baseline.
+                                pick: { ws in ws.first(where: isPreflight) ?? ws.first(where: { !isMeeting($0) && !known.contains($0.id) }) ?? ws.first },
+                                readback: { ws in
+                                    if ws.contains(where: isPreflight) { return .notYet("preflight") }
+                                    return ws.contains(where: isMeeting) ? .reached("recognized") : .notYet("not_recognized")
+                                })
+            guard o.exit == EnsureGeneric.Exit.cleared.rawValue else {
+                report.path = "generic"; report.steps = o.steps; report.detail = o.detail
+                return fail(o.exit, o.reason)
+            }
+            let strict = strictAfterLoop(hands, spent: o.spent, key: ask.key)
+            var printed = ""
+            let code = run(args, hands: strict, stdin: { want }, print: { printed += $0 })
+            guard var again = try? JSONDecoder().decode(Report.self, from: Data(printed.utf8)) else { say(printed); return code }
+            again.path = "generic"; again.steps = o.steps
+            report = again
+            return out()
+        }
+
         // Bind: which meeting window this call is about, from Noteling's record for B, under the file's lock so two
         // calls can't both make the first bind.
         var wins = hands.windows(copy)
@@ -467,7 +595,7 @@ enum HeadlessEnsure {
             let new = wins.filter { w in parseBaseline(token, secret: secret).map { !$0.ids.contains(w.id) } ?? true }
             report.seen = seen(copies: copies.count, wins, helpers: helpers(copies, hands))
             // Zoom's test microphone / camera dialog: its own state, never no_meeting (#298 r7).
-            if new.contains(where: isPreflight) { return fail(HeadlessRead.Exit.noWindow.rawValue, "preflight") }
+            if new.contains(where: isPreflight) { return generic() ?? fail(HeadlessRead.Exit.noWindow.rawValue, "preflight") }
             if new.filter(isPrompt).count == 1 {
                 report.audio_state = AudioState.notJoined.name
                 return fail(HeadlessRead.Exit.noWindow.rawValue, "audio_prompt_only")
@@ -476,6 +604,7 @@ enum HeadlessEnsure {
             return fail(HeadlessRead.Exit.noWindow.rawValue, "no_meeting")
         case .unrecognized?:
             report.seen = seen(copies: copies.count, wins, helpers: helpers(copies, hands))
+            if let code = generic() { return code }
             if wins.contains(where: isPreflight) { return fail(HeadlessRead.Exit.noWindow.rawValue, "preflight") }
             return fail(HeadlessRead.Exit.noWindow.rawValue, "not_recognized")
         case .alreadyLeft?:
@@ -486,7 +615,7 @@ enum HeadlessEnsure {
         // The dialog over the bound meeting: nothing is read or pressed through it (`recover` dismisses it).
         if wins.contains(where: isPreflight) {
             report.seen = seen(copies: copies.count, wins, helpers: helpers(copies, hands))
-            return fail(HeadlessRead.Exit.noWindow.rawValue, "preflight")
+            return generic() ?? fail(HeadlessRead.Exit.noWindow.rawValue, "preflight")
         }
         report.binding = want == nil ? "token-only" : "verified number"
         let before = audio(bound)
@@ -704,6 +833,25 @@ enum HeadlessEnsure {
             return .press(nil)
         }
 
+        // #298 generic path: a dialog with no single exact Close/Cancel is cleared by the look-and-act loop, shown only
+        // that dialog; then recover runs once more from the top without the loop (Leave stays on D1-D3).
+        func generic(_ dialog: Window) -> Report? {
+            guard let g = hands.generic else { return nil }
+            let o = genericLoop(g, copy: copy, hands: hands, started: started,
+                                goal: "close this Zoom dialog, so the program can leave the meeting under it", key: ask.key,
+                                refuse: joins,
+                                pick: { ws in ws.first { $0.id == dialog.id && isPreflight($0) } },
+                                readback: { ws in ws.contains(where: isPreflight) ? .notYet("preflight") : .reached("dialog_gone") })
+            guard o.exit == EnsureGeneric.Exit.cleared.rawValue else {
+                report.path = "generic"; report.steps = o.steps; report.detail = o.detail
+                return fail(o.exit, o.reason, nil)
+            }
+            let strict = strictAfterLoop(hands, spent: o.spent, key: ask.key)
+            var again = recover(ask, copies: strict.copies(), secret: secret, hands: strict)
+            again.path = "generic"; again.steps = o.steps
+            return again
+        }
+
         var spent = false
         var target = found.first
         if let dialog = dialogs.first {
@@ -711,9 +859,9 @@ enum HeadlessEnsure {
             // readback that it's gone, and only then the Leave route. A known meeting's route is checked before the
             // dialog is touched, so a refusal there spends and presses nothing.
             let dismiss = dismissers(dialog.window)
-            guard !dismiss.isEmpty else { return fail(HeadlessRead.Exit.notFound.rawValue, "no_dismiss", nil) }
+            guard !dismiss.isEmpty else { return generic(dialog.window) ?? fail(HeadlessRead.Exit.notFound.rawValue, "no_dismiss", nil) }
             guard dismiss.count == 1, let control = dismiss.first else {
-                return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "not_unique", nil)
+                return generic(dialog.window) ?? fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "not_unique", nil)
             }
             guard control.enabled else { return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "disabled", nil) }
             if let only = target, case .refused(let refusal) = route(only.window) { return refusal }
@@ -991,6 +1139,19 @@ enum LiveZoom {
         }
     }
 
+    /// #298 generic path: the owner of what is in front (EnsureGeneric.frontOwner), from the on-screen window list,
+    /// front to back. Reads owner pid, layer and alpha only: never a title, never an AX read of another app.
+    static func frontOwner() -> EnsureGeneric.Owner? {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let entries: [EnsureGeneric.WindowEntry] = list.compactMap { w in
+            guard let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value else { return nil }
+            return EnsureGeneric.WindowEntry(pid: pid, layer: (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0,
+                                             alpha: (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1)
+        }
+        return EnsureGeneric.frontOwner(entries, ownBundle: Bundle.main.bundleIdentifier,
+                                        bundleOf: { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier })
+    }
+
     /// The one window-server window with this frame (within 2 points); nil when none or more than one fits.
     static func windowID(_ frame: CGRect?, in cg: [(id: UInt32, bounds: CGRect)]) -> UInt32? {
         guard let frame else { return nil }
@@ -1012,8 +1173,22 @@ enum LiveZoom {
                                          subrole: AX.string(window, kAXSubroleAttribute),
                                          identifier: AX.string(window, kAXIdentifierAttribute), elements: result.elements,
                                          truncated: result.truncated, fullScreen: fullScreen(window),
-                                         closable: closeButton(window) != nil)
+                                         closable: closeButton(window) != nil,
+                                         defaultIndex: defaultIndex(AX.element(window, kAXDefaultButtonAttribute).flatMap { AXPageNode(element: $0).frame },
+                                                                    in: result.elements))
         }
+    }
+
+    /// Which read element is the window's default button: the one button whose frame is the AXDefaultButton's (within 2
+    /// points); nil when the window has none, or none or more than one button fits.
+    static func defaultIndex(_ frame: CGRect?, in elements: [PageElement]) -> Int? {
+        guard let frame else { return nil }
+        let fits = elements.indices.filter { i in
+            guard elements[i].role == "AXButton", let f = elements[i].frame else { return false }
+            return abs(f.minX - frame.minX) <= 2 && abs(f.minY - frame.minY) <= 2
+                && abs(f.width - frame.width) <= 2 && abs(f.height - frame.height) <= 2
+        }
+        return fits.count == 1 ? fits[0] : nil
     }
 
     /// AXFullScreen; unreadable counts as full screen, so the close button is never pressed on a guess.

@@ -82,9 +82,61 @@ enum IrreversibleGuard {
     /// or NoteAnchor.norm(label) equals a normalised `declared` entry, or `warningNoteLabels` contains it. Else safe.
     /// The confirm payload is the label the session should ask about (falls back to value, then domID, when the
     /// control has no label of its own).
-    static func classifyPress(_ el: ElementInfo, inSheet: Bool, declared: [String], warningNoteLabels: [String]) -> Classification {
+    ///
+    /// `ensure` (#298 generic path, Quill scope r2): a look-and-act step of `--ensure`/`recover`. Window controls and
+    /// menus keep their reasons; then the `ensureNeverDo` list, an unlabelled control outside a dialog, and whatever
+    /// would ask elsewhere (nobody can approve a press there) are forbidden. The one gate for that path, not a second one.
+    static func classifyPress(_ el: ElementInfo, inSheet: Bool, declared: [String], warningNoteLabels: [String],
+                              ensure: Bool = false) -> Classification {
         if let subrole = el.subrole, forbiddenSubroles.contains(subrole) { return .forbidden("window controls (\(subrole))") }
         if let role = el.role, forbiddenRoles.contains(role) { return .forbidden("menus (\(role))") }
+        guard ensure else { return classifyLabelledPress(el, inSheet: inSheet, declared: declared, warningNoteLabels: warningNoteLabels) }
+        let name = [el.label, el.value ?? "", el.domID ?? ""].first { !$0.isEmpty } ?? ""
+        if let category = ensureNeverDoCategory(el) { return .forbidden("never in --ensure: \(category) (“\(name)”)") }
+        if name.isEmpty && !inSheet { return .forbidden("never in --ensure: an unlabelled control outside a dialog") }
+        switch classifyLabelledPress(el, inSheet: inSheet, declared: declared, warningNoteLabels: warningNoteLabels) {
+        case .confirm(let label): return .forbidden("never in --ensure: “\(label)” needs a person's approval")
+        case let other: return other
+        }
+    }
+
+    /// #298 generic path: what an `--ensure` look-and-act step never presses, whatever the model asks (Quill scope r2).
+    /// Matched in the label, value and DOM id like confirm words: whole words, case-insensitive, whitespace, "_" or "-"
+    /// between the words of a phrase. Leave and mute stay with the strict D1-D3 path, so the generic loop only clears
+    /// blockers.
+    static let ensureNeverDo: [(category: String, phrases: [String])] = [
+        ("ends the meeting", ["end meeting", "end meeting for all", "end for all"]),
+        ("money", ["buy", "purchase", "upgrade", "subscribe", "subscription", "plan", "plans", "pricing", "payment", "pay",
+                   "billing", "checkout"]),
+        ("account changes", ["sign in", "sign out", "sign up", "log in", "log out", "login", "logout", "switch account", "sso",
+                             "profile", "account"]),
+        ("sends or posts", ["send", "post", "invite", "invitation", "share invite", "copy invite link"]),
+        ("shares, records or turns on the camera", ["share", "share screen", "record", "recording", "start video",
+                                                    "join with video", "camera"]),
+        ("leave and mute are the strict path's", ["leave", "leave meeting", "mute", "unmute"]),
+    ]
+
+    private static let ensureNeverDoRegexes: [(category: String, regex: NSRegularExpression)] = ensureNeverDo.map { entry in
+        let alternatives = entry.phrases.map { phrase in
+            phrase.split(separator: " ").map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "[\\s_-]+")
+        }
+        // A compile-time constant list, so a bad pattern is a programming error.
+        let regex = try! NSRegularExpression(pattern: "(?<![\\p{L}\\p{M}\\p{N}])(?:" + alternatives.joined(separator: "|") + ")(?![\\p{L}\\p{M}\\p{N}])",
+                                             options: [.caseInsensitive])
+        return (entry.category, regex)
+    }
+
+    /// The never-do category the control's label, value or DOM id falls in; nil when none.
+    static func ensureNeverDoCategory(_ el: ElementInfo) -> String? {
+        for text in [el.label, el.value ?? "", el.domID ?? ""] where !text.isEmpty {
+            let range = NSRange(text.startIndex..., in: text)
+            if let hit = ensureNeverDoRegexes.first(where: { $0.regex.firstMatch(in: text, range: range) != nil }) { return hit.category }
+        }
+        return nil
+    }
+
+    /// Everything after window controls and menus: confirm words, a sheet's default button, declared and warned labels.
+    private static func classifyLabelledPress(_ el: ElementInfo, inSheet: Bool, declared: [String], warningNoteLabels: [String]) -> Classification {
         let label = el.label
         let name = [label, el.value ?? "", el.domID ?? ""].first { !$0.isEmpty } ?? ""
         if containsConfirmWord(label) || containsConfirmWord(el.value) || containsConfirmWord(el.domID) { return .confirm(name) }

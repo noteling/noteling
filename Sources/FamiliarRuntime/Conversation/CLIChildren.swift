@@ -75,6 +75,11 @@ package final class CLIChildRegistry: @unchecked Sendable {
         lock.withLock { live[ObjectIdentifier(process)] != nil }
     }
 
+    /// Whether a child with this pid is in the registry (for tests that only know the child's pid).
+    package func tracks(pid: pid_t) -> Bool {
+        lock.withLock { live.values.contains { $0.pid == pid } }
+    }
+
     package func group(of process: Process) -> pid_t? {
         lock.withLock { live[ObjectIdentifier(process)]?.group }
     }

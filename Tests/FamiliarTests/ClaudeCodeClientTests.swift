@@ -901,3 +901,78 @@ extension ClaudeCodeClientTests {
         try fixture.assertWorkingDirectoryRemoved()
     }
 }
+
+/// #298 generic path, Quill event-c8ef4d31 (5): the one plain model call runs through the tracked CLI child path
+/// (CLIWorkspace with owner.pid, CLIChildren), with no tools and one turn, and is killed at its timeout.
+@Suite(.serialized)
+struct ClaudeCodeOneShotTests {
+    @Test
+    func theAnswerTextComesBackFromANoToolsOneTurnCall() throws {
+        let fixture = try FakeClaude(script: #"""
+        print(json.dumps({"press": 1}) if os.path.exists("owner.pid") else "no owner.pid")
+        """#)
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        let answer = client.oneShot(prompt: "Pick one", system: "You pick.", timeout: 10)
+        #expect(answer == "{\"press\": 1}")
+        let args = try #require(try fixture.capture()["args"] as? [String])
+        #expect(try fixture.capture()["stdin"] as? String == "Pick one")
+        #expect(args.contains("--print"))
+        #expect(args.contains("--no-session-persistence"))
+        let tools = try #require(args.firstIndex(of: "--tools"))
+        #expect(args[tools + 1] == "")
+        let turns = try #require(args.firstIndex(of: "--max-turns"))
+        #expect(args[turns + 1] == "1")
+        #expect(args.contains("--strict-mcp-config"))
+        #expect(!args.contains("--allowedTools"))
+        let system = try #require(args.firstIndex(of: "--system-prompt"))
+        #expect(args[system + 1] == "You pick.")
+        try fixture.assertWorkingDirectoryRemoved()
+    }
+
+    @Test
+    func aCallPastItsTimeoutIsKilledAndGivesNothing() async throws {
+        let fixture = try FakeClaude(script: "signal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(30)")
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        let started = Date()
+        #expect(client.oneShot(prompt: "Pick one", system: "s", timeout: 1) == nil)
+        #expect(Date().timeIntervalSince(started) < 5)
+        try fixture.assertWorkingDirectoryRemoved()
+        try await fixture.assertProcessTerminated()
+    }
+
+    @Test
+    func aFailedCallGivesNothing() throws {
+        let fixture = try FakeClaude(script: "print('half an answer')\nsys.exit(2)")
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        #expect(client.oneShot(prompt: "p", system: "s", timeout: 10) == nil)
+    }
+
+    @Test
+    func aMissingExecutableGivesNothing() {
+        var config = Config()
+        config.connectionMode = "claudeCode"
+        config.claudePath = "/nonexistent/claude-\(UUID().uuidString)"
+        #expect(ClaudeCodeClient(config: config).oneShot(prompt: "p", system: "s", timeout: 2) == nil)
+    }
+
+    @Test
+    func theCallIsInTheChildRegistryWhileItRuns() async throws {
+        let fixture = try FakeClaude(script: "time.sleep(2)\nprint('{\"give_up\": true}')")
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        let call = Task.detached { client.oneShot(prompt: "p", system: "s", timeout: 10) }
+        var pid: pid_t?
+        for _ in 0..<60 where pid == nil {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            pid = (try? fixture.capture())?["pid"].flatMap { ($0 as? NSNumber)?.int32Value }
+        }
+        let running = try #require(pid)
+        // #320: the app's quit stops it too (CLIChildren.stopAll), so it must be registered while it runs.
+        #expect(CLIChildRegistry.shared.tracks(pid: running))
+        #expect(await call.value == "{\"give_up\": true}")
+        #expect(!CLIChildRegistry.shared.tracks(pid: running))
+    }
+}

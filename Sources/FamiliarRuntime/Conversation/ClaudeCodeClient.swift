@@ -368,6 +368,36 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
         return "Claude Code could not complete the request. Check your connection and run claude auth status in Terminal, then try again."
     }
 
+    /// #298 generic path (Quill event-c8ef4d31): one plain model call, no tools, one turn, through the tracked CLI child
+    /// path (CLIWorkspace with owner.pid, CLIChildren), killed at `timeout`. The answer text, or nil on any failure.
+    package func oneShot(prompt: String, system: String, timeout: TimeInterval) -> String? {
+        guard let executable = Self.executable(path: options.executablePath), let workspace = try? CLIWorkspace() else { return nil }
+        defer { workspace.close() }
+        do {
+            try workspace.writeJSON(["mcpServers": [String: Any]()], to: "mcp.json")
+            try workspace.write(Data(prompt.utf8), to: "input.txt")
+        } catch { return nil }
+        var args = ["--print", "--output-format", "text", "--no-session-persistence", "--tools", "",
+                    "--disable-slash-commands", "--no-chrome", "--setting-sources", "", "--settings", "{\"disableAllHooks\":true}",
+                    "--strict-mcp-config", "--mcp-config", workspace.root.appendingPathComponent("mcp.json").path,
+                    "--permission-mode", "dontAsk", "--max-turns", "1", "--system-prompt", system]
+        let model = self.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !model.isEmpty { args += ["--model", model] }
+        guard let process = try? workspace.process(executable: executable, arguments: args, environment: Self.environment(),
+                                                   input: workspace.root.appendingPathComponent("input.txt")) else { return nil }
+        do { try process.run() } catch { return nil }
+        CLIChildren.add(process)   // #320: stopped with the app's quit as well as here
+        defer { Self.stop(process) }
+        let deadline = Date().addingTimeInterval(timeout)
+        while process.isRunning {
+            if Date() > deadline { return nil }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        guard process.terminationStatus == 0, let data = try? Data(contentsOf: workspace.output) else { return nil }
+        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
     /// #320: by the group recorded at launch (CLIChildren.signal), so a SIGKILL doesn't leave Claude Code's tool helpers
     /// running, even when Claude Code itself has already exited.
     private static func stop(_ process: Process) {
