@@ -47,7 +47,18 @@ package enum CLIChildren {
 
     /// For the app's quit, which exits right after `applicationWillTerminate` and never runs a turn's own stop:
     /// every live child's group gets SIGTERM, and whatever is still running after `grace` gets SIGKILL. Synchronous.
-    package static func stopAll(grace: TimeInterval = 0.5) {}
+    package static func stopAll(grace: TimeInterval = 0.5) {
+        lock.lock()
+        let processes = Array(live.values)
+        lock.unlock()
+        let running = processes.filter(\.isRunning)
+        guard !running.isEmpty else { return }
+        for process in running { signal(process.processIdentifier, SIGTERM) }
+        let deadline = Date().addingTimeInterval(grace)
+        while running.contains(where: \.isRunning) && Date() < deadline { usleep(20_000) }
+        for process in running where process.isRunning { signal(process.processIdentifier, SIGKILL) }
+        for process in processes { remove(process) }
+    }
 }
 
 /// #320: each Claude Code turn works in a `familiar-claude-*` folder in the temporary directory, removed when the

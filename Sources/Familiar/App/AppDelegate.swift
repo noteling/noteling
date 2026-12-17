@@ -387,6 +387,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         watchDraftWindow.close()
         folderJobs?.stop()
         execution.cancel()
+        CLIChildren.stopAll()  // #320: the cancels above never reach a turn's own stop before the app exits
         control.end()          // never leave a ghost cursor behind
         taskPanel.close()
         assistant.abortWatching()

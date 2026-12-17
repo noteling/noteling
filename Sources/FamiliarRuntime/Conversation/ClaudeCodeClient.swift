@@ -150,6 +150,7 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
             do { try process.run() } catch {
                 throw ClaudeError(message: "Could not start Claude Code. Check its executable path in Noteling Settings.")
             }
+            CLIChildren.add(process)   // #320: stopped with the app's quit, which never reaches this turn's defer
             onStatus("Thinking with Claude Code…")
             let deadline = Date().addingTimeInterval(requestTimeout)
             var partial = partials ? CLIPartials(output: workspace.output) : nil
