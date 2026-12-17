@@ -11,28 +11,46 @@ enum Secrets {
     static let service = "app.noteling.mac"
     static var fileURL: URL { Config.dir.appendingPathComponent("secrets.json") }
 
-    private static func loadFile() -> [String: String] {
-        guard let data = try? Data(contentsOf: fileURL), let d = try? JSONSerialization.jsonObject(with: data) as? [String: String] else { return [:] }
+    private static func loadFile(_ url: URL = fileURL) -> [String: String] {
+        guard let data = try? Data(contentsOf: url), let d = try? JSONSerialization.jsonObject(with: data) as? [String: String] else { return [:] }
         return d
     }
 
-    private static func saveFile(_ d: [String: String]) -> Bool {
+    private static func saveFile(_ d: [String: String], to url: URL = fileURL) -> Bool {
         guard let data = try? JSONSerialization.data(withJSONObject: d, options: [.prettyPrinted, .sortedKeys]) else { return false }
         do {
-            try data.write(to: fileURL)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
+            try data.write(to: url)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             return true
         } catch { return false }
     }
 
-    /// One-time: copy known keys out of the Keychain into the file store (prompts once, then never again).
+    /// One-time: copy known keys out of the Keychain into the file store (prompts once, then never again). The default
+    /// home only; never a home set by the environment.
     static func migrateKeychainToFile(keys: [String]) {
-        guard store == .file, loadFile().isEmpty else { return }
+        migrate(keys: keys, environment: ProcessInfo.processInfo.environment, file: fileURL) { k in
+            read(k, service: service) ?? legacyServices.lazy.compactMap({ read(k, service: $0) }).first
+        }
+    }
+
+    /// The migration with its inputs passed in: the keys it may copy, the environment that says which home is in use,
+    /// the file store and a Keychain reader. Returns the keys it copied.
+    @discardableResult
+    static func migrate(keys: [String], environment: [String: String], file: URL, keychain: (String) -> String?) -> [String] {
+        guard store == .file, loadFile(file).isEmpty else { return [] }
+        // Only the person's own home takes their Keychain secrets: a home named by $NOTELING_HOME or $FAMILIAR_HOME
+        // (a test or scratch copy of the app) would otherwise get a copy of every key its packs require.
+        guard Config.overrideDir(environment) == nil else {
+            if !keys.isEmpty { Log.info("secrets: Keychain not copied, the home is set by the environment (\(file.deletingLastPathComponent().path))") }
+            return []
+        }
         var d: [String: String] = [:]
         for k in keys {
-            if let v = read(k, service: service) ?? legacyServices.lazy.compactMap({ read(k, service: $0) }).first { d[k] = v }
+            if let v = keychain(k) { d[k] = v }
         }
-        if !d.isEmpty, saveFile(d) { Log.info("secrets: migrated \(d.keys.sorted()) from the Keychain to \(fileURL.path)") }
+        guard !d.isEmpty, saveFile(d, to: file) else { return [] }
+        Log.info("secrets: migrated \(d.keys.sorted()) from the Keychain to \(file.path)")
+        return d.keys.sorted()
     }
 
     private static let legacyServices = ["com.isought.familiar", "com.familiar.app", "com.sidekick.app"]   // pre-rename entries are copied over on first read

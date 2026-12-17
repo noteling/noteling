@@ -60,12 +60,14 @@ struct Config: Codable {
     var intentWords = IntentWords.standard
 
     /// `$NOTELING_HOME`, else `$FAMILIAR_HOME` (the earlier name), else `~/.noteling`.
-    static var dir: URL {
-        let env = ProcessInfo.processInfo.environment
+    static var dir: URL { overrideDir(ProcessInfo.processInfo.environment) ?? defaultDir }
+
+    /// The folder `$NOTELING_HOME` or `$FAMILIAR_HOME` names, or nil when neither is set and the default home is in use.
+    static func overrideDir(_ env: [String: String]) -> URL? {
         for key in ["NOTELING_HOME", "FAMILIAR_HOME"] {
             if let h = env[key], !h.isEmpty { return URL(fileURLWithPath: (h as NSString).expandingTildeInPath) }
         }
-        return defaultDir
+        return nil
     }
     static var file: URL { dir.appendingPathComponent("config.json") }
     static var logFile: URL { dir.appendingPathComponent("noteling.log") }
