@@ -16,12 +16,15 @@ enum WarmUpSwitch {
     /// - oldPID: pid of the current target; newPID: pid of the selected one
     /// - newNeedsWarm: the new target is Chromium or Electron
     static func onSelect(stored: pid_t?, pending: Set<pid_t>, oldPID: pid_t, newPID: pid_t, newNeedsWarm: Bool) -> Plan {
-        Plan(restoreStored: stored != nil, warmNew: false, carryDegraded: false)
+        let sameApp = oldPID == newPID
+        return Plan(restoreStored: stored != nil && stored != newPID,
+                    warmNew: newNeedsWarm && !sameApp && stored != newPID && !pending.contains(newPID),
+                    carryDegraded: sameApp)
     }
 
     /// When a warm-up of `warmedWindow` in `warmedPID` finishes: keep it (store it for restore at the end of the
     /// task) or restore it at once because the task has moved on.
     static func keepFinished(warmedPID: pid_t, warmedWindow: UInt32, currentPID: pid_t?, currentWindow: UInt32?) -> Bool {
-        currentWindow == warmedWindow
+        currentPID == warmedPID
     }
 }
