@@ -58,13 +58,16 @@ enum HeadlessEnsure {
     /// The Zoom profile (labels unverified).
     enum Zoom {
         static let bundle = "us.zoom.xos"
-        static let mute = "mute audio"
-        static let unmute = "unmute audio"
+        /// The mic control's labels, normalised. "mute my audio" / "unmute my audio": the live read of #335 r6 f3
+        /// (Zoom 12-17, "Mute my audio" seen; "Unmute my audio" by symmetry, unverified). "mute audio" / "unmute audio":
+        /// the earlier guess, kept.
+        static let mute: Set<String> = ["mute audio", "mute my audio"]
+        static let unmute: Set<String> = ["unmute audio", "unmute my audio"]
         static let leave = "leave"
         static let leaveConfirm = "leave meeting"
         static let joinAudio = "join audio"
         /// A window holding any of these is a meeting window.
-        static let marks: Set<String> = [mute, unmute, leave, leaveConfirm, joinAudio, "end meeting for all"]
+        static let marks: Set<String> = mute.union(unmute).union([leave, leaveConfirm, joinAudio, "end meeting for all"])
         static let numberPrefix = "meeting id"
         /// The audio-join prompt when Zoom shows it in a window of its own (labels unverified).
         static let promptJoin: Set<String> = ["join with computer audio", "join audio by computer"]
@@ -207,15 +210,17 @@ enum HeadlessEnsure {
     }
 
     /// The visible controls with this label: the only ones `--ensure` presses.
-    static func controls(_ w: Window, _ label: String) -> [PageElement] {
-        w.elements.filter { $0.kind != "text" && $0.visible && NoteAnchor.norm($0.label) == label }
+    static func controls(_ w: Window, _ labels: Set<String>) -> [PageElement] {
+        w.elements.filter { $0.kind != "text" && $0.visible && NoteAnchor.norm($0.label).map(labels.contains) == true }
     }
+    static func controls(_ w: Window, _ label: String) -> [PageElement] { controls(w, [label]) }
 
     /// The controls with this label whether shown or not: Zoom keeps its meeting toolbar in the tree while it hides it
     /// (assumed, #298 r6), so such a control says what the meeting is but is never pressed.
-    static func present(_ w: Window, _ label: String) -> [PageElement] {
-        w.elements.filter { $0.kind != "text" && NoteAnchor.norm($0.label) == label }
+    static func present(_ w: Window, _ labels: Set<String>) -> [PageElement] {
+        w.elements.filter { $0.kind != "text" && NoteAnchor.norm($0.label).map(labels.contains) == true }
     }
+    static func present(_ w: Window, _ label: String) -> [PageElement] { present(w, [label]) }
 
     static func isMark(_ e: PageElement) -> Bool { e.kind != "text" && NoteAnchor.norm(e.label).map(Zoom.marks.contains) == true }
 
@@ -248,7 +253,7 @@ enum HeadlessEnsure {
     /// Muted or unmuted, read positively: one control for the other state and none for this one. Read from the visible
     /// controls; only when none of either is visible, from the hidden ones.
     static func audio(_ w: Window) -> State? {
-        func read(_ find: (Window, String) -> [PageElement]) -> State? {
+        func read(_ find: (Window, Set<String>) -> [PageElement]) -> State? {
             let mute = find(w, Zoom.mute).count, unmute = find(w, Zoom.unmute).count
             if unmute == 1 && mute == 0 { return .muted }
             if mute == 1 && unmute == 0 { return .unmuted }
@@ -685,7 +690,7 @@ enum HeadlessEnsure {
         report.state_before = before?.rawValue
 
         // What to press first.
-        let label: String
+        let label: Set<String>
         switch ask.state {
         case .audio, .audio_joined:
             let read = audioState(bound, prompts: wins.filter { $0.id != bound.id && isPrompt($0) }.count)
@@ -700,7 +705,7 @@ enum HeadlessEnsure {
             }
             guard read == .notJoined else { return fail(Exit.ambiguous.rawValue, "state_unknown") }
             report.state_before = "not_joined"
-            label = Zoom.joinAudio
+            label = [Zoom.joinAudio]
         case .muted, .unmuted:
             guard let before else { return fail(Exit.ambiguous.rawValue, "state_unknown") }
             if before == ask.state {
@@ -709,7 +714,7 @@ enum HeadlessEnsure {
             }
             label = ask.state == .muted ? Zoom.mute : Zoom.unmute
         case .left:
-            label = Zoom.leave
+            label = [Zoom.leave]
         }
         let found = controls(bound, label)
         // Only a hidden copy is there (the toolbar auto-hidden): never pressed, and nothing moves the mouse to show it.
