@@ -284,6 +284,57 @@ struct HeadlessEnsureRecoverTests {
         #expect(world.pressed.isEmpty && world.spent.isEmpty)
     }
 
+    @Test func aHostsToolbarEndIsNotTakenForTheSheet() {
+        // A host's toolbar shows "End" before the close press; only what the sheet adds counts as the sheet.
+        let world = T.World()
+        _ = Self.baseline(world)
+        var w = Self.noLeave(); w.elements.append(T.control("End"))
+        world.windows.append(w)
+        var waits = 0
+        world.onPress["close"] = { _ in waits = 0 }
+        world.onWait = { w in
+            waits += 1
+            guard waits == 3, w.pressed == ["close"] else { return }
+            w.windows = w.windows.map { $0.id == 77 ? { var n = $0; n.elements += [T.control("Leave meeting"), T.control("Cancel")]; return n }($0) : $0 }
+        }
+        world.onPress["Leave meeting"] = { w in w.windows.removeAll { $0.id == 77 } }
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == 0 && report.ok && world.pressed == ["close", "Leave meeting"])
+    }
+
+    // MARK: Guards the mutants asked for
+
+    @Test func anotherMeetingWindowOnTheBoundCopyIsRefused() {
+        // A bound record vouches for its window only; a second meeting window on that copy is no guess to make.
+        let (world, b) = T.joined(muted: false)
+        #expect(T.run(world, ["--ensure", "audio", "--profile", "zoom", "--json", "--baseline", b]).0 == 0)
+        world.windows.append(T.meeting(79, muted: true))
+        Self.leaves(world)
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == HeadlessEnsure.Exit.ambiguous.rawValue && report.reason == "two_meetings")
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    @Test func aWindowThatWasThereAtTheBaselineIsNoCandidate() {
+        // The baseline's own window ids: a window already open then that later shows meeting controls isn't new.
+        let world = T.World()
+        _ = Self.baseline(world)
+        world.windows = world.windows.map { $0.id == 10 ? T.window(10, ["Unmute audio", "Leave"]) : $0 }
+        Self.leaves(world, id: 10)
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == HeadlessRead.Exit.noWindow.rawValue && report.reason == "no_candidate")
+        #expect(world.pressed.isEmpty)
+    }
+
+    @Test func aMeetingWindowStillOnTheCopyAfterLeaveIsNotDone() {
+        let world = T.World()
+        _ = Self.baseline(world)
+        world.windows.append(T.meeting(muted: true))
+        world.onPress["Leave"] = { w in w.windows.removeAll { $0.id == 77 }; w.windows.append(T.meeting(80, muted: true)) }
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == HeadlessEnsure.Exit.unknownOutcome.rawValue && report.reason == "no_left_signal" && report.ok == false)
+    }
+
     @Test func aCopyThatWasRunningButNotAtTheBaselineGivesNoCandidate() {
         // A Zoom copy started before the baseline that the baseline didn't see is no copy Noteling vouches for.
         let world = T.World()
