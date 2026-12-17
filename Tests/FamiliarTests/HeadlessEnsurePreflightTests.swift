@@ -199,4 +199,55 @@ struct HeadlessEnsurePreflightTests {
         let (code, report, _) = T.run(world, R.recover)
         #expect(code != 0 && report.ok == false && report.state_after != "left")
     }
+
+    // MARK: - Pinned by the mutant run
+
+    @Test func hiddenPreflightControlsAreNotPreflight() {
+        var w = T.window(77, [])
+        w.elements = ["Test Microphone", "Test Camera", "Close"].map(HeadlessEnsureRecognitionTests.hidden)
+        let (world, baseline) = HeadlessEnsureRecognitionTests.after([w])
+        let (_, report, _) = T.run(world, Self.read(baseline))
+        #expect(report.reason == "no_meeting" && report.seen?.preflight_windows == 0)
+    }
+
+    @Test func aLeftCallNeedsNoDialogLeftEither() {
+        let (world, baseline) = T.joined(muted: false)
+        world.onPress["Leave"] = { w in w.windows.removeAll { $0.id == 77 }; w.windows.append(Self.dialog(80)) }
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        #expect(code == HeadlessEnsure.Exit.unknownOutcome.rawValue && report.reason == "no_left_signal")
+        #expect(report.ok == false && report.state_after != "left")
+    }
+
+    @Test func aDialogOverAMeetingWithNoLeaveRouteIsRefusedBeforeAnyPress() {
+        let world = T.World()
+        _ = R.baseline(world)
+        var meeting = R.noLeave(); meeting.closable = false
+        world.windows += [meeting, Self.dialog()]
+        world.onPress["Close"] = { w in w.windows.removeAll { $0.id == 78 } }
+        let (code, report, _) = T.run(world, R.recover)
+        #expect(code == HeadlessRead.Exit.notFound.rawValue && report.reason == "no_control")
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    @Test func aDialogThatComesUpJustBeforeLeaveStopsThePress() {
+        let world = T.World()
+        _ = R.baseline(world)
+        world.windows.append(T.meeting(muted: true))
+        R.leaves(world)
+        world.onAlive = { if !world.windows.contains(where: { $0.id == 78 }) { world.windows.append(Self.dialog()) } }
+        let (code, report, _) = T.run(world, R.recover)
+        #expect(code == HeadlessEnsure.Exit.bindingLost.rawValue && report.reason == "binding_lost")
+        #expect(world.pressed.isEmpty)
+    }
+
+    @Test func aDifferentMeetingUnderTheDialogIsNeverLeft() {
+        let world = T.World()
+        _ = R.baseline(world)
+        world.windows += [T.meeting(muted: true), Self.dialog()]
+        world.onPress["Close"] = { w in w.windows.removeAll { $0.id == 77 || $0.id == 78 }; w.windows.append(T.meeting(79, muted: true)) }
+        R.leaves(world, id: 79)
+        let (code, report, _) = T.run(world, R.recover)
+        #expect(code == HeadlessEnsure.Exit.ambiguous.rawValue && report.reason == "two_meetings")
+        #expect(world.pressed == ["Close"])
+    }
 }
