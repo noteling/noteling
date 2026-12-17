@@ -123,6 +123,7 @@ final class ComputerController {
     private var conflict: ConflictMonitor?
     private var watch: TargetWatch?
     private var warmUp: (target: TargetWindow, state: TargetWindow.AXWarmUp)?
+    private var warmingPIDs: Set<pid_t> = []             // apps with a warm-up still in flight
     private var userApp: NSRunningApplication?         // the app the human was in when the job started
     private var expectingActivation = false             // we are raising the target on purpose (peek click)
     private var actionRunning = false
@@ -252,20 +253,7 @@ final class ComputerController {
             peek.onRaise = { [weak self] in self?.raiseTarget() }
             startPeekTimer()
         }
-        if target.toolkit == .chromium || target.toolkit == .electron {
-            Task { [weak self, weak l] in
-                guard let self, let l, self.ladder === l else { return }
-                var t = l.target
-                let w = await t.warmUpAccessibility()
-                guard self.active, !self.stopped, self.ladder === l, l.target.cgWindowID == t.cgWindowID else {
-                    t.restoreAccessibility(w)
-                    return
-                }
-                self.warmUp = (t, w)
-                l.target.axDegraded = t.axDegraded
-                if t.axDegraded { Log.info("control: \(t.appName) exposes no web accessibility tree; coordinates only") }
-            }
-        }
+        if target.toolkit == .chromium || target.toolkit == .electron { startWarmUp(l) }
         if preciseClicks {
             // The rung is the ladder's to use; the readiness check is warmed here and repeated at the first click if
             // it was deferred (Noteling active at this moment, as right after a request typed into it).
@@ -274,6 +262,28 @@ final class ComputerController {
         }
         onBegin?()
         Log.info("control: began background on \(target.appName) “\(target.title.prefix(60))” \(Int(target.frameCG.width))x\(Int(target.frameCG.height))pt \(target.toolkit.rawValue)\(target.sharedWithHuman ? " shared-with-human" : "")")
+    }
+
+    /// Warm up the ladder's current target's app once, off the action path. The result is kept only if the task is
+    /// still on that app when it finishes (WarmUpSwitch.keepFinished); otherwise it is restored at once.
+    private func startWarmUp(_ l: ActionLadder) {
+        let pid = l.target.pid
+        warmingPIDs.insert(pid)
+        Task { [weak self, weak l] in
+            guard let self, let l, self.ladder === l else { self?.warmingPIDs.remove(pid); return }
+            var t = l.target
+            let w = await t.warmUpAccessibility()
+            self.warmingPIDs.remove(pid)
+            guard self.active, !self.stopped, self.ladder === l,
+                  WarmUpSwitch.keepFinished(warmedPID: t.pid, warmedWindow: t.cgWindowID,
+                                            currentPID: l.target.pid, currentWindow: l.target.cgWindowID) else {
+                t.restoreAccessibility(w)
+                return
+            }
+            self.warmUp = (t, w)
+            l.target.axDegraded = t.axDegraded
+            if t.axDegraded { Log.info("control: \(t.appName) exposes no web accessibility tree; coordinates only") }
+        }
     }
 
     /// Conflict monitor and window watch for one target; also used when the model switches target mid-job.
@@ -759,7 +769,11 @@ final class ComputerController {
             case .success(var t):
                 t.sharedWithHuman = Self.humanInAnotherWindow(of: t)
                 if active, lane == .background, let ladder {
-                    if let w = warmUp { w.target.restoreAccessibility(w.state); warmUp = nil }
+                    let plan = WarmUpSwitch.onSelect(stored: warmUp?.target.pid, pending: warmingPIDs,
+                                                     oldPID: ladder.target.pid, newPID: t.pid,
+                                                     newNeedsWarm: t.toolkit == .chromium || t.toolkit == .electron)
+                    if plan.restoreStored, let w = warmUp { w.target.restoreAccessibility(w.state); warmUp = nil }
+                    if plan.carryDegraded { t.axDegraded = ladder.target.axDegraded }
                     ladder.target = t
                     ladder.windowPlacementChanged()
                     ghost?.attach(targetFrameCG: t.frameCG)
@@ -767,6 +781,7 @@ final class ComputerController {
                     peek?.appName = t.appName
                     peek?.windowTitle = t.title
                     space = ladder.space
+                    if plan.warmNew { startWarmUp(ladder) }
                 } else {
                     target = t
                 }
