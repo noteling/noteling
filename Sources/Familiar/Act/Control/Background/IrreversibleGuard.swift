@@ -82,7 +82,8 @@ enum IrreversibleGuard {
     /// or NoteAnchor.norm(label) equals a normalised `declared` entry, or `warningNoteLabels` contains it. Else safe.
     /// The confirm payload is the label the session should ask about (falls back to value, then domID, when the
     /// control has no label of its own).
-    static func classifyPress(_ el: ElementInfo, inSheet: Bool, declared: [String], warningNoteLabels: [String]) -> Classification {
+    static func classifyPress(_ el: ElementInfo, inSheet: Bool, declared: [String], warningNoteLabels: [String],
+                              ensure: Bool = false) -> Classification {
         if let subrole = el.subrole, forbiddenSubroles.contains(subrole) { return .forbidden("window controls (\(subrole))") }
         if let role = el.role, forbiddenRoles.contains(role) { return .forbidden("menus (\(role))") }
         let label = el.label
