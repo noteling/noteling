@@ -62,6 +62,17 @@ struct HeadlessEnsureLiveLabelsTests {
         #expect(world.pressed == ["Mute my audio"])
     }
 
+    /// Quill 12-17 (#351 review): the camera check is not a preflight, so a mute ask with it up presses the bound
+    /// window's visible, labelled mic control and reads it back. Nothing gates that press; this pins it.
+    @Test func muteWithTheCameraCheckUpPressesTheBoundMicControl() {
+        let (world, b) = Self.joinedLive(muted: false, camera: true)
+        world.onPress["Mute my audio"] = { w in w.windows = w.windows.map { $0.id == 77 ? Self.liveMeeting(muted: true) : $0 } }
+        let (code, report, _) = T.run(world, T.args("muted", baseline: b))
+        #expect(code == 0 && report.ok && report.state_after == "muted")
+        #expect(world.pressed == ["Mute my audio"])
+        #expect(report.blocker == nil)
+    }
+
     /// f3 calls 2-4: the bound window lost its labels and an OS authorization prompt is in front. The answer stays
     /// needs_person, with no model call and nothing pressed (Quill 12-17: the right product behaviour).
     @Test func anOSPromptInFrontOfAnUnlabelledMeetingNeedsAPerson() {
@@ -74,6 +85,7 @@ struct HeadlessEnsureLiveLabelsTests {
         let (code, report, _) = G.run(G.hands(world, model, owner: prompt),
                                          T.args("audio_joined", baseline: b, key: String(repeating: "cd", count: 32)))
         #expect(code == 17 && report.reason == "needs_person")
+        #expect(report.blocker == "system_prompt")
         #expect(model.asked == 0)
         #expect(world.pressed.isEmpty)
     }
