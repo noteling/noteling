@@ -58,15 +58,113 @@ struct OrphanCleanupTests {
             if child.isRunning { _ = kill(child.processIdentifier, SIGKILL) }
             if kill(grandchild, 0) == 0 { _ = kill(grandchild, SIGKILL) }
         }
-        CLIChildren.add(child)
+        let registry = CLIChildRegistry()   // its own registry: a parallel suite's live turns are never stopped here
+        registry.add(child)
         let started = Date()
-        CLIChildren.stopAll(grace: 0.3)
+        registry.stopAll(grace: 0.3)
         #expect(Date().timeIntervalSince(started) < 2)
-        #expect(!CLIChildren.isTracked(child))
+        #expect(!registry.isTracked(child))
         let deadline = Date().addingTimeInterval(3)
         while (child.isRunning || kill(grandchild, 0) == 0) && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
         #expect(!child.isRunning, "the child that ignores SIGTERM is still running")
         #expect(kill(grandchild, 0) == -1 && errno == ESRCH, "the child's own child is still running")
+    }
+
+    /// A child can be over while a helper it started, which ignores SIGTERM, still runs in its group: the quit checks
+    /// the group recorded at launch, not only the child, and ends the helper too.
+    @Test func quitEndsAHelperThatOutlivesItsChild() async throws {
+        let child = Process()
+        let output = Pipe(), input = Pipe()
+        child.executableURL = URL(fileURLWithPath: "/bin/sh")
+        child.arguments = ["-c", "(trap '' TERM; exec /bin/sleep 30) </dev/null >/dev/null & echo $!; read x"]
+        child.standardOutput = output
+        child.standardInput = input
+        child.standardError = FileHandle.nullDevice
+        try child.run()
+        let registry = CLIChildRegistry()
+        registry.add(child)   // at launch, as the client does
+        let line = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+        let helper = try #require(pid_t(line.trimmingCharacters(in: .whitespacesAndNewlines)))
+        defer {
+            if child.isRunning { _ = kill(child.processIdentifier, SIGKILL) }
+            if kill(helper, 0) == 0 { _ = kill(helper, SIGKILL) }
+        }
+        #expect(getpgid(helper) == child.processIdentifier, "the helper isn't in the child's group")
+        try input.fileHandleForWriting.close()   // the child reads EOF and exits; the helper stays
+        child.waitUntilExit()
+        #expect(kill(helper, 0) == 0, "the helper should still be running before the quit")
+        registry.stopAll(grace: 0.3)
+        let deadline = Date().addingTimeInterval(3)
+        while (child.isRunning || kill(helper, 0) == 0) && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        #expect(!child.isRunning, "the child is still running")
+        #expect(kill(helper, 0) == -1 && errno == ESRCH, "the helper that ignores SIGTERM outlived its child")
+    }
+
+    private final class Signals: @unchecked Sendable {
+        var group: [(pid_t, Int32)] = []; var one: [(pid_t, Int32)] = []
+    }
+
+    /// The group recorded at launch decides, never a lookup at quit: a recorded group that is ours is never signalled,
+    /// and the child gets SIGTERM, then SIGKILL, alone.
+    @Test func quitNeverSignalsOurOwnGroup() throws {
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["30"]
+        try child.run()
+        defer { if child.isRunning { _ = kill(child.processIdentifier, SIGKILL) } }
+        let pid = child.processIdentifier
+        let own: pid_t = 4_000_000
+        let signals = Signals()
+        let registry = CLIChildRegistry()
+        registry.add(child, group: own)
+        registry.stopAll(grace: 0.1, ownGroup: own, groupAlive: { _ in true },
+                         killGroup: { signals.group.append(($0, $1)); return 0 },
+                         killOne: { signals.one.append(($0, $1)); return 0 })
+        #expect(signals.group.isEmpty, "our own group was signalled")
+        #expect(signals.one.map(\.0) == [pid, pid] && signals.one.map(\.1) == [SIGTERM, SIGKILL])
+        #expect(!registry.isTracked(child))
+    }
+
+    /// A child recorded as leading its own group is signalled by that group even after its pid would read otherwise.
+    @Test func quitUsesTheGroupRecordedAtLaunch() throws {
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["30"]
+        try child.run()
+        defer { if child.isRunning { _ = kill(child.processIdentifier, SIGKILL) } }
+        let pid = child.processIdentifier
+        let signals = Signals()
+        let registry = CLIChildRegistry()
+        registry.add(child, group: pid)
+        registry.stopAll(grace: 0.1, ownGroup: 77, groupAlive: { _ in true },
+                         killGroup: { signals.group.append(($0, $1)); return 0 },
+                         killOne: { signals.one.append(($0, $1)); return 0 })
+        #expect(signals.one.isEmpty)
+        #expect(signals.group.map(\.0) == [pid, pid] && signals.group.map(\.1) == [SIGTERM, SIGKILL])
+    }
+
+    /// Nothing to stop costs the quit nothing: an empty registry, or one whose children and groups are all gone,
+    /// returns at once and signals nothing.
+    @Test func quitWithNothingLiveReturnsAtOnce() throws {
+        let signals = Signals()
+        let empty = CLIChildRegistry()
+        var started = Date()
+        empty.stopAll(grace: 2, killGroup: { signals.group.append(($0, $1)); return 0 },
+                      killOne: { signals.one.append(($0, $1)); return 0 })
+        #expect(Date().timeIntervalSince(started) < 0.2)
+        let done = Process()
+        done.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try done.run()
+        done.waitUntilExit()
+        let ended = CLIChildRegistry()
+        ended.add(done, group: done.processIdentifier)
+        started = Date()
+        ended.stopAll(grace: 2, ownGroup: 77, groupAlive: { _ in false },
+                      killGroup: { signals.group.append(($0, $1)); return 0 },
+                      killOne: { signals.one.append(($0, $1)); return 0 })
+        #expect(Date().timeIntervalSince(started) < 0.2)
+        #expect(signals.group.isEmpty && signals.one.isEmpty)
+        #expect(!ended.isTracked(done))
     }
 
     @Test func theQuittingSignalsAreTermAndHup() {

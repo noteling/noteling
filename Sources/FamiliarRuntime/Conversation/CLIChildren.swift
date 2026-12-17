@@ -115,3 +115,17 @@ package enum CLIWorkspaceSweep {
         return removed
     }
 }
+
+/// Fail-first stub (#320 r2): today's registry behind an instance API; the recorded group and injected signals are
+/// ignored.
+package final class CLIChildRegistry: @unchecked Sendable {
+    package init() {}
+    package func add(_ process: Process, group: pid_t? = nil) { CLIChildren.add(process) }
+    package func isTracked(_ process: Process) -> Bool { CLIChildren.isTracked(process) }
+    package func stopAll(grace: TimeInterval = 0.5, ownGroup: pid_t = getpgrp(),
+                         groupAlive: (pid_t) -> Bool = { killpg($0, 0) == 0 },
+                         killGroup: (pid_t, Int32) -> Int32 = { killpg($0, $1) },
+                         killOne: (pid_t, Int32) -> Int32 = { kill($0, $1) }) {
+        CLIChildren.stopAll(grace: grace)
+    }
+}
