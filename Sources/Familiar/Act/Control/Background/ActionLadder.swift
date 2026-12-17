@@ -41,6 +41,8 @@ final class ActionLadder {
         let element: AXUIElement
         let info: IrreversibleGuard.ElementInfo
         let belongsToTarget: Bool
+        /// The field's window is a sheet or a dialog, where Return answers the dialog (#333 leaves those alone).
+        var inSheetOrDialog = false
     }
     // Keep the text-entry boundary testable without posting input to a real application.
     var readTypingFocus: (() -> TypingFocus?)?
@@ -56,6 +58,8 @@ final class ActionLadder {
     var performPress: (AXUIElement) -> Void = { _ = AXUIElementPerformAction($0, kAXPressAction as CFString) }
     var refreshWindow: (inout TargetWindow) -> Bool = { $0.refresh() }
     var postMessageReturn: (pid_t) -> Void = { PidEvents.press(pid: $0, code: 36, flags: []) }
+    /// The key rung's one posted key (tests count presses instead of posting them).
+    var postKey: (pid_t, CGKeyCode, CGEventFlags) -> Void = { PidEvents.press(pid: $0, code: $1, flags: $2) }
     // do_steps seams (tests): a scripted verdict instead of reading the app, a scripted answer from the yield, and the
     // one look at the end of a batch.
     var verifyOverride: ((ActionVerifier.Expectation) async -> Verdict)?
@@ -534,12 +538,13 @@ final class ActionLadder {
             onRefused?(TaskHandback.refusal(forbidden: why))
             return .text("Not done: \(why). Noteling never types there.", isError: true)
         }
+        let keysMaySend = false   // fail-first stub
         ghost?.underline(rectCG: axFrame(field))
         let expecting = ActionVerifier.Expectation.valueContains(String(text.prefix(24)))
         var inputWasPosted = false
         // Rung B first: real keystrokes land at the caret. Not when the human shares the app (keys go to the app's main
         // window, which may be theirs) or the window is minimized (keys are dropped).
-        if !target.sharedWithHuman, !target.isMinimized, makeMainForTyping(target) {
+        if !keysMaySend, !target.sharedWithHuman, !target.isMinimized, makeMainForTyping(target) {
             guard await clear() else { return busyResult }
             if target.toolkit == .chromium || target.toolkit == .electron { axSet(field, kAXFocusedAttribute, kCFBooleanTrue) }
             let before = await typingSnapshot(field)
@@ -584,7 +589,8 @@ final class ActionLadder {
     private func typingFocus() -> TypingFocus? {
         if let readTypingFocus { return readTypingFocus() }
         guard let field = focusedElement() else { return nil }
-        return TypingFocus(element: field, info: axInfo(field), belongsToTarget: elementBelongsToTarget(field))
+        return TypingFocus(element: field, info: axInfo(field), belongsToTarget: elementBelongsToTarget(field),
+                           inSheetOrDialog: isInSheetOrDialog(field))
     }
 
     private var typingNeedsFocus: ToolResult {
@@ -624,6 +630,7 @@ final class ActionLadder {
             onRefused?(TaskHandback.refusal(forbidden: why))
             return .text("Not done: \(why). Noteling never does that in the background.", isError: true)
         }
+        let focus = typingFocus().flatMap { $0.belongsToTarget ? $0 : nil }
         caption(hold == nil ? "Pressing \(combo)" : "Holding \(combo)")
         guard let (code, flags) = ComputerController.parseCombo(combo) else {
             if combo.count == 1 { return await type(combo, verdict: report) }
@@ -632,16 +639,16 @@ final class ActionLadder {
         if flags.contains(.maskCommand) { return Self.needsForeground("⌘ shortcuts go through the menu bar, which only answers the frontmost app") }
         if target.sharedWithHuman { return Self.needsForeground("keystrokes would go to the window you are using in \(target.appName)") }
         if target.isMinimized { return .text("Not done: the window is minimized, so keystrokes are dropped. I can press buttons and set values; ask the user to bring it back for keys.") }
-        guard PidEvents.ensureMain(target) else { return .text("Not done: I couldn't make the window take keys (it isn't the app's main window).") }
+        guard makeMainForTyping(target) else { return .text("Not done: I couldn't make the window take keys (it isn't the app's main window).") }
         guard await clear() else { return busyResult }
-        let field = focusedElement()
-        let before = await snapshot(element: field, cropAroundCG: nil)
+        let field = focus?.element ?? focusedElement()
+        let before = await typingSnapshot(field)
         if let hold {
             await PidEvents.holdKey(pid: target.pid, code: code, flags: flags, seconds: hold)
         } else {
             for _ in 0..<times {
                 if isStopped() { return .text("Stopped.", isError: true) }
-                PidEvents.press(pid: target.pid, code: code, flags: flags)
+                postKey(target.pid, code, flags)
                 await sleep(0.05)
             }
         }
@@ -855,6 +862,13 @@ final class ActionLadder {
         info.isSecure = info.role == "AXSecureTextField"
         if let w = AX.element(el, kAXWindowAttribute), let def = AX.element(w, kAXDefaultButtonAttribute) { info.isDefaultButton = CFEqual(def, el) }
         return info
+    }
+
+    /// A sheet, or a window whose subrole says dialog: Return there answers the dialog, not a message box.
+    private func isInSheetOrDialog(_ el: AXUIElement) -> Bool {
+        guard let w = AX.element(el, kAXWindowAttribute) else { return false }
+        if AX.string(w, kAXRoleAttribute) == "AXSheet" { return true }
+        return ["AXDialog", "AXSystemDialog"].contains(AX.string(w, kAXSubroleAttribute) ?? "")
     }
 
     private func isInSheet(_ el: AXUIElement) -> Bool {
