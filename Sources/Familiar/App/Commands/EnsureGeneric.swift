@@ -62,6 +62,8 @@ enum EnsureGeneric {
         var steps: [Step]
         /// Why it stopped, for 16 (`no_ax_controls`, `ambiguous_target`, `bad_answers`); nil otherwise.
         var detail: String? = nil
+        /// What only a person can clear: `system_prompt` when an OS prompt is in front (F3); nil otherwise.
+        var blocker: String? = nil
         /// The call's one-use token was spent before the first press (Quill event-a71fdd0d (b)): a strict rerun after
         /// cleared reuses that spend instead of spending again.
         var spent = false

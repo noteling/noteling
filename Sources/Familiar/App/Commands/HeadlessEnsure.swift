@@ -98,6 +98,9 @@ enum HeadlessEnsure {
         /// Which of `elements` is the window's AXDefaultButton (the one Return presses); nil when it has none or it
         /// couldn't be matched to exactly one read button.
         var defaultIndex: Int? = nil
+        /// The labels of the window's video tiles (AXTabGroup), read only to tell muted from unmuted when the toolbar is
+        /// hidden (#335 r6 f3 F2). Never shown, logged or reported: they hold participants' names.
+        var tiles: [String] = []
     }
 
     /// What a refusal that found no meeting window saw, in counts only: never a label, title or id.
@@ -137,6 +140,8 @@ enum HeadlessEnsure {
         var steps: [EnsureGeneric.Step]?
         /// Why the generic loop stopped at 16 (no_ax_controls, ambiguous_target, bad_answers).
         var detail: String?
+        /// What stopped the call that only a person can clear: `system_prompt` for an OS prompt in front (F3).
+        var blocker: String?
     }
 
     /// #298 generic path hands (Quill event-c8ef4d31): nil runs the strict path only, as every test that doesn't set it.
@@ -221,6 +226,11 @@ enum HeadlessEnsure {
         w.elements.filter { $0.kind != "text" && NoteAnchor.norm($0.label).map(labels.contains) == true }
     }
     static func present(_ w: Window, _ label: String) -> [PageElement] { present(w, [label]) }
+
+    /// A label matches a set when it is one of them (#335 r6 f3 F1 scaffold).
+    static func labelMatches(_ label: String?, _ labels: Set<String>) -> Bool {
+        NoteAnchor.norm(label).map(labels.contains) == true
+    }
 
     static func isMark(_ e: PageElement) -> Bool { e.kind != "text" && NoteAnchor.norm(e.label).map(Zoom.marks.contains) == true }
 
