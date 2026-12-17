@@ -42,6 +42,7 @@ struct TaskHandback: Equatable {
         case "left_click_drag", "drag": return "A drag"
         case "screenshot", "zoom": return "Looking at the screen"
         case "send_message": return "Sending the message"
+        case "do_steps": return "A few steps in a row"
         case "set_value": return "Filling in a field"
         default: return "A step"
         }

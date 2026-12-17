@@ -10,7 +10,23 @@ final class ComputerController {
     static let findDefinition: [String: Any] = [
         "name": "find_on_screen",
         "description": "Find UI elements in the task window by their visible text (button labels, field names, menu items, link text) via Accessibility. Offscreen input permission still searches the task window. Only a full desktop-control grant searches the frontmost window. Returns each match's #id, role and center in screenshot pixel coordinates; in the background lane press it with click_element by id. Finds nothing in canvas-like content.",
-        "input_schema": ["type": "object", "properties": ["query": ["type": "string", "description": "Text to look for, case-insensitive substring"]], "required": ["query"]],
+        "input_schema": ["type": "object", "properties": [
+            "query": ["type": "string", "description": "Text to look for, case-insensitive substring"],
+            "queries": ["type": "array", "items": ["type": "string"], "minItems": 1, "maxItems": 6,
+                        "description": "Background lane: up to 6 texts at once instead of query, e.g. every field label of a form; one shared #id list (at most 24 ids)"],
+        ]],
+    ]
+    static let doStepsDefinition: [String: Any] = [
+        "name": "do_steps",
+        "description": "Background lane: run 1 to 6 steps in a row on controls from the latest find_on_screen result, then get one screenshot. Each step is {\"press\": id}, {\"type\": text, \"into\": id} (focus that field, then type) or {\"key\": combo}. Every step is verified like click_element and typing; the batch stops at the first step that isn't verified and says which steps did not run. A control that needs the user's approval is not pressed here: press it alone with click_element.",
+        "input_schema": ["type": "object", "properties": [
+            "steps": ["type": "array", "minItems": 1, "maxItems": 6, "items": ["type": "object", "properties": [
+                "press": ["type": "integer", "description": "#id to press"],
+                "type": ["type": "string", "description": "Text to type into the field named by into"],
+                "into": ["type": "integer", "description": "#id of the text field for type"],
+                "key": ["type": "string", "description": "One key or combo, as for the computer key action"],
+            ]]],
+        ], "required": ["steps"]],
     ]
     static let targetWindowDefinition: [String: Any] = [
         "name": "target_window",
@@ -46,8 +62,8 @@ final class ComputerController {
         "description": "Background lane: open a web address in the app of the task's target window (the browser the task works in), without bringing it forward. The target window stays the same; take a screenshot afterwards, and if the page opened in another window of that browser, switch to it with target_window. http and https addresses only.",
         "input_schema": ["type": "object", "properties": ["url": ["type": "string", "description": "Full address including https://"]], "required": ["url"]],
     ]
-    static var backgroundDefinitions: [[String: Any]] { [targetWindowDefinition, clickElementDefinition, sendMessageDefinition, askForMouseDefinition, giveMouseBackDefinition, openURLDefinition] }
-    static let backgroundToolNames: Set<String> = ["target_window", "click_element", "send_message", "ask_for_the_mouse", "give_the_mouse_back", "open_url"]
+    static var backgroundDefinitions: [[String: Any]] { [targetWindowDefinition, clickElementDefinition, doStepsDefinition, sendMessageDefinition, askForMouseDefinition, giveMouseBackDefinition, openURLDefinition] }
+    static let backgroundToolNames: Set<String> = ["target_window", "click_element", "do_steps", "send_message", "ask_for_the_mouse", "give_the_mouse_back", "open_url"]
     /// A pack script with this short name gives way to the built-in in the background lane.
     static func shadowedInBackground(scriptID: String) -> Bool {
         (scriptID.components(separatedBy: "__").last ?? scriptID) == "open_url"
@@ -868,6 +884,38 @@ final class ComputerController {
         defer { actionRunning = false }
         let r = await ladder.clickElement(id: id)
         return stopped ? .text("Stopped.", isError: true) : r
+    }
+
+    /// Background lane: 1-6 press/type/key steps by id, one look at the end (handback slice 2).
+    func doSteps(_ input: [String: Any]) async -> ToolResult {
+        if Task.isCancelled || stopped { return .text("Stopped.", isError: true) }
+        guard lane == .background else { return .text("do_steps works in the background lane.", isError: true) }
+        if target == nil, !active { return .text("No target window. Call target_window to list the windows and pick one.", isError: true) }
+        if !active { begin() }
+        if let notice = takeGrantNotice() { return notice }
+        if interrupted { return .text("Stopped.", isError: true) }
+        guard let ladder else { return .text("No target window.", isError: true) }
+        guard let steps = input["steps"] as? [[String: Any]] else { return .text("Missing steps.", isError: true) }
+        beginBackgroundTaskIfNeeded(for: "do_steps")
+        actionRunning = true
+        defer { actionRunning = false }
+        let r = await ladder.doSteps(steps)
+        return stopped ? .text("Stopped.", isError: true) : r
+    }
+
+    /// find_on_screen input: `queries` (background lane, 1-6) or the single `query`, whose result is unchanged.
+    func find(_ input: [String: Any]) -> ToolResult {
+        if let queries = input["queries"] as? [String] {
+            guard lane == .background, !grantActive else {
+                return queries.count == 1 ? find(queries[0]) : .text("Several queries work in the background lane; search one at a time here.", isError: true)
+            }
+            if target == nil, !active { return .text("No target window. Call target_window to list the windows and pick one.", isError: true) }
+            if !active { begin() }
+            guard let ladder else { return .text("No target window.", isError: true) }
+            beginBackgroundTaskIfNeeded(for: "find_on_screen")
+            return ladder.find(queries: queries)
+        }
+        return find(input["query"] as? String ?? "")
     }
 
     /// Accessibility search of the working window; centers reported in screenshot pixels.

@@ -55,7 +55,7 @@ enum ExecutionTools {
 
         if let control {
             routes.append(ToolRoute(match: .tool(name: "find_on_screen"), definition: ComputerController.findDefinition) { _, input, _ in
-                control.find(input["query"] as? String ?? "")
+                control.find(input)
             })
             routes.append(ToolRoute(match: .toolset("computer"), definition: ComputerController.toolsetDefinition) { name, input, _ in
                 await control.perform(name, input)
@@ -67,6 +67,7 @@ enum ExecutionTools {
                         switch name {
                         case "target_window": return await control.targetWindow(input)
                         case "click_element": return await control.clickElement(input)
+                        case "do_steps": return await control.doSteps(input)
                         case "send_message": return await control.sendMessage(input)
                         case "ask_for_the_mouse": return await control.askForMouse(input)
                         case "give_the_mouse_back": return control.giveMouseBack()
