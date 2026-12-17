@@ -64,6 +64,11 @@ enum HeadlessClick {
         var stage: String?
         /// With `stage` "point_lookup_miss" or "axpress_error": the numeric AXError of that call.
         var ax_status: Int32?
+        /// `--click --prepare --resolve-check` (#336) on a prepare that succeeded: what the press's own re-find
+        /// (`LivePress.resolve`) gives, read-only: "ok" or a `LivePress.Stage` code. Left out of every other report.
+        var resolve_stage: String?
+        /// With `resolve_stage` "point_lookup_miss": the numeric AXError of the lookup.
+        var resolve_ax_status: Int32?
     }
 
     /// A `--pid` or `--app` refusal (HeadlessRead.pidArgument / bind) as this command's report.
@@ -154,6 +159,8 @@ enum HeadlessClick {
         var text: String? = nil
         /// `--type ... --submit`: press Return once after a verified type.
         var submit = false
+        /// `--click NAME --prepare --resolve-check` (#336): also run the press's re-find, never its press.
+        var resolveCheck = false
 
         static func == (a: Ask, b: Ask) -> Bool {
             a.name == b.name && a.role == b.role && a.key == b.key && a.fire == b.fire && a.expect?.page == b.expect?.page
