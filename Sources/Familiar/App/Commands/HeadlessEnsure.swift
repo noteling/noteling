@@ -88,6 +88,11 @@ enum HeadlessEnsure {
         var marks_visible: Int
         var marks_hidden: Int
         var prompt_windows: Int
+        /// Windows showing Zoom's pre-join test microphone / camera dialog (#298 r7; its shape is a guess).
+        var preflight_windows: Int? = nil
+        /// The copies' running meeting helper processes (aomhost, CptHost; names from r7, unverified); nil when they
+        /// can't be counted. A count only: no readback waits on it (Quill 12-17 ruling 3).
+        var helpers: Int? = nil
     }
 
     struct Report: Codable, Equatable {
@@ -127,6 +132,8 @@ enum HeadlessEnsure {
         var wait: (TimeInterval) -> Void
         /// Seconds since a person last touched this Mac (IOHIDSystem's HIDIdleTime); nil when it can't be read.
         var idle: () -> TimeInterval? = { nil }
+        /// How many meeting helper processes this copy has running; nil when that can't be read.
+        var helpers: (Copy) -> Int? = { _ in nil }
         /// That window's own title-bar close button's AXPress; nil when it has none.
         var close: (Copy, UInt32) -> (() -> Bool)? = { _, _ in nil }
 

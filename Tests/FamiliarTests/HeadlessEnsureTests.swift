@@ -52,6 +52,8 @@ struct HeadlessEnsureTests {
         var onAlive: (() -> Void)? = nil
         /// Seconds since a person last touched the Mac; nil when unreadable. Idle for a long time by default.
         var idle: TimeInterval? = 1e9
+        /// The meeting helper processes the copy has running; nil when unreadable.
+        var helpers: Int? = nil
 
         deinit { try? FileManager.default.removeItem(at: dir) }
 
@@ -81,6 +83,7 @@ struct HeadlessEnsureTests {
                     self.onWait?(self)
                 },
                 idle: { self.idle },
+                helpers: { _ in self.helpers },
                 close: { copy, windowID in
                     guard self.windows.contains(where: { $0.id == windowID && $0.pid == copy.pid && $0.closable }) else { return nil }
                     return {
