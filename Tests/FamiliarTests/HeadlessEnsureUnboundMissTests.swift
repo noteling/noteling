@@ -69,6 +69,18 @@ struct HeadlessEnsureUnboundMissTests {
     }
 
     @Test
+    func aSecondNewWindowDuringTheLoopStopsTheLooking() {
+        // After the first press a second new window opens: two new windows, so the next look shows the model nothing
+        // and nothing more is pressed (the exactly-one rule holds on every look, not only the first).
+        let (world, b) = Self.f2(helpers: 2)
+        world.onPress["Got it"] = { w in w.windows.append(T.window(78, ["Continue"])) }
+        let model = G.Model(); model.answers = Array(repeating: "{\"press\": 1}", count: 6)
+        let (code, _, _) = G.run(G.hands(world, model), T.args("muted", baseline: b))
+        #expect(code != 0)
+        #expect(world.pressed == ["Got it"])
+    }
+
+    @Test
     func withoutGenericHandsItIsNotRecognizedNeverNoMeeting() {
         let (world, b) = Self.f2(helpers: 2)
         for state in ["muted", "left", "audio", "audio_joined"] {
