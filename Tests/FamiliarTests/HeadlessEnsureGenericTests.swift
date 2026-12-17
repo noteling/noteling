@@ -161,6 +161,18 @@ struct HeadlessEnsureGenericTests {
     }
 
     @Test
+    func anUnreadableIdleCountsAsAPerson() {
+        let (world, b) = Self.preflightOver()
+        world.idle = nil
+        let model = Model(); model.answers = ["{\"press\": 2}"]
+        let (code, report, _) = Self.run(Self.hands(world, model), T.args("muted", baseline: b))
+        #expect(code == HeadlessClick.Exit.userActive.rawValue)
+        #expect(report.reason == "user_active")
+        #expect(model.asked == 0)
+        #expect(world.pressed.isEmpty)
+    }
+
+    @Test
     func clearedRunsTheStrictPathOnceAndNeverASecondLoop() {
         // The press clears the dialog for the generic reread; by the strict path's own read it is back. The strict
         // path then refuses as it always did: no second loop, no second model call.
