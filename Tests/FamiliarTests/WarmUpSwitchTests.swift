@@ -27,6 +27,12 @@ struct WarmUpSwitchTests {
         #expect(p == WarmUpSwitch.Plan(restoreStored: false, warmNew: false, carryDegraded: true))
     }
 
+    @Test func sameAppWithNoWarmUpLeftIsNotWarmedAgain() {
+        // The app's one warm-up already ran and was dropped (e.g. its task moved on before it finished).
+        let p = plan(stored: nil, pending: [], old: chrome, new: chrome)
+        #expect(p == WarmUpSwitch.Plan(restoreStored: false, warmNew: false, carryDegraded: true))
+    }
+
     @Test func warmUpFinishingAfterSameAppSwitchIsKept() {
         #expect(WarmUpSwitch.keepFinished(warmedPID: chrome, warmedWindow: 11, currentPID: chrome, currentWindow: 22))
         #expect(WarmUpSwitch.keepFinished(warmedPID: chrome, warmedWindow: 11, currentPID: chrome, currentWindow: 11))
