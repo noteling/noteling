@@ -184,6 +184,9 @@ enum Prompt {
     windows and switches if the task needs another app.
     - Press controls by name: find_on_screen, then click_element with the #id. Clicking by coordinates presses whatever \
     control is under the point. Type into a field after clicking into it. Results say what was verified.
+    - For several known steps in one go, such as filling a form: find_on_screen with queries gives ids for up to 6 \
+    labels at once, then do_steps runs up to 6 press / type-into / key steps by #id and returns one screenshot. It \
+    stops at the first step it can't verify; look before going on.
     - Some menus, ⌘ shortcuts, drags, context menus and hover need the real mouse. If there is no other way, call \
     ask_for_the_mouse with a plain one-line reason and wait. Once granted you drive the real mouse and keyboard and \
     coordinates are pixels of the whole display: take a fresh screenshot before acting, do that part in one go, and \

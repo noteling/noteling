@@ -56,6 +56,13 @@ final class ActionLadder {
     var performPress: (AXUIElement) -> Void = { _ = AXUIElementPerformAction($0, kAXPressAction as CFString) }
     var refreshWindow: (inout TargetWindow) -> Bool = { $0.refresh() }
     var postMessageReturn: (pid_t) -> Void = { PidEvents.press(pid: $0, code: 36, flags: []) }
+    // do_steps seams (tests): a scripted verdict instead of reading the app, a scripted answer from the yield, and the
+    // one look at the end of a batch.
+    var verifyOverride: ((ActionVerifier.Expectation) async -> Verdict)?
+    var clearOverride: (() async -> Bool)?
+    var finalLook: (() async -> ToolResult)?
+    /// Where do_steps writes its one line per batch (kinds and counts only); tests capture it.
+    var logBatch: (String) -> Void = { Log.info($0) }
 
     init(target: TargetWindow, maxLongEdge: Int) {
         self.target = target
@@ -189,18 +196,48 @@ final class ActionLadder {
         let q = query.lowercased()
         guard !q.isEmpty else { return .text("Empty query.", isError: true) }
         if let gone = refreshTarget() { return gone }
+        hits.removeAll()
+        let lines = collectHits(query, firstID: 1, limit: 12)
+        return .text(lines.isEmpty ? "No element with text matching “\(query)”. Try a screenshot or zoom." : lines.joined(separator: "\n"))
+    }
+
+    static let maxQueries = 6
+    static let maxMultiHits = 24
+
+    /// find_on_screen with several queries (1-6): one shared id space, at most 24 ids in all (24 / n per query).
+    /// One query gives exactly the single-query result.
+    func find(queries: [String]) -> ToolResult {
+        guard (1...Self.maxQueries).contains(queries.count) else {
+            return .text("Give 1 to \(Self.maxQueries) queries; got \(queries.count).", isError: true)
+        }
+        if queries.count == 1 { return find(queries[0]) }
+        guard !queries.contains(where: { $0.isEmpty }) else { return .text("Empty query.", isError: true) }
+        if let gone = refreshTarget() { return gone }
+        hits.removeAll()
+        let per = Self.maxMultiHits / queries.count
+        var out: [String] = []
+        for query in queries {
+            let lines = collectHits(query, firstID: hits.count + 1, limit: per)
+            out.append("“\(query)”:")
+            out += lines.isEmpty ? ["  no element with matching text"] : lines
+        }
+        return .text(out.joined(separator: "\n"))
+    }
+
+    /// Walks the target window for elements whose text contains `query`, giving each hit the next id from `firstID`.
+    private func collectHits(_ query: String, firstID: Int, limit: Int) -> [String] {
+        let q = query.lowercased()
         var lines: [String] = []
         var stack: [AXUIElement] = [target.axWindow]
         var visited = 0
-        hits.removeAll()
-        while let el = stack.popLast(), visited < 3000, lines.count < 12 {
+        while let el = stack.popLast(), visited < 3000, lines.count < limit {
             visited += 1
             let title = AX.string(el, kAXTitleAttribute), desc = AX.string(el, kAXDescriptionAttribute)
             let texts = [title, desc, AX.string(el, kAXValueAttribute), AX.string(el, kAXPlaceholderValueAttribute), AX.string(el, "AXDOMIdentifier")]
                 .compactMap { $0 }.filter { !$0.isEmpty }
             if let t = texts.first(where: { $0.lowercased().contains(q) }), let frame = axFrame(el), frame.width > 0, frame.height > 0,
                desc != "Address and search bar" {   // Chrome's omnibox is the first text field in the tree; never the page's
-                let id = lines.count + 1
+                let id = firstID + lines.count
                 hits[id] = el
                 let center = CGPoint(x: frame.midX, y: frame.midY)
                 let (x, y) = space.model(fromCG: center)
@@ -210,7 +247,137 @@ final class ActionLadder {
             }
             for k in AX.children(el).reversed() { stack.append(k) }
         }
-        return .text(lines.isEmpty ? "No element with text matching “\(query)”. Try a screenshot or zoom." : lines.joined(separator: "\n"))
+        return lines
+    }
+
+    /// Tests plant find results without an Accessibility tree.
+    func setHitsForTesting(_ planted: [Int: AXUIElement]) { hits = planted }
+
+    static let maxSteps = 6
+
+    private enum BatchStep {
+        case press(Int), type(String, into: Int), key(String)
+        var ids: [Int] {
+            switch self { case .press(let id), .type(_, let id): return [id]; case .key: return [] }
+        }
+        /// The step's kind for the batch log line: never its label, text or id.
+        var kind: String {
+            switch self { case .press: return "press"; case .type: return "type"; case .key: return "key" }
+        }
+    }
+
+    /// One step's end inside a batch: go on only after a verified step. A stop carries its kind for the log line.
+    private enum StepEnd { case verified, stop(String, kind: String), refused(String), stopped }
+
+    /// do_steps: 1-6 press / type-into / key steps by #id from the latest find. Every id is checked before step 1.
+    /// Steps run in order with the single-step rungs and verifier; the batch stops at the first step that isn't
+    /// verified. The guard runs per step: forbidden stops with the usual refusal, and a confirm-class press stops
+    /// before pressing without asking (the model presses it alone with click_element, which asks). The person's
+    /// input is waited for before every step. Exactly one look is taken at the end, finished or stopped.
+    func doSteps(_ steps: [[String: Any]]) async -> ToolResult {
+        let rejected = { [logBatch] in logBatch("bg: do_steps n=\(steps.count) ran=0 end=rejected") }
+        guard (1...Self.maxSteps).contains(steps.count) else {
+            rejected()
+            return .text("Not done: do_steps takes 1 to \(Self.maxSteps) steps; got \(steps.count). Nothing was done.", isError: true)
+        }
+        var parsed: [BatchStep] = []
+        for (i, s) in steps.enumerated() {
+            if s.count == 1, let id = (s["press"] as? NSNumber)?.intValue { parsed.append(.press(id)) }
+            else if s.count == 2, let text = s["type"] as? String, let id = (s["into"] as? NSNumber)?.intValue { parsed.append(.type(text, into: id)) }
+            else if s.count == 1, let combo = s["key"] as? String { parsed.append(.key(combo)) }
+            else {
+                rejected()
+                return .text("Not done: step \(i + 1) must be {\"press\": id}, {\"type\": text, \"into\": id} or {\"key\": combo}. Nothing was done.", isError: true)
+            }
+        }
+        if let stale = parsed.flatMap(\.ids).first(where: { hits[$0] == nil }) {
+            rejected()
+            return .text("Not done: no element #\(stale). Call find_on_screen first; ids are only valid for its latest result. Nothing was done.", isError: true)
+        }
+        if let gone = refreshTarget() { logBatch("bg: do_steps n=\(parsed.count) ran=0 end=no_target"); return gone }
+        var lines: [String] = []
+        var isError = false
+        var ran = 0
+        var endKind = "done"
+        for (i, step) in parsed.enumerated() {
+            let n = i + 1
+            if isStopped() || Task.isCancelled { lines.append("\(n). Stopped."); isError = true; ran = n; endKind = "stopped at=\(step.kind)"; break }
+            guard await clear() else { lines.append("\(n). waiting for you: the user is typing or holding the mouse, so it was not done"); ran = n; endKind = "waiting at=\(step.kind)"; break }
+            ran = n
+            let end = await runBatchStep(step)
+            switch end {
+            case .verified: lines.append("\(n). done (\(describe(step)))"); continue
+            case .stop(let why, let kind): lines.append("\(n). stopped: \(why)"); endKind = "stop:\(kind) at=\(step.kind)"
+            case .refused(let why): lines.append("\(n). not done: \(why)"); isError = true; endKind = "refused at=\(step.kind)"
+            case .stopped: lines.append("\(n). Stopped."); isError = true; endKind = "stopped at=\(step.kind)"
+            }
+            break
+        }
+        logBatch("bg: do_steps n=\(parsed.count) ran=\(ran) end=\(endKind)")
+        if ran < parsed.count, !lines.isEmpty {
+            for j in ran..<parsed.count { lines.append("\(j + 1). not run (\(describe(parsed[j])))") }
+        }
+        let look: ToolResult
+        if let finalLook { look = await finalLook() } else { look = await screenshot() }
+        let text = lines.joined(separator: "\n")
+        if let blocks = look.content as? [[String: Any]] {
+            return ToolResult(content: [["type": "text", "text": text]] + blocks, isError: isError)
+        }
+        let lookText = look.content as? String ?? ""
+        return .text(lookText.isEmpty ? text : text + "\n" + lookText, isError: isError)
+    }
+
+    private func describe(_ step: BatchStep) -> String {
+        switch step {
+        case .press(let id): return "press #\(id)"
+        case .type(let text, let id): return "type \(text.count) characters into #\(id)"
+        case .key(let combo): return "key \(combo)"
+        }
+    }
+
+    private func runBatchStep(_ item: BatchStep) async -> StepEnd {
+        var verdict: Verdict?
+        let record: (Verdict) -> Void = { verdict = $0 }
+        func end(_ result: ToolResult?) -> StepEnd {
+            if isStopped() || Task.isCancelled { return .stopped }
+            switch verdict {
+            case .confirmed?: return .verified
+            case .unverifiable(let why)?: return .stop("not verified (\(why)); look before going on", kind: "not_verified")
+            case .noEffect(let why)?: return .stop("no effect (\(why))", kind: "no_effect")
+            case nil:
+                let text = (result?.content as? String) ?? "not done"
+                return result?.isError == true ? .refused(text) : .stop(text, kind: "other")
+            }
+        }
+        switch item {
+        case .press(let id):
+            guard let el = hits[id] else { return .stop("no element #\(id)", kind: "other") }
+            step += 1
+            peek?.step = step
+            let info = readPressInfo?(el) ?? axInfo(el)
+            if let reason = pressRefusal?(info) { return .refused(reason) }
+            switch IrreversibleGuard.classifyPress(info, inSheet: isInSheet(el), declared: declaredIrreversible, warningNoteLabels: warningNoteLabels) {
+            case .confirm(let label):
+                return .stop("“\(label)” needs the user's approval, so it was not pressed; press it alone with click_element #\(id), which asks", kind: "needs_approval")
+            case .forbidden, .safe: break   // forbidden: press() refuses it with the usual words and onRefused
+            }
+            caption("Pressing “\(plainName(info))”")
+            if let frame = axFrame(el) { updateGhost(at: CGPoint(x: frame.midX, y: frame.midY)) }
+            let r = await press(el, info: info, then: { nil }, verdict: record)
+            return end(r)
+        case .type(let text, let id):
+            guard let el = hits[id] else { return .stop("no element #\(id)", kind: "other") }
+            let info = readPressInfo?(el) ?? axInfo(el)
+            guard let role = info.role, Self.textRoles.contains(role) else { return .stop("#\(id) is not a text field", kind: "not_text") }
+            let f = await focus(el, info: info, verdict: record)
+            if case .confirmed? = verdict {} else { return end(f) }
+            verdict = nil
+            let r = await type(text, verdict: record)
+            return end(r)
+        case .key(let combo):
+            let r = await key(combo, times: 1, hold: nil, verdict: record)
+            return end(r)
+        }
     }
 
     func clickElement(id: Int) async -> ToolResult {
@@ -283,7 +450,8 @@ final class ActionLadder {
     }
 
     /// Rung A press with the irreversible guard and verification. `then` supplies the fall-through result (nil = try the next rung).
-    private func press(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo, then fallback: () -> ToolResult?) async -> ToolResult? {
+    private func press(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo, then fallback: () -> ToolResult?,
+                       verdict report: ((Verdict) -> Void)? = nil) async -> ToolResult? {
         if let reason = pressRefusal?(info) { return .text(reason, isError: true) }
         let permission = await guardPress(el, info: info)
         if let blocked = permission.blocked { return blocked }
@@ -303,6 +471,7 @@ final class ActionLadder {
         peek?.pulse += 1
         let v = await verify(before: before, element: el, cropAroundCG: point, expecting: .anyChange)
         Log.info("bg: rung=ax.press “\(info.label.prefix(40))” \(v)")
+        report?(v)
         if permission.approval != nil {
             let approved = "The user approved pressing this exact control, “\(info.label)”, once in the background task screen. That approval was consumed by this press."
             switch v {
@@ -322,7 +491,7 @@ final class ActionLadder {
     }
 
     /// Rung A for text fields: give the field keyboard focus. Nil when it did not take.
-    private func focus(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo) async -> ToolResult? {
+    private func focus(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo, verdict report: ((Verdict) -> Void)? = nil) async -> ToolResult? {
         if case .forbidden(let why) = IrreversibleGuard.classifyType(into: info) {
             onRefused?(TaskHandback.refusal(forbidden: why))
             return .text("Not done: \(why).", isError: true)
@@ -332,6 +501,7 @@ final class ActionLadder {
         ghost?.underline(rectCG: axFrame(el))
         let v = await verify(before: before, element: el, cropAroundCG: nil, expecting: .focusOn)
         Log.info("bg: rung=ax.focus “\(info.label.prefix(40))” \(v)")
+        report?(v)
         switch v {
         case .confirmed: return .text("OK — the \(plainName(info)) has keyboard focus; type to fill it")
         case .unverifiable: return .text("OK — asked the \(plainName(info)) for focus; type to fill it and screenshot to check")
@@ -341,7 +511,7 @@ final class ActionLadder {
 
     // MARK: type / keys
 
-    private func type(_ text: String) async -> ToolResult {
+    private func type(_ text: String, verdict report: ((Verdict) -> Void)? = nil) async -> ToolResult {
         caption("Typing “\(text.prefix(40))\(text.count > 40 ? "…" : "")”")
         guard let focus = typingFocus(), focus.belongsToTarget,
               let role = focus.info.role, Self.textRoles.contains(role) else { return typingNeedsFocus }
@@ -367,6 +537,7 @@ final class ActionLadder {
             if isStopped() { return .text("Stopped.", isError: true) }
             let v = await verify(before: before, element: field, cropAroundCG: nil, expecting: expecting)
             Log.info("bg: rung=pid.keys \(v)")
+            report?(v)
             switch v {
             case .confirmed: return .text("OK")
             case .unverifiable(let why): return .text("OK — typed; not verified (\(why)). Screenshot to check.")
@@ -389,6 +560,7 @@ final class ActionLadder {
         }
         let v = await verify(before: before, element: field, cropAroundCG: nil, expecting: expecting)
         Log.info("bg: rung=ax.value \(v)")
+        report?(v)
         switch v {
         case .confirmed: return .text("OK")
         case .unverifiable(let why): return .text("OK — set the field; not verified (\(why)). Screenshot to check.")
@@ -434,14 +606,14 @@ final class ActionLadder {
         return .text("Return was pressed once for the approved draft. Delivery is not yet verified; inspect the conversation and do not automatically repeat the send.")
     }
 
-    private func key(_ combo: String, times: Int, hold: Double?) async -> ToolResult {
+    private func key(_ combo: String, times: Int, hold: Double?, verdict report: ((Verdict) -> Void)? = nil) async -> ToolResult {
         if case .forbidden(let why) = IrreversibleGuard.classifyKey(combo) {
             onRefused?(TaskHandback.refusal(forbidden: why))
             return .text("Not done: \(why). Noteling never does that in the background.", isError: true)
         }
         caption(hold == nil ? "Pressing \(combo)" : "Holding \(combo)")
         guard let (code, flags) = ComputerController.parseCombo(combo) else {
-            if combo.count == 1 { return await type(combo) }
+            if combo.count == 1 { return await type(combo, verdict: report) }
             return .text("Unknown key: \(combo)", isError: true)
         }
         if flags.contains(.maskCommand) { return Self.needsForeground("⌘ shortcuts go through the menu bar, which only answers the frontmost app") }
@@ -462,6 +634,7 @@ final class ActionLadder {
         }
         let v = await verify(before: before, element: field, cropAroundCG: nil, expecting: .anyChange)
         Log.info("bg: rung=pid.key \(combo) \(v)")
+        report?(v)
         if case .confirmed = v { return .text("OK") }
         return .text("OK — pressed \(combo); no visible change (that can be normal for this key). Screenshot to check.")
     }
@@ -588,6 +761,7 @@ final class ActionLadder {
     }
 
     private func verify(before: AXSnapshot, element: AXUIElement?, cropAroundCG: CGPoint?, expecting: ActionVerifier.Expectation) async -> Verdict {
+        if let verifyOverride { return await verifyOverride(expecting) }
         let t = target
         // Electron echoes AX writes without applying them, and a Chromium window with no web tree has nothing to read: pixels only.
         let trustAX = t.toolkit != .electron && !t.axDegraded
@@ -598,6 +772,7 @@ final class ActionLadder {
 
     /// Waits for the human's input to settle before posting to the target's process.
     private func clear() async -> Bool {
+        if let clearOverride { return await clearOverride() }
         guard let monitor else { return true }
         // The person's own input comes first; a wait of a few seconds is quieter than a failure the model must retry.
         if await monitor.waitUntilClear(timeout: 1) { return true }
