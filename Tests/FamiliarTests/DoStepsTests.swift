@@ -147,6 +147,33 @@ struct DoStepsTests {
         #expect(f.text(result).contains("Stopped"))
     }
 
+    // MARK: type into a field
+
+    @Test
+    func typeIntoANonTextControlStopsWithoutTyping() async {
+        let f = Fixture(ids: 2)
+
+        let result = await f.ladder.doSteps([["type": "Ada Field", "into": 1], ["press": 2]])
+
+        #expect(f.posted.isEmpty)
+        #expect(f.pressed.isEmpty)
+        #expect(!result.isError)
+        #expect(f.text(result).contains("not run"))
+    }
+
+    @Test
+    func typeIntoAFieldFocusesItThenTypesThenGoesOn() async {
+        let f = Fixture(ids: 2)
+        f.roles[1] = "AXTextField"
+        f.focusedID = 1
+
+        let result = await f.ladder.doSteps([["type": "Ada Field", "into": 1], ["press": 2]])
+
+        #expect(f.posted == ["Ada Field"])
+        #expect(f.pressed == [2])
+        #expect(!result.isError)
+    }
+
     // MARK: one look at the end
 
     @Test
@@ -223,6 +250,8 @@ struct DoStepsTests {
         var clearCalls = 0
         var looks = 0
         var stopAfterPresses: Int?
+        var posted: [String] = []
+        var focusedID: Int?
         private var stopped = false
         private var verifyCalls = 0
 
@@ -266,6 +295,14 @@ struct DoStepsTests {
                 return .approved
             }
             ladder.onRefused = { [unowned self] in refusals.append($0) }
+            ladder.makeMainForTyping = { _ in true }
+            ladder.captureTypingState = { _ in AXSnapshot() }
+            ladder.postTypedText = { [unowned self] _, text, _ in posted.append(text) }
+            ladder.readTypingFocus = { [unowned self] in
+                guard let id = focusedID, let el = map[id] else { return nil }
+                return ActionLadder.TypingFocus(element: el, info: IrreversibleGuard.ElementInfo(role: roles[id] ?? "AXButton"),
+                                                belongsToTarget: true)
+            }
             ladder.isStopped = { [unowned self] in stopped }
         }
 
