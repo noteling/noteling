@@ -991,6 +991,19 @@ enum LiveZoom {
         }
     }
 
+    /// #298 generic path: the owner of what is in front (EnsureGeneric.frontOwner), from the on-screen window list,
+    /// front to back. Reads owner pid, layer and alpha only: never a title, never an AX read of another app.
+    static func frontOwner() -> EnsureGeneric.Owner? {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let entries: [EnsureGeneric.WindowEntry] = list.compactMap { w in
+            guard let pid = (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value else { return nil }
+            return EnsureGeneric.WindowEntry(pid: pid, layer: (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0,
+                                             alpha: (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1)
+        }
+        return EnsureGeneric.frontOwner(entries, ownBundle: Bundle.main.bundleIdentifier,
+                                        bundleOf: { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier })
+    }
+
     /// The one window-server window with this frame (within 2 points); nil when none or more than one fits.
     static func windowID(_ frame: CGRect?, in cg: [(id: UInt32, bounds: CGRect)]) -> UInt32? {
         guard let frame else { return nil }

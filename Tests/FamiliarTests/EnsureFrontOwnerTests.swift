@@ -39,7 +39,7 @@ struct EnsureFrontOwnerTests {
     }
 
     @Test
-    func noteling_ownWindowsAndInvisibleOnesAreSkipped() {
+    func notelingsOwnWindowsAndInvisibleOnesAreSkipped() {
         #expect(owner([W(pid: 30, layer: 3), W(pid: 10, layer: 0)])?.pid == 10)
         #expect(owner([W(pid: 50, layer: 0, alpha: 0), W(pid: 10, layer: 0)])?.pid == 10)
     }

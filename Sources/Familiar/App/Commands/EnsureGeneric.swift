@@ -78,8 +78,25 @@ enum EnsureGeneric {
         var alpha: Double = 1
     }
 
+    /// Apps whose windows are OS prompts only a person answers (permission, Keychain/authorization, "open this app?").
+    static let promptBundles: Set<String> = ["com.apple.UserNotificationCenter", "com.apple.SecurityAgent",
+                                             "com.apple.coreservices.uiagent", "com.apple.LocalAuthentication.UIAgent",
+                                             "com.apple.accessibility.universalAccessAuthWarn"]
+
+    /// The owner of what is in front: any OS prompt app's window on screen, at any level, comes first; otherwise the
+    /// first visible window from the front at a normal level (0 up to, not including, the Dock's 20), skipping
+    /// Noteling's own windows (its character floats above everything).
     static func frontOwner(_ windows: [WindowEntry], ownBundle: String?, bundleOf: (Int32) -> String?) -> Owner? {
-        nil
+        let visible = windows.filter { $0.alpha > 0 }
+        if let prompt = visible.first(where: { bundleOf($0.pid).map(promptBundles.contains) == true }) {
+            return Owner(pid: prompt.pid, bundle: bundleOf(prompt.pid))
+        }
+        for w in visible where w.layer >= 0 && w.layer < 20 {
+            let bundle = bundleOf(w.pid)
+            if let own = ownBundle, !own.isEmpty, bundle == own { continue }
+            return Owner(pid: w.pid, bundle: bundle)
+        }
+        return nil
     }
 
     /// The front window belongs to the bound Zoom app: the same pid, or another process of the same app (Zoom draws
