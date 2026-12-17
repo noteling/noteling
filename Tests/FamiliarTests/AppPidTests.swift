@@ -93,6 +93,23 @@ struct AppPidTests {
         #expect(json["reason"] as? String == "pid_mismatch")
     }
 
+    /// Codex's seam reads the reason, never the exit code alone: exit 12 is also `--ensure audio`'s success and exit 2
+    /// any usage mistake. So both refusals say ok:false, name their case and say nothing was pressed, on every command.
+    @Test(arguments: commands)
+    func bothRefusalsSayNotOkTheirReasonAndNothingPressed(args: [String]) {
+        let ambiguous = Self.run(args + Self.app, Self.hands([C(pid: Self.other, policy: .regular), C(pid: Self.me, policy: .regular)])).1
+        let mismatch = Self.run(args + Self.app + ["--pid", "4242"], Self.hands([C(pid: Self.me, policy: .regular)])).1
+        let background = Self.run(args + Self.app + ["--pid", String(Self.other)],
+                                  Self.hands([C(pid: Self.me, policy: .regular), C(pid: Self.other, policy: .prohibited)])).1
+        for (json, reason) in [(ambiguous, "app_ambiguous"), (mismatch, "pid_mismatch"), (background, "pid_mismatch")] {
+            #expect(json["ok"] as? Bool == false, "\(reason)")
+            #expect(json["reason"] as? String == reason)
+            #expect(json["pressed"] as? Bool == false, "\(reason) must say pressed:false")
+        }
+        #expect(ambiguous["pids"] as? [Int] == [Int(min(Self.me, Self.other)), Int(max(Self.me, Self.other))])
+        #expect(mismatch["pids"] == nil && background["pids"] == nil)
+    }
+
     @Test(arguments: commands)
     func aPidWithoutAppIsRefused(args: [String]) {
         let told = HeadlessReadTests.Told()

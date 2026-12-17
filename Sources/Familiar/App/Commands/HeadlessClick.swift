@@ -63,7 +63,7 @@ enum HeadlessClick {
 
     /// A `--pid` or `--app` refusal (HeadlessRead.pidArgument / bind) as this command's report.
     static func refusal(_ r: HeadlessRead.Report) -> Report {
-        Report(ok: false, exit: r.exit, error: r.error, reason: r.reason, pids: r.pids)
+        Report(ok: false, exit: r.exit, error: r.error, reason: r.reason, pressed: r.pressed, pids: r.pids)
     }
 
     // MARK: - Tokens

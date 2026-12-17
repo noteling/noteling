@@ -86,6 +86,9 @@ enum HeadlessRead {
         var pid: Int32?
         /// "app_ambiguous" (exit 12) only: the pids of the copies a person could use, ascending; pass one as `--pid`.
         var pids: [Int32]?
+        /// "app_ambiguous" and "pid_mismatch" only: false, nothing was pressed or typed. A caller tells a refusal by
+        /// `reason`, never by exit code alone (exit 12 is also `--ensure audio`'s success).
+        var pressed: Bool?
     }
 
     // MARK: - Which copy of the `--app` (#281)
@@ -123,11 +126,11 @@ enum HeadlessRead {
         case .ambiguous(let pids):
             return .refused(Report(ok: false, exit: Exit.ambiguous.rawValue,
                                    error: "More than one copy of \(app) is running and one may be the person's own; I won't guess. Give --pid with one of pids.",
-                                   reason: "app_ambiguous", pids: pids))
+                                   reason: "app_ambiguous", pids: pids, pressed: false))
         case .pidMismatch:
             return .refused(Report(ok: false, exit: Exit.usage.rawValue,
                                    error: "--pid \(pid ?? 0) isn't a running copy of \(app) a person could use (another app's, gone, or background-only).",
-                                   reason: "pid_mismatch"))
+                                   reason: "pid_mismatch", pressed: false))
         }
     }
 
