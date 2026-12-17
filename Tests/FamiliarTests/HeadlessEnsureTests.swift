@@ -760,8 +760,13 @@ struct HeadlessEnsureTests {
         let record = try #require(records[EnsureBindings.slot(baseline, secret: Self.secret)])
         #expect(record.pid == 501 && record.window == 77 && record.left == nil)
         #expect(record.number == EnsureBindings.numberMac(Self.number2, secret: Self.secret))
-        // Written whole through a temp file: nothing but the file and its lock is left in the folder.
-        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: world.dir.path)) == ["ensure-bindings.json", "ensure-bindings.json.lock"])
+        // Written whole through a temp file: nothing but the file, its lock and the act lock is left in the folder.
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: world.dir.path))
+                == ["ensure-bindings.json", "ensure-bindings.json.lock", "ensure-bindings.json.act-lock"])
+        let act = world.store.appendingPathExtension("act-lock")
+        let actMode = try FileManager.default.attributesOfItem(atPath: act.path)[.posixPermissions] as? NSNumber
+        let actBytes = try Data(contentsOf: act)
+        #expect(actMode?.intValue == 0o600 && actBytes.isEmpty)
     }
 
     /// Between two calls the file is damaged or removed: the later call is binding lost, presses nothing, and leaves
