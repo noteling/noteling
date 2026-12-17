@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import IOKit
 
 /// `--ensure baseline --profile zoom --json` and
 /// `--ensure muted|unmuted|left|audio_joined --profile zoom --json --token T --baseline B [--number-stdin] [--deadline SECONDS]`
@@ -32,7 +33,8 @@ enum HeadlessEnsure {
     static let baselineFresh: TimeInterval = 180
 
     /// How long after a baseline that never bound `--ensure recover` may still take a new meeting window for that
-    /// baseline's (proposed 2 h, Quill's ruling pending as D2). A bound baseline's window is recovered at any age.
+    /// baseline's (Quill D2, 12-17: 2 h, and only while nobody has touched the Mac since that baseline). A bound
+    /// baseline's window is recovered at any age.
     static let recoverWindow: TimeInterval = 2 * 3600
 
     enum State: String { case muted, unmuted, left, audio, audio_joined }
@@ -138,7 +140,9 @@ enum HeadlessEnsure {
             secret: { EnsureKey.hex() ?? "" },
             store: EnsureBindings.file,
             now: { Date() },
-            wait: { Thread.sleep(forTimeInterval: $0) })
+            wait: { Thread.sleep(forTimeInterval: $0) },
+            idle: { LiveZoom.hidIdle() },
+            close: { LiveZoom.close($0, $1) })
     }
 
     // MARK: - Pure pieces
@@ -541,7 +545,11 @@ enum HeadlessEnsure {
     // MARK: - Recovery
 
     /// A meeting window `recover` may leave, and the records that let it in.
-    struct Candidate { var copy: Copy; var window: Window; var slots: [String] }
+    struct Candidate {
+        var copy: Copy; var window: Window; var slots: [String]
+        /// Seconds since the oldest unbound baseline that let this window in; nil when a bound record vouches for it.
+        var since: TimeInterval?
+    }
 
     /// The meeting windows Noteling's own records let in: a bound record's exact window (same pid, start time, id and
     /// AX identity), or, for a baseline that never bound and is at most `recoverWindow` old, a meeting window that wasn't
@@ -549,14 +557,16 @@ enum HeadlessEnsure {
     static func candidates(_ records: [String: EnsureBindings.Record], windows: [(Copy, [Window])], now: Date,
                            secret: String) -> [Candidate] {
         var found: [Candidate] = []
-        func add(_ copy: Copy, _ w: Window, _ slot: String) {
-            if let i = found.firstIndex(where: { $0.copy == copy && $0.window.id == w.id }) { found[i].slots.append(slot) }
-            else { found.append(Candidate(copy: copy, window: w, slots: [slot])) }
+        func add(_ copy: Copy, _ w: Window, _ slot: String, since: TimeInterval?) {
+            if let i = found.firstIndex(where: { $0.copy == copy && $0.window.id == w.id }) {
+                found[i].slots.append(slot)
+                if let old = found[i].since, let since { found[i].since = max(old, since) } else { found[i].since = nil }
+            } else { found.append(Candidate(copy: copy, window: w, slots: [slot], since: since)) }
         }
         for (slot, r) in records.sorted(by: { $0.key < $1.key }) where r.left != true {
             if let pid = r.pid, let wid = r.window {
                 for (copy, wins) in windows where copy.pid == pid && ms(copy.started) == r.started {
-                    for w in wins where w.id == wid && isMeeting(w) && identity(w, secret: secret) == r.identity { add(copy, w, slot) }
+                    for w in wins where w.id == wid && isMeeting(w) && identity(w, secret: secret) == r.identity { add(copy, w, slot, since: nil) }
                 }
                 continue
             }
@@ -565,10 +575,18 @@ enum HeadlessEnsure {
             for (copy, wins) in windows {
                 let atBaseline = r.copies?.contains("\(copy.pid)_\(ms(copy.started))") == true
                 guard atBaseline || copy.started * 1000 > Double(r.at) else { continue }
-                for w in wins where isMeeting(w) && !ids.contains(w.id) { add(copy, w, slot) }
+                for w in wins where isMeeting(w) && !ids.contains(w.id) { add(copy, w, slot, since: age) }
             }
         }
         return found
+    }
+
+    /// Visible controls a leave sheet may offer instead of an exact "Leave meeting": "End", "End meeting for all",
+    /// "Assign and leave" and the like. Counted before and after the close press, so a host's toolbar "End" isn't a sheet.
+    static func otherLeaves(_ w: Window) -> Int {
+        w.elements.filter { e in e.kind != "text" && e.visible && NoteAnchor.norm(e.label).map {
+            $0 != Zoom.leaveConfirm && ($0 == "end" || denied($0) || $0.split(separator: " ").contains("leave"))
+        } == true }.count
     }
 
     static func recover(_ ask: Ask, copies: [Copy], secret: String, hands: Hands) -> Report {
@@ -593,14 +611,25 @@ enum HeadlessEnsure {
         let others = windows.first { $0.0 == only.copy }?.1.filter { isMeeting($0) && $0.id != only.window.id } ?? []
         guard found.count == 1, others.isEmpty else { return fail(Exit.ambiguous.rawValue, "two_meetings", nil) }
         let copy = only.copy, bound = only.window
+        // Quill D2: a window only an unbound baseline vouches for is a guess about whose meeting it is; make none once a
+        // person has touched the Mac since that baseline (or when that can't be read). A bound record skips this.
+        if let since = only.since {
+            guard let idle = hands.idle(), idle >= since else { return fail(HeadlessClick.Exit.userActive.rawValue, "user_active", nil) }
+        }
         report.state_before = audio(bound)?.rawValue
 
-        let leave = controls(bound, Zoom.leave)
-        if leave.isEmpty, present(bound, Zoom.leave).count == 1 { return fail(Exit.ambiguous.rawValue, "controls_hidden", nil) }
-        guard !leave.isEmpty else { return fail(HeadlessRead.Exit.notFound.rawValue, "no_control", nil) }
-        guard leave.count == 1, let control = leave.first else { return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "not_unique", nil) }
-        guard control.enabled else { return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "disabled", nil) }
-        guard !denied(control.label) else { return fail(HeadlessClick.Exit.guardRefused.rawValue, "denied", nil) }
+        // Quill D1: recovery may AXPress a Leave that is present but hidden (no posted input); mute/unmute never.
+        let leave = present(bound, Zoom.leave)
+        guard leave.count <= 1 else { return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "not_unique", nil) }
+        let byClose = leave.isEmpty
+        if let control = leave.first {
+            guard control.enabled else { return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "disabled", nil) }
+            guard !denied(control.label) else { return fail(HeadlessClick.Exit.guardRefused.rawValue, "denied", nil) }
+        } else {
+            // Quill D3: no Leave at all, so the window's own close button, last; never in full screen.
+            guard bound.closable else { return fail(HeadlessRead.Exit.notFound.rawValue, "no_control", nil) }
+            guard !bound.fullScreen else { return fail(HeadlessRead.Exit.notFound.rawValue, "full_screen", nil) }
+        }
 
         report.pressed = false
         guard hands.spend(ask.key) else { return fail(HeadlessClick.Exit.pageChanged.rawValue, "token_used", nil) }
@@ -608,13 +637,16 @@ enum HeadlessEnsure {
         guard hands.alive(copy), hands.copies().contains(copy) else { return fail(Exit.bindingLost.rawValue, "binding_lost", nil) }
         let now = hands.windows(copy)
         guard now.filter(isMeeting).map(\.id) == [bound.id], let w = now.first(where: { $0.id == bound.id }),
-              identity(w, secret: secret) == identity(bound, secret: secret), controls(w, Zoom.leave).count == 1 else {
+              identity(w, secret: secret) == identity(bound, secret: secret),
+              byClose ? (present(w, Zoom.leave).isEmpty && w.closable && !w.fullScreen) : present(w, Zoom.leave).count == 1 else {
             return fail(Exit.bindingLost.rawValue, "binding_lost", nil)
         }
         guard hands.now() < end else { return fail(Exit.unknownOutcome.rawValue, "deadline", nil) }
-        guard let press = hands.press(copy, bound.id, control), press() else {
-            return fail(HeadlessClick.Exit.pageChanged.rawValue, "control_changed", nil)
-        }
+        let before = Set(now.map(\.id))
+        let cancelsBefore = now.reduce(0) { $0 + controls($1, "cancel").count }
+        let othersBefore = now.reduce(0) { $0 + otherLeaves($1) }
+        let press = byClose ? hands.close(copy, bound.id) : hands.press(copy, bound.id, leave[0])
+        guard let press, press() else { return fail(HeadlessClick.Exit.pageChanged.rawValue, "control_changed", nil) }
         report.pressed = true
 
         var confirmed = false
@@ -632,7 +664,23 @@ enum HeadlessEnsure {
                 report.ok = true; report.exit = 0; report.state_after = State.left.rawValue
                 return report
             }
-            if !confirmed, let still, hands.now() < end {
+            if byClose, !confirmed, hands.now() < end {
+                // After the close press: one exact "Leave meeting", else the sheet's Cancel and denied; nothing else.
+                let sheetWins = wins.filter { $0.id == bound.id || !before.contains($0.id) }
+                let confirm = sheetWins.flatMap { w in controls(w, Zoom.leaveConfirm).map { (w.id, $0) } }
+                if confirm.count == 1, let (wid, c) = confirm.first, c.enabled, let press = hands.press(copy, wid, c) {
+                    confirmed = true
+                    _ = press()
+                    continue
+                }
+                let others = wins.reduce(0) { $0 + otherLeaves($1) }
+                let cancels = sheetWins.flatMap { w in controls(w, "cancel").map { (w.id, $0) } }
+                if cancels.count > cancelsBefore || (others > othersBefore && confirm.isEmpty) {
+                    if cancelsBefore == 0, cancels.count == 1, let (wid, c) = cancels.first, c.enabled,
+                       let press = hands.press(copy, wid, c) { _ = press() }
+                    return fail(HeadlessClick.Exit.guardRefused.rawValue, "denied", nil)
+                }
+            } else if !confirmed, let still, hands.now() < end {
                 let step = controls(still, Zoom.leaveConfirm)
                 if step.count == 1, let c = step.first, c.enabled, !denied(c.label), let press = hands.press(copy, bound.id, c) {
                     confirmed = true
@@ -813,8 +861,43 @@ enum LiveZoom {
             return HeadlessEnsure.Window(id: id, pid: copy.pid, role: AX.string(window, kAXRoleAttribute) ?? "",
                                          subrole: AX.string(window, kAXSubroleAttribute),
                                          identifier: AX.string(window, kAXIdentifierAttribute), elements: result.elements,
-                                         truncated: result.truncated)
+                                         truncated: result.truncated, fullScreen: fullScreen(window),
+                                         closable: closeButton(window) != nil)
         }
+    }
+
+    /// AXFullScreen; unreadable counts as full screen, so the close button is never pressed on a guess.
+    static func fullScreen(_ window: AXUIElement) -> Bool {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &value) == .success, let on = value as? Bool else { return true }
+        return on
+    }
+
+    /// The window's own title-bar close button, when it has one that takes AXPress.
+    static func closeButton(_ window: AXUIElement) -> AXUIElement? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        let button = value as! AXUIElement
+        return LivePress.actions(button).contains(kAXPressAction as String) ? button : nil
+    }
+
+    /// That window's close button's AXPress (no posted input); nil when it has none.
+    static func close(_ copy: HeadlessEnsure.Copy, _ windowID: UInt32) -> (() -> Bool)? {
+        let cg = cgWindows(copy.pid)
+        guard let window = axWindows(copy.pid).first(where: { self.windowID(AXPageNode(element: $0).frame, in: cg) == windowID }),
+              !fullScreen(window), let button = closeButton(window) else { return nil }
+        return { AXUIElementPerformAction(button, kAXPressAction as CFString) == .success }
+    }
+
+    /// IOHIDSystem's HIDIdleTime in seconds: how long since a person (or posted input) last touched this Mac.
+    static func hidIdle() -> TimeInterval? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        guard let value = IORegistryEntryCreateCFProperty(service, "HIDIdleTime" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? NSNumber else { return nil }
+        return value.doubleValue / 1_000_000_000
     }
 
     /// Walks that window for exactly one enabled control named `element`'s label and returns its AXPress.
