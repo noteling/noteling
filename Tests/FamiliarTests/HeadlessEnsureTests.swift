@@ -439,6 +439,41 @@ struct HeadlessEnsureTests {
         #expect(world.pressed.isEmpty)
     }
 
+    @Test func aBoundWindowStillThereButUnrecognizedIsNotLeft() {
+        // #298 r7: the meeting window stayed open but the recognizer saw no mark on it. "Left" means the bound window
+        // is gone (Quill 12-16), so this says not_recognized, presses nothing and keeps the binding for a later call.
+        let (world, baseline) = Self.joined(muted: false)
+        _ = Self.run(world, Self.args("unmuted", baseline: baseline))
+        world.windows = [Self.home, Self.window(77, ["Participants", "Chat", "Share Screen"])]
+        let (code, report, _) = Self.run(world, Self.args("left", baseline: baseline))
+        #expect(code != 0 && report.ok == false && report.state_after != "left")
+        #expect(code == HeadlessRead.Exit.noWindow.rawValue && report.reason == "not_recognized" && report.seen != nil)
+        #expect(world.pressed.isEmpty)
+        // Not marked left: once the marks are readable again, the same B still binds.
+        world.windows = [Self.home, Self.meeting(muted: false)]
+        let after = Self.run(world, Self.args("unmuted", baseline: baseline, key: String(repeating: "9b", count: 32)))
+        #expect(after.0 == 0 && after.1.ok && after.1.reason == nil)
+    }
+
+    @Test func muteOnABoundWindowThatLostItsMarksIsNotRecognizedToo() {
+        let (world, baseline) = Self.joined(muted: false)
+        _ = Self.run(world, Self.args("unmuted", baseline: baseline))
+        world.windows = [Self.home, Self.window(77, ["Participants", "Chat"])]
+        let (code, report, _) = Self.run(world, Self.args("muted", baseline: baseline))
+        #expect(code == HeadlessRead.Exit.noWindow.rawValue && report.reason == "not_recognized" && report.seen != nil)
+        #expect(world.pressed.isEmpty)
+    }
+
+    @Test func aBoundWindowWithoutMarksBesideAnotherMeetingIsStillWindowGone() {
+        // Another meeting window is there: that is no recognizer miss on ours, so it stays the binding refusal (11).
+        let (world, baseline) = Self.joined(muted: false)
+        _ = Self.run(world, Self.args("unmuted", baseline: baseline))
+        world.windows = [Self.home, Self.window(77, ["Participants", "Chat"]), Self.meeting(78, muted: false)]
+        let (code, report, _) = Self.run(world, Self.args("left", baseline: baseline))
+        #expect(code == HeadlessEnsure.Exit.bindingLost.rawValue && report.reason == "window_gone")
+        #expect(world.pressed.isEmpty)
+    }
+
     // MARK: - Output
 
     @Test func noWindowWordsLeave() {
