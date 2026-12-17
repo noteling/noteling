@@ -10,6 +10,12 @@ enum AppSignals {
     /// Kept alive by the caller for as long as the signals should quit.
     static func quitOn(_ signals: [Int32] = quitting, queue: DispatchQueue = .main,
                        quit: @escaping () -> Void) -> [DispatchSourceSignal] {
-        []   // fail-first stub: the default actions stay on
+        signals.map { sig in
+            signal(sig, SIG_IGN)   // the source hears it only once the default action is off
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: queue)
+            source.setEventHandler(handler: quit)
+            source.resume()
+            return source
+        }
     }
 }

@@ -367,11 +367,13 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
         return "Claude Code could not complete the request. Check your connection and run claude auth status in Terminal, then try again."
     }
 
+    /// #320: by group (CLIChildren.signal), so a SIGKILL doesn't leave Claude Code's tool helpers running.
     private static func stop(_ process: Process) {
-        guard process.isRunning else { return }
-        process.terminate()
+        guard process.isRunning else { CLIChildren.remove(process); return }
+        CLIChildren.signal(process.processIdentifier, SIGTERM)
         DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            if process.isRunning { CLIChildren.signal(process.processIdentifier, SIGKILL) }
+            CLIChildren.remove(process)
         }
     }
 
@@ -500,12 +502,13 @@ private final class CLIWorkspace {
     private var handles: [FileHandle] = []
 
     init() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent("familiar-claude-\(UUID().uuidString)", isDirectory: true)
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(CLIWorkspaceSweep.prefix + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {
             for name in ["requests", "responses"] {
                 try FileManager.default.createDirectory(at: root.appendingPathComponent(name), withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             }
+            try CLIWorkspaceSweep.recordOwner(in: root)   // #320: a later launch removes the folder only once we are over
         } catch { try? FileManager.default.removeItem(at: root); throw error }
     }
 

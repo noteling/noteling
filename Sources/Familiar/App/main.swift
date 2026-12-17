@@ -9,7 +9,8 @@ func runApp() {
     let delegate = AppDelegate()
     app.delegate = delegate
     app.setActivationPolicy(.regular)
-    app.run()
+    let quitSignals = AppSignals.quitOn { MainActor.assumeIsolated { NSApp.terminate(nil) } }   // #320
+    withExtendedLifetime(quitSignals) { app.run() }
 }
 
 // Every exit() writes what was already logged (#307). Log writes on its own queue, and the headless commands exit

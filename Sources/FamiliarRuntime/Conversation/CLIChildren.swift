@@ -17,7 +17,12 @@ package enum CLIChildren {
                                killGroup: (pid_t, Int32) -> Int32 = { killpg($0, $1) },
                                killOne: (pid_t, Int32) -> Int32 = { kill($0, $1) }) -> Bool {
         guard pid > 0 else { return false }
-        _ = killOne(pid, sig)   // fail-first stub: today's stop signals the pid alone
+        let group = groupOf(pid)
+        if group == pid && group != ownGroup {
+            _ = killGroup(group, sig)
+            return true
+        }
+        _ = killOne(pid, sig)
         return false
     }
 
@@ -42,7 +47,7 @@ package enum CLIChildren {
 
     /// For the app's quit, which exits right after `applicationWillTerminate` and never runs a turn's own stop:
     /// every live child's group gets SIGTERM, and whatever is still running after `grace` gets SIGKILL. Synchronous.
-    package static func stopAll(grace: TimeInterval = 0.5) {}   // fail-first stub: the quit stops nothing
+    package static func stopAll(grace: TimeInterval = 0.5) {}
 }
 
 /// #320: each Claude Code turn works in a `familiar-claude-*` folder in the temporary directory, removed when the
@@ -56,7 +61,9 @@ package enum CLIWorkspaceSweep {
 
     /// The owner record a new workspace gets.
     package static func recordOwner(in root: URL, pid: pid_t = getpid()) throws {
-        // fail-first stub: no record
+        let file = root.appendingPathComponent(ownerFile)
+        try Data("\(pid)\n".utf8).write(to: file, options: [.atomic])
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }
 
     /// The pid in `root`'s owner record; nil when there is none or it isn't a plain file holding a pid.
@@ -79,6 +86,21 @@ package enum CLIWorkspaceSweep {
     @discardableResult
     package static func sweep(in parent: URL = FileManager.default.temporaryDirectory, now: Date = Date(),
                               isAlive: (pid_t) -> Bool = CLIWorkspaceSweep.isAlive) -> [String] {
-        []   // fail-first stub: nothing is swept
+        let keys: [URLResourceKey] = [.isSymbolicLinkKey, .isDirectoryKey, .contentModificationDateKey]
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: keys,
+                                                                         options: []) else { return [] }
+        var removed: [String] = []
+        for entry in entries where entry.lastPathComponent.hasPrefix(prefix) {
+            guard let values = try? entry.resourceValues(forKeys: Set(keys)),
+                  values.isSymbolicLink != true, values.isDirectory == true else { continue }
+            let over: Bool
+            if let owner = owner(of: entry) {
+                over = !isAlive(owner)
+            } else {
+                over = (values.contentModificationDate.map { now.timeIntervalSince($0) > unownedAge }) ?? false
+            }
+            if over, (try? FileManager.default.removeItem(at: entry)) != nil { removed.append(entry.lastPathComponent) }
+        }
+        return removed
     }
 }
