@@ -46,6 +46,7 @@ struct AXWarmUpTests {
         #expect(await wait(c, treeAt: nil) == false)
         #expect(c.t >= 5.0)
         #expect(c.t <= 5.25)
+        #expect(c.sleeps == 20)   // 250 ms polls up to the 5 s bound, not one more
     }
 
     @Test func treeAtFiveAndAHalfSecondsIsDegraded() async {
