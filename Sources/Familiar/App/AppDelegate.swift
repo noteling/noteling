@@ -107,7 +107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         MascotStyle.current = MascotStyle(rawValue: config.mascotStyle) ?? .innocent
         Secrets.store = Secrets.chooseStore(configValue: config.secretsStore, isDeveloperID: Signing.isDeveloperID,
                                              environment: ProcessInfo.processInfo.environment)
-        Log.info("signing: \(Signing.description); secrets: \(Secrets.store.rawValue)")
+        Log.info("signing: \(Signing.description); secrets: \(Secrets.store.rawValue)"
+                 + (Config.overrideDir(ProcessInfo.processInfo.environment) != nil ? " (home set by the environment)" : ""))
         setupHarness()
         setupAsk()
         setupAct()

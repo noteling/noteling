@@ -370,7 +370,7 @@ build/Noteling.app/Contents/MacOS/Noteling --session    # no other arguments; co
 
 First launch creates `~/.noteling/` (or `$NOTELING_HOME`) with `config.json`, `tools/` (example packs copied in) and `noteling.log`. If you used the app before it was renamed, an existing `~/.familiar` is moved there on first launch, and `$FAMILIAR_HOME` still works.
 Right-click the bubble → **Settings…** to choose the Claude connection, enter pack secrets, and set the hotkey, hold time and start-at-login.
-Secrets never go into `config.json`: dev builds keep them owner-only in `~/.noteling/secrets.json` (a self-signed app is re-identified by macOS on every rebuild, so the Keychain would prompt each time); set `secretsStore` to `keychain` for Developer ID builds.
+Secrets never go into `config.json`: dev builds keep them owner-only in `~/.noteling/secrets.json` (a self-signed app is re-identified by macOS on every rebuild, so the Keychain would prompt each time); set `secretsStore` to `keychain` for Developer ID builds. A home set by `$NOTELING_HOME` or `$FAMILIAR_HOME` always uses its own `secrets.json` and never reads the Keychain, whatever the build or `secretsStore` says.
 
 ### Use your Claude Code login
 The API connection remains the default, including for existing configurations. To use the local CLI:
