@@ -85,6 +85,9 @@ enum HeadlessEnsure {
         var fullScreen = false
         /// The window has its own title-bar close button (AXCloseButton) that takes AXPress.
         var closable = false
+        /// Which of `elements` is the window's AXDefaultButton (the one Return presses); nil when it has none or it
+        /// couldn't be matched to exactly one read button.
+        var defaultIndex: Int? = nil
     }
 
     /// What a refusal that found no meeting window saw, in counts only: never a label, title or id.

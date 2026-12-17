@@ -251,6 +251,38 @@ struct HeadlessEnsureGenericTests {
         #expect(world.pressed == ["Join without Video", "Mute audio"])
     }
 
+    // Quill event-a71fdd0d (d): a sheet's default button stays forbidden in ensure mode (nobody can approve it), and
+    // the refusal names the sheet's label in detail so the 12-21 run shows whether a plain OK sheet blocks the path.
+    @Test
+    func aSheetsDefaultButtonIsNeverPressedAndItsLabelIsInDetail() {
+        let (world, b) = T.joined(muted: false)
+        var sheet = Self.dialog(["Test Microphone", "OK"])
+        sheet.defaultIndex = 1
+        world.windows.append(sheet)
+        T.mutes(world)
+        world.onPress["OK"] = { w in w.windows.removeAll { $0.id == 90 } }
+        let model = Model(); model.answers = ["{\"press\": 2}"]
+        let (code, report, _) = Self.run(Self.hands(world, model), T.args("muted", baseline: b))
+        #expect(code == 19)
+        #expect(report.reason == "never_do_refused")
+        #expect(report.detail == "sheet_default: OK")
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    @Test
+    func theSameLabelThatIsNotTheDefaultButtonIsPressable() {
+        let (world, b) = T.joined(muted: false)
+        var sheet = Self.dialog(["Test Microphone", "Got it", "OK"])
+        sheet.defaultIndex = 2
+        world.windows.append(sheet)
+        T.mutes(world)
+        world.onPress["Got it"] = { w in w.windows.removeAll { $0.id == 90 } }
+        let model = Model(); model.answers = ["{\"press\": 2}"]
+        let (code, _, _) = Self.run(Self.hands(world, model), T.args("muted", baseline: b))
+        #expect(code == 0)
+        #expect(world.pressed == ["Got it", "Mute audio"])
+    }
+
     // MARK: - recover (Quill scope r2: the same loop on its no-route dismiss paths; Leave stays on D1-D3)
 
     typealias R = HeadlessEnsureRecoverTests
@@ -381,5 +413,21 @@ struct HeadlessEnsureGenericTests {
         #expect(code == 0)
         #expect(world.pressed == ["Got it", "Leave"])
         #expect(world.spent == [T.key])
+    }
+
+    @Test
+    func recoversLoopNeverPressesTheDialogsDefaultButton() {
+        // A dialog (AXDialog), so its default button counts as a sheet's.
+        let world = Self.recoverWorld(["Test Microphone", "Test Camera", "OK"])
+        world.windows.removeAll { $0.id == 78 }
+        var sheet = Self.dialog(["Test Microphone", "Test Camera", "OK"], id: 78)
+        sheet.defaultIndex = 2
+        world.windows.append(sheet)
+        world.onPress["OK"] = { w in w.windows.removeAll { $0.id == 78 } }
+        let model = Model(); model.answers = ["{\"press\": 3}"]
+        let (code, report, _) = Self.run(Self.hands(world, model), R.recover)
+        #expect(code == 19)
+        #expect(report.detail == "sheet_default: OK")
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
     }
 }
