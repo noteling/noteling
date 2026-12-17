@@ -185,4 +185,86 @@ struct HeadlessEnsureGenericTests {
         #expect(model.asked == 1)
         #expect(world.pressed == ["Got it"])
     }
+
+    // MARK: - recover (Quill scope r2: the same loop on its no-route dismiss paths; Leave stays on D1-D3)
+
+    typealias R = HeadlessEnsureRecoverTests
+
+    /// The meeting with a pre-join dialog over it that has no exact Close or Cancel.
+    static func recoverWorld(_ dialogLabels: [String]) -> T.World {
+        let world = T.World()
+        _ = R.baseline(world)
+        world.windows += [T.meeting(muted: true), T.window(78, dialogLabels)]
+        R.leaves(world)
+        return world
+    }
+
+    @Test
+    func recoverWithoutGenericHandsIsStillNoDismiss() {
+        let world = Self.recoverWorld(["Test Microphone", "Test Camera", "Got it"])
+        let (code, report, _) = T.run(world, R.recover)
+        #expect(code == HeadlessRead.Exit.notFound.rawValue)
+        #expect(report.reason == "no_dismiss")
+        #expect(report.path == nil)
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    @Test
+    func recoverClearsAnUnknownDialogThenLeavesByTheStrictRoute() {
+        let world = Self.recoverWorld(["Test Microphone", "Test Camera", "Got it"])
+        world.onPress["Got it"] = { w in w.windows.removeAll { $0.id == 78 } }
+        let model = Model(); model.answers = ["{\"press\": 3}"]
+        let (code, report, _) = Self.run(Self.hands(world, model), R.recover)
+        #expect(code == 0)
+        #expect(report.ok)
+        #expect(report.state_after == "left")
+        #expect(report.path == "generic")
+        #expect(report.steps?.map(\.pressed) == ["Got it"])
+        #expect(world.pressed == ["Got it", "Leave"])
+        #expect(model.asked == 1)
+    }
+
+    @Test
+    func recoverWithTwoDismissersAlsoUsesTheLoop() {
+        let world = Self.recoverWorld(["Test Microphone", "Close", "Cancel"])
+        world.onPress["Cancel"] = { w in w.windows.removeAll { $0.id == 78 } }
+        let model = Model(); model.answers = ["{\"press\": 3}"]
+        let (code, report, _) = Self.run(Self.hands(world, model), R.recover)
+        #expect(code == 0)
+        #expect(report.path == "generic")
+        #expect(world.pressed == ["Cancel", "Leave"])
+    }
+
+    @Test
+    func recoversLoopNeverPressesAnythingOnTheNeverDoList() {
+        let world = Self.recoverWorld(["Test Microphone", "Test Camera", "Upgrade now"])
+        let model = Model(); model.answers = ["{\"press\": 3}"]
+        let (code, report, _) = Self.run(Self.hands(world, model), R.recover)
+        #expect(code == 19)
+        #expect(report.reason == "never_do_refused")
+        #expect(report.path == "generic")
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    @Test
+    func recoversLoopLooksOnlyAtTheDialog() {
+        // The dialog went away by itself before the look: nothing else on the copy (the meeting, Zoom's home) is shown
+        // to the model, so the turn has no controls and stops without a call.
+        let world = Self.recoverWorld(["Test Microphone", "Test Camera", "Got it"])
+        var h = Self.hands(world, Model())
+        let model = Model(); model.answers = ["{\"press\": 1}"]
+        h.generic?.ask = model.ask
+        var reads = 0
+        let windows = h.windows
+        h.windows = { copy in
+            reads += 1
+            if reads == 2 { world.windows.removeAll { $0.id == 78 } }   // after recover's own read, before the look
+            return windows(copy)
+        }
+        let (code, report, _) = Self.run(h, R.recover)
+        #expect(model.asked == 0)
+        #expect(world.pressed.isEmpty)
+        #expect(code == 16 || code == 0, "\(code) \(report.reason ?? "")")
+        if code == 16 { #expect(report.detail == "no_ax_controls") }
+    }
 }
