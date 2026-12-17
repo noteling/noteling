@@ -105,8 +105,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Log.info("Noteling launching (bundle: \(Bundle.main.bundleIdentifier ?? "none"), config: \(Config.file.path))")
         seedToolsIfMissing()
         MascotStyle.current = MascotStyle(rawValue: config.mascotStyle) ?? .innocent
-        Secrets.store = Secrets.Store(rawValue: config.secretsStore) ?? (Signing.isDeveloperID ? .keychain : .file)
-        Log.info("signing: \(Signing.description); secrets: \(Secrets.store.rawValue)")
+        Secrets.store = Secrets.chooseStore(configValue: config.secretsStore, isDeveloperID: Signing.isDeveloperID,
+                                             environment: ProcessInfo.processInfo.environment)
+        Log.info("signing: \(Signing.description); secrets: \(Secrets.store.rawValue)"
+                 + (Config.overrideDir(ProcessInfo.processInfo.environment) != nil ? " (home set by the environment)" : ""))
         setupHarness()
         setupAsk()
         setupAct()

@@ -4,11 +4,21 @@ import Security
 /// Secrets keyed by environment-variable name. Two stores:
 /// - `file`: `~/.noteling/secrets.json`, owner-only. Used for dev builds, because a self-signed app is re-identified by
 ///   macOS on every rebuild and the Keychain prompts each time no matter what the user clicks.
-/// - `keychain`: the login Keychain, for builds signed with a trusted (Developer ID) certificate.
+/// - `keychain`: the login Keychain, for builds signed with a trusted (Developer ID) certificate. Never for a home
+///   named by `$NOTELING_HOME` / `$FAMILIAR_HOME` (`chooseStore`).
 enum Secrets {
     enum Store: String { case file, keychain }
     nonisolated(unsafe) static var store: Store = .file
     static let service = "app.noteling.mac"
+
+    /// Which store this launch uses. A home named by `$NOTELING_HOME` or `$FAMILIAR_HOME` (a test or scratch copy of
+    /// the app) always uses its own file store, so it never reads the person's Keychain, whatever the signing or its
+    /// config.json says (#340). Otherwise config.json's `secretsStore` ("file" or "keychain") wins, else ("auto" or
+    /// anything unknown) the Keychain for Developer ID builds and the file for dev builds.
+    static func chooseStore(configValue: String, isDeveloperID: Bool, environment: [String: String]) -> Store {
+        if Config.overrideDir(environment) != nil { return .file }
+        return Store(rawValue: configValue) ?? (isDeveloperID ? .keychain : .file)
+    }
     static var fileURL: URL { Config.dir.appendingPathComponent("secrets.json") }
 
     private static func loadFile(_ url: URL = fileURL) -> [String: String] {
