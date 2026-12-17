@@ -250,4 +250,39 @@ struct HeadlessEnsurePreflightTests {
         #expect(code == HeadlessEnsure.Exit.ambiguous.rawValue && report.reason == "two_meetings")
         #expect(world.pressed == ["Close"])
     }
+
+    @Test func aDialogWithBothCloseAndCancelIsNotUniqueWithNothingPressed() {
+        let world = T.World()
+        _ = R.baseline(world)
+        world.windows += [T.meeting(muted: true), T.window(78, ["Test Microphone", "Test Camera", "Close", "Cancel"])]
+        world.onPress["Close"] = { w in w.windows.removeAll { $0.id == 78 } }
+        R.leaves(world)
+        let (code, report, _) = T.run(world, R.recover)
+        #expect(code == HeadlessClick.Exit.notUniqueOrNotExact.rawValue && report.reason == "not_unique")
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    @Test func aDisabledDismissIsRefusedWithNothingPressed() {
+        let world = T.World()
+        _ = R.baseline(world)
+        var dialog = Self.dialog(dismiss: nil)
+        dialog.elements.append(T.control("Close", enabled: false))
+        world.windows += [T.meeting(muted: true), dialog]
+        world.onPress["Close"] = { w in w.windows.removeAll { $0.id == 78 } }
+        R.leaves(world)
+        let (code, report, _) = T.run(world, R.recover)
+        #expect(code == HeadlessClick.Exit.notUniqueOrNotExact.rawValue && report.reason == "disabled")
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    @Test func aBoundRecordNeverDismissesAWindowThatWasThereAtItsBaseline() {
+        // The home window (in the baseline's ids) later shows dialog-like content: not this meeting's dialog.
+        let (world, b) = T.joined(muted: false)
+        #expect(T.run(world, ["--ensure", "audio", "--profile", "zoom", "--json", "--baseline", b]).0 == 0)
+        world.windows = world.windows.map { $0.id == T.home.id ? Self.sheet(T.home.id) : $0 }
+        world.onPress["Close"] = { w in w.windows.removeAll { $0.id == T.home.id } }
+        R.leaves(world)
+        _ = T.run(world, R.recover)
+        #expect(!world.pressed.contains("Close"))
+    }
 }
