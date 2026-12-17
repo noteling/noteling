@@ -23,6 +23,7 @@ struct MouseLoanKeyGuardTests {
         let result = await fixture.control.perform("key", ["text": combo])
         #expect(result.isError)
         #expect((result.content as? String)?.hasPrefix("Not done:") == true)
+        #expect((result.content as? String)?.contains("Noteling never does that on its own, even with the mouse") == true)
         #expect(fixture.posted.isEmpty)
         #expect(fixture.control.refusedBy?.contains("never does on its own") == true)
     }

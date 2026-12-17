@@ -741,6 +741,7 @@ final class ComputerController {
             return .text("OK")
         case "type":
             guard let text = input["text"] as? String else { return .text("Missing text.", isError: true) }
+            if let refused = loanRefusal(name, text) { return refused }
             caption("Typing “\(text.prefix(40))\(text.count > 40 ? "…" : "")”")
             await typeText(text)
             return stopped ? .text("Stopped by the user.", isError: true) : .text("OK")
@@ -750,12 +751,14 @@ final class ComputerController {
             caption("Pressing \(combo)")
             for _ in 0..<times {
                 if interrupted { return .text("Stopped.", isError: true) }
+                if let refused = loanRefusal(name, combo) { return refused }   // every repeat: focus may have moved
                 guard press(combo) else { return .text("Unknown key: \(combo)", isError: true) }
                 await sleep(0.05)
             }
             return interrupted ? .text("Stopped.", isError: true) : .text("OK")
         case "hold_key":
             guard let combo = input["text"] as? String, let (code, flags) = Self.parseCombo(combo) else { return .text("Unknown key.", isError: true) }
+            if let refused = loanRefusal(name, combo) { return refused }
             let d = min(30, (input["duration"] as? NSNumber)?.doubleValue ?? 1)
             caption("Holding \(combo)")
             post(key(code, down: true, flags: flags)); await sleep(d); post(key(code, down: false, flags: flags))
