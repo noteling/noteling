@@ -312,14 +312,10 @@ struct TargetWindow {
         let previous = AXWarmUp(manual: Self.bool(axApp, Self.manualAttr), enhanced: Self.bool(axApp, Self.enhancedAttr))
         for attr in [Self.manualAttr, Self.enhancedAttr] {
             let r = AXUIElementSetAttributeValue(axApp, attr as CFString, kCFBooleanTrue)
-            // -25205 attributeUnsupported / -25208 actionUnsupported: older Chromium builds lack one of the two.
-            if r != .success, r != .attributeUnsupported, r != .actionUnsupported { Log.info("target: set \(attr) failed \(r.rawValue)") }
+            if Self.warmUpSetFailed(r) { Log.info("target: set \(attr) failed \(r.rawValue)") }
         }
-        var found = false
-        for _ in 0..<8 {
-            if Self.hasWebArea(under: axWindow) { found = true; break }
-            try? await Task.sleep(nanoseconds: 250_000_000)
-        }
+        let window = axWindow
+        let found = await Self.waitForWebArea { Self.hasWebArea(under: window) }
         if !found { Log.info("target: no AXWebArea in \(appName) after warm-up; AX degraded") }
         return (previous, !found)
     }
@@ -331,16 +327,45 @@ struct TargetWindow {
         AXUIElementSetAttributeValue(axApp, Self.enhancedAttr as CFString, (w.enhanced ?? false) ? kCFBooleanTrue : kCFBooleanFalse)
     }
 
-    /// Breadth-first, depth ≤ 8, with a node budget because a Chromium tree can be tens of thousands of elements.
+    /// Whether a set of a warm-up attribute failed in a way worth logging. Older Chromium builds lack one of the two
+    /// attributes and answer -25205 (attributeUnsupported) or -25208 (notImplemented); both are expected.
+    static func warmUpSetFailed(_ r: AXError) -> Bool {
+        r != .success && r != .attributeUnsupported && r != .notImplemented
+    }
+
+    /// How long the warm-up waits for the web tree. Chrome has been seen to take 2.16 s (#326 probe r2b).
+    static let webAreaWait: TimeInterval = 5.0
+    /// How deep the web-area search goes; Chrome's tabbed window can put it below level 8 (#326).
+    static let webAreaDepth = 12
+
+    /// Polls `found` every 250 ms and returns true the moment it is; false once `webAreaWait` has passed. The
+    /// attributes are set once before this; they are not set again while waiting. `now`/`sleep` are seams for tests.
+    static func waitForWebArea(found: () -> Bool,
+                               now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+                               sleep: (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) }) async -> Bool {
+        let start = now()
+        while true {
+            if found() { return true }
+            if now() - start >= webAreaWait { return false }
+            await sleep(250_000_000)
+        }
+    }
+
     private static func hasWebArea(under root: AXUIElement) -> Bool {
+        hasWebArea(under: root, role: { AX.string($0, kAXRoleAttribute) }, children: { AX.children($0) })
+    }
+
+    /// Breadth-first, depth ≤ `webAreaDepth`, with a node budget because a Chromium tree can be tens of thousands
+    /// of elements.
+    static func hasWebArea<N>(under root: N, role: (N) -> String?, children: (N) -> [N]) -> Bool {
         var level = [root], budget = 3000
-        for _ in 0...8 {
-            var next: [AXUIElement] = []
+        for _ in 0...webAreaDepth {
+            var next: [N] = []
             for el in level {
                 budget -= 1
                 if budget < 0 { return false }
-                if AX.string(el, kAXRoleAttribute) == "AXWebArea" { return true }
-                next.append(contentsOf: AX.children(el))
+                if role(el) == "AXWebArea" { return true }
+                next.append(contentsOf: children(el))
             }
             if next.isEmpty { return false }
             level = next
