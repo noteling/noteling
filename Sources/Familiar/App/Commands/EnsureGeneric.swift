@@ -47,8 +47,6 @@ enum EnsureGeneric {
         var move: Move
         /// Tool calls the turn used.
         var calls: Int
-        /// The model's free description of what it saw: stderr only, never on stdout.
-        var saw: String? = nil
     }
 
     /// The strict reader's verdict after a press.
@@ -64,8 +62,6 @@ enum EnsureGeneric {
         var steps: [Step]
         /// Why it stopped, for 16 (`no_ax_controls`, `ambiguous_target`, `bad_answers`); nil otherwise.
         var detail: String? = nil
-        /// For stderr only.
-        var saw: [String]
     }
 
     struct Hands {
@@ -123,14 +119,13 @@ enum EnsureGeneric {
         let start = hands.now()
         let deadline = start.addingTimeInterval(limits.wall)
         var steps: [Step] = []
-        var saw: [String] = []
         var calls = 0
         var bad = 0
         func end(_ exit: Exit, _ reason: String, detail: String? = nil) -> Outcome {
-            Outcome(exit: exit.rawValue, reason: reason, steps: steps, detail: detail, saw: saw)
+            Outcome(exit: exit.rawValue, reason: reason, steps: steps, detail: detail)
         }
         func userActive() -> Outcome {
-            Outcome(exit: HeadlessClick.Exit.userActive.rawValue, reason: "user_active", steps: steps, saw: saw)
+            Outcome(exit: HeadlessClick.Exit.userActive.rawValue, reason: "user_active", steps: steps)
         }
         func overBounds() -> Bool { calls > limits.calls || hands.now() > deadline }
         while true {
@@ -143,7 +138,6 @@ enum EnsureGeneric {
             }
             let turn = hands.turn(limits.calls - calls, deadline)
             calls += turn.calls
-            if let s = turn.saw, !s.isEmpty { saw.append(s) }
             switch turn.move {
             case .giveUp:
                 return end(.stuck, "generic_stuck")

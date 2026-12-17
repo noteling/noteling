@@ -217,14 +217,13 @@ struct EnsureGenericLoopTests {
     @Test
     func pressedIsTheControlsOwnLabelNeverModelText() {
         let r = Rig()
-        r.turns = [L.Turn(move: .press(Info(role: "AXButton", title: "", description: "Close"), inSheet: true), calls: 1, saw: "a sheet about Ada Lovelace's meeting")]
+        r.turns = [L.Turn(move: .press(Info(role: "AXButton", title: "", description: "Close"), inSheet: true), calls: 1)]
         r.readbacks = [.reached("audio_joined")]
         let o = r.run()
         #expect(o.steps.first?.pressed == "Close")
-        #expect(o.saw == ["a sheet about Ada Lovelace's meeting"])
-        // saw is stderr material: it is not part of a step.
+        // Quill event-a71fdd0d (a): no free model text anywhere; a step carries only the AX label.
         let json = String(decoding: try! JSONEncoder().encode(o.steps), as: UTF8.self)
-        #expect(!json.contains("Ada"))
+        #expect(json.contains("\"Close\""))
     }
 
     // Quill event-c8ef4d31 (3): a bad answer costs its call and presses nothing; a second bad answer in a row is 16.
