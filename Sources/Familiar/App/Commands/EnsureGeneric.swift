@@ -163,7 +163,8 @@ enum EnsureGeneric {
                 if overBounds() { return end(.stuck, "generic_stuck") }
                 if case .forbidden = IrreversibleGuard.classifyPress(info, inSheet: inSheet, declared: [], warningNoteLabels: [], ensure: true) {
                     steps.append(Step(pressed: nil, readback: nil, owner: before))
-                    return end(.neverDo, "never_do_refused")
+                    // Quill event-a71fdd0d (d): name a sheet's default button, so a run shows whether one blocked the path.
+                    return end(.neverDo, "never_do_refused", detail: sheetDefault(info, inSheet: inSheet).map { "sheet_default: " + $0 })
                 }
                 if hands.refuse(info) {
                     steps.append(Step(pressed: nil, readback: nil, owner: before))
@@ -195,6 +196,16 @@ enum EnsureGeneric {
                 if case .reached = back { return end(.cleared, "generic_cleared") }
             }
         }
+    }
+
+    /// The label of a sheet's default button refused only for being that (the same control as any other button would
+    /// pass); nil for anything else.
+    static func sheetDefault(_ info: IrreversibleGuard.ElementInfo, inSheet: Bool) -> String? {
+        guard info.isDefaultButton, inSheet else { return nil }
+        var plain = info
+        plain.isDefaultButton = false
+        if case .forbidden = IrreversibleGuard.classifyPress(plain, inSheet: inSheet, declared: [], warningNoteLabels: [], ensure: true) { return nil }
+        return String(info.label.prefix(labelCap))
     }
 
     // MARK: the model turn (Quill event-c8ef4d31): one plain call, no tools; the model only names an index.
@@ -231,13 +242,14 @@ enum EnsureGeneric {
         let inSheet = window.role == "AXSheet" || ["AXDialog", "AXSystemDialog"].contains(window.subrole ?? "")
         var controls: [Control] = []
         var lines: [String] = []
-        for e in window.elements where e.visible {
+        for (i, e) in window.elements.enumerated() where e.visible {
             let label = (e.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !label.isEmpty else { continue }
             if pressableRoles.contains(e.role) {
                 guard e.enabled else { continue }
                 controls.append(Control(info: IrreversibleGuard.ElementInfo(role: e.role, subrole: e.subrole, title: label,
-                                                                            domID: e.domID, value: e.value),
+                                                                            domID: e.domID, value: e.value,
+                                                                            isDefaultButton: i == window.defaultIndex),
                                         inSheet: inSheet))
             } else if textRoles.contains(e.role) {
                 lines.append(label)

@@ -430,4 +430,17 @@ struct HeadlessEnsureGenericTests {
         #expect(report.detail == "sheet_default: OK")
         #expect(world.pressed.isEmpty && world.spent.isEmpty)
     }
+
+    @Test
+    func theDefaultButtonIsTheOneButtonAtItsFrame() {
+        func el(_ role: String, _ x: CGFloat) -> PageElement {
+            PageElement(kind: "button", role: role, label: "b", frame: CGRect(x: x, y: 0, width: 60, height: 30),
+                        visible: true, enabled: true, document: 0)
+        }
+        let els = [el("AXButton", 0), el("AXButton", 100), el("AXStaticText", 200)]
+        #expect(LiveZoom.defaultIndex(CGRect(x: 101, y: 1, width: 60, height: 30), in: els) == 1)
+        #expect(LiveZoom.defaultIndex(nil, in: els) == nil)
+        #expect(LiveZoom.defaultIndex(CGRect(x: 200, y: 0, width: 60, height: 30), in: els) == nil)   // not a button
+        #expect(LiveZoom.defaultIndex(CGRect(x: 0, y: 0, width: 60, height: 30), in: [el("AXButton", 0), el("AXButton", 1)]) == nil)
+    }
 }

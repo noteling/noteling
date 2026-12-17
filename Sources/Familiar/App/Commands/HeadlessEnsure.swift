@@ -1163,8 +1163,22 @@ enum LiveZoom {
                                          subrole: AX.string(window, kAXSubroleAttribute),
                                          identifier: AX.string(window, kAXIdentifierAttribute), elements: result.elements,
                                          truncated: result.truncated, fullScreen: fullScreen(window),
-                                         closable: closeButton(window) != nil)
+                                         closable: closeButton(window) != nil,
+                                         defaultIndex: defaultIndex(AX.element(window, kAXDefaultButtonAttribute).flatMap { AXPageNode(element: $0).frame },
+                                                                    in: result.elements))
         }
+    }
+
+    /// Which read element is the window's default button: the one button whose frame is the AXDefaultButton's (within 2
+    /// points); nil when the window has none, or none or more than one button fits.
+    static func defaultIndex(_ frame: CGRect?, in elements: [PageElement]) -> Int? {
+        guard let frame else { return nil }
+        let fits = elements.indices.filter { i in
+            guard elements[i].role == "AXButton", let f = elements[i].frame else { return false }
+            return abs(f.minX - frame.minX) <= 2 && abs(f.minY - frame.minY) <= 2
+                && abs(f.width - frame.width) <= 2 && abs(f.height - frame.height) <= 2
+        }
+        return fits.count == 1 ? fits[0] : nil
     }
 
     /// AXFullScreen; unreadable counts as full screen, so the close button is never pressed on a guess.
