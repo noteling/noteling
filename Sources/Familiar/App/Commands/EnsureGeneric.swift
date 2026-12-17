@@ -71,7 +71,61 @@ enum EnsureGeneric {
         var readback: () -> Readback
     }
 
+    /// The front window belongs to the bound Zoom app: the same pid, or another process of the same app (Zoom draws
+    /// some sheets from a helper). Anything else, or no owner read at all, is for a person.
+    static func isBoundApp(_ owner: Owner?, bound: Owner) -> Bool {
+        guard let owner else { return false }
+        if owner.pid == bound.pid { return true }
+        guard let mine = bound.bundle, !mine.isEmpty else { return false }
+        return owner.bundle == mine
+    }
+
+    /// Look → one press → strict reread, within `limits`. user_active is checked before each turn and before each
+    /// press, and so is the front window's owner. A press past a bound is never made.
     static func run(bound: Owner, limits: Limits = Limits(), hands: Hands) -> Outcome {
-        Outcome(exit: Exit.stuck.rawValue, reason: "generic_stuck", steps: [], saw: [])
+        let start = hands.now()
+        let deadline = start.addingTimeInterval(limits.wall)
+        var steps: [Step] = []
+        var saw: [String] = []
+        var calls = 0
+        func end(_ exit: Exit, _ reason: String) -> Outcome { Outcome(exit: exit.rawValue, reason: reason, steps: steps, saw: saw) }
+        func userActive() -> Outcome {
+            Outcome(exit: HeadlessClick.Exit.userActive.rawValue, reason: "user_active", steps: steps, saw: saw)
+        }
+        func overBounds() -> Bool { calls > limits.calls || hands.now() > deadline }
+        while true {
+            if steps.count >= limits.presses || calls >= limits.calls || hands.now() >= deadline { return end(.stuck, "generic_stuck") }
+            if hands.userActive() { return userActive() }
+            let before = hands.frontOwner()
+            guard isBoundApp(before, bound: bound) else {
+                steps.append(Step(pressed: nil, readback: nil, owner: before))
+                return end(.needsPerson, "needs_person")
+            }
+            let turn = hands.turn(limits.calls - calls, deadline)
+            calls += turn.calls
+            if let s = turn.saw, !s.isEmpty { saw.append(s) }
+            switch turn.move {
+            case .giveUp:
+                return end(.stuck, "generic_stuck")
+            case .needsText:
+                return end(.needsText, "needs_text")
+            case .press(let info, let inSheet):
+                if overBounds() { return end(.stuck, "generic_stuck") }
+                if case .forbidden = IrreversibleGuard.classifyPress(info, inSheet: inSheet, declared: [], warningNoteLabels: [], ensure: true) {
+                    steps.append(Step(pressed: nil, readback: nil, owner: before))
+                    return end(.neverDo, "never_do_refused")
+                }
+                if hands.userActive() { return userActive() }
+                let now = hands.frontOwner()
+                guard isBoundApp(now, bound: bound) else {
+                    steps.append(Step(pressed: nil, readback: nil, owner: now))
+                    return end(.needsPerson, "needs_person")
+                }
+                let pressed = hands.press(info)
+                let back = hands.readback()
+                steps.append(Step(pressed: pressed ? info.label : nil, readback: back.state, owner: now))
+                if case .reached = back { return end(.cleared, "generic_cleared") }
+            }
+        }
     }
 }
