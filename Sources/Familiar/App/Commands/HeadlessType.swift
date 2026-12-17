@@ -176,6 +176,7 @@ extension HeadlessClick {
             }
             name = ""
         }
+        guard !args.contains("--resolve-check") else { return .failure(Usage(message: resolveCheckNamedOnly)) }
         let prepare = args.contains("--prepare"), fire = args.contains("--fire")
         guard prepare != fire else { return .failure(Usage(message: "Give exactly one of --prepare and --fire.")) }
         guard args.contains("--json") else { return .failure(Usage(message: "--type speaks JSON only: add --json.")) }
