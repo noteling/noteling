@@ -69,6 +69,9 @@ enum HeadlessClick {
         var resolve_stage: String?
         /// With `resolve_stage` "point_lookup_miss": the numeric AXError of the lookup.
         var resolve_ax_status: Int32?
+        /// Only for resolve_stage "role_mismatch": codes about the first pressable, never its AX attributes.
+        var resolve_role: LivePress.RoleIssue?
+        var resolve_source: LivePress.PressSource?
     }
 
     /// A `--pid` or `--app` refusal (HeadlessRead.pidArgument / bind) as this command's report.
@@ -231,12 +234,17 @@ enum HeadlessClick {
 
     static let resolveCheckNamedOnly = "--resolve-check goes with --click NAME --prepare only."
 
-    /// `--resolve-check` (#336): what the press's re-find gave, as the report's `resolve_stage` and, for a lookup
-    /// miss, `resolve_ax_status`. The press it may return is dropped here, never called.
-    static func resolveCheck(_ resolved: LivePress.Resolved) -> (String, Int32?) {
+    /// Drop any press without calling it. Only a lookup miss carries an AXError.
+    static func resolveCheck(_ resolved: LivePress.Resolved, into report: inout Report) {
         switch resolved {
-        case .press: return ("ok", nil)
-        case .failed(let stage, let status): return (stage.rawValue, stage == .pointLookupMiss ? status : nil)
+        case .press: report.resolve_stage = "ok"
+        case .failed(let stage, let status, let mismatch):
+            report.resolve_stage = stage.rawValue
+            if stage == .pointLookupMiss { report.resolve_ax_status = status }
+            if stage == .roleMismatch {
+                report.resolve_role = mismatch?.issue
+                report.resolve_source = mismatch?.source
+            }
         }
     }
 
@@ -360,7 +368,7 @@ enum HeadlessClick {
         var (report, hit) = decide(page, ask, front: hands.isFront(running))
         if !ask.fire, ask.resolveCheck, report.ok {
             let hits = exact(ask.name, role: ask.role, in: page)
-            if hits.count == 1 { (report.resolve_stage, report.resolve_ax_status) = resolveCheck(hands.resolve(running, hits[0])) }
+            if hits.count == 1 { resolveCheck(hands.resolve(running, hits[0]), into: &report) }
         }
         guard ask.fire, let hit else { return out(report) }
         // Yield before spending when possible so the caller can try again once the person is idle.
@@ -378,7 +386,7 @@ enum HeadlessClick {
         }
         let press: () -> Int32
         switch hands.resolve(running, hit) {
-        case .failed(let stage, let status):
+        case .failed(let stage, let status, _):
             report.stage = stage.rawValue; report.ax_status = status
             return stopped("control_changed")
         case .press(let p): press = p
@@ -750,11 +758,19 @@ enum LivePress {
         case axpressError = "axpress_error"
     }
 
+    enum RoleIssue: String, Codable { case unavailable, differing }
+    enum PressSource: String, Codable { case direct, ancestor }
+
+    struct RoleMismatch {
+        let issue: RoleIssue
+        let source: PressSource
+    }
+
     /// What re-finding the control gave: its AXPress (returning the AXError, 0 on success), or the stage that
     /// stopped it with the AXError of that call when there was one.
     enum Resolved {
         case press(() -> Int32)
-        case failed(Stage, Int32?)
+        case failed(Stage, Int32?, RoleMismatch? = nil)
 
         /// A press that only says whether it worked (stand-ins): false is kAXErrorFailure.
         static func pressing(_ press: @escaping () -> Bool) -> Resolved {
@@ -762,18 +778,31 @@ enum LivePress {
         }
     }
 
+    private struct Refusal: Error {
+        let stage: Stage
+        var mismatch: RoleMismatch?
+    }
+
     /// Pure: of the chain from the element under the hit's centre up through its ancestors, the index of the control
     /// to press, or the stage that rules it out: the first pressable element within `climb`, and only when its role
     /// and name (title, else description) are the hit's and it isn't disabled. A window that moved, or another
     /// control now at that point, fails here and is never pressed ("control_changed").
-    static func check(_ chain: [Seen], for hit: PageElement) -> Result<Int, Stage> {
-        guard let i = chain.prefix(climb).firstIndex(where: \.pressable) else { return .failure(.noPressable) }
+    private static func inspect(_ chain: [Seen], for hit: PageElement) -> Result<Int, Refusal> {
+        guard let i = chain.prefix(climb).firstIndex(where: \.pressable) else { return .failure(Refusal(stage: .noPressable)) }
         let el = chain[i]
-        guard el.role == hit.role else { return .failure(.roleMismatch) }
+        guard el.role == hit.role else {
+            let mismatch = RoleMismatch(issue: el.role == nil ? .unavailable : .differing,
+                                        source: i == 0 ? .direct : .ancestor)
+            return .failure(Refusal(stage: .roleMismatch, mismatch: mismatch))
+        }
         let label = [el.title, el.description].compactMap { $0 }.first { !$0.isEmpty }
-        guard NoteAnchor.norm(label) == NoteAnchor.norm(hit.label) else { return .failure(.nameMismatch) }
-        guard el.enabled != false else { return .failure(.disabled) }
+        guard NoteAnchor.norm(label) == NoteAnchor.norm(hit.label) else { return .failure(Refusal(stage: .nameMismatch)) }
+        guard el.enabled != false else { return .failure(Refusal(stage: .disabled)) }
         return .success(i)
+    }
+
+    static func check(_ chain: [Seen], for hit: PageElement) -> Result<Int, Stage> {
+        inspect(chain, for: hit).mapError(\.stage)
     }
 
     /// `check`'s index, or nil when the control must not be pressed.
@@ -799,11 +828,16 @@ enum LivePress {
             guard let parent = AX.element(el, kAXParentAttribute) else { break }
             el = parent
         }
-        switch check(chain, for: hit) {
-        case .failure(let stage): return .failed(stage, nil)
-        case .success(let i):
+        return resolveCandidate(chain, for: hit) { i in
             let target = elements[i]
-            return .press { AXUIElementPerformAction(target, kAXPressAction as CFString).rawValue }
+            return { AXUIElementPerformAction(target, kAXPressAction as CFString).rawValue }
+        }
+    }
+
+    static func resolveCandidate(_ chain: [Seen], for hit: PageElement, makePress: (Int) -> () -> Int32) -> Resolved {
+        switch inspect(chain, for: hit) {
+        case .failure(let refusal): return .failed(refusal.stage, nil, refusal.mismatch)
+        case .success(let i): return .press(makePress(i))
         }
     }
 }
