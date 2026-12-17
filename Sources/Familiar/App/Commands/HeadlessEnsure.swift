@@ -360,9 +360,13 @@ enum HeadlessEnsure {
         [el.label, el.value ?? "", el.domID ?? ""].contains { $0.range(of: "join", options: .caseInsensitive) != nil }
     }
 
-    /// `--ensure`'s own never-do for its loop (Quill PR #335 r1 (1)). Fail-first stub: refuses nothing.
+    /// `--ensure`'s own never-do for its loop (Quill PR #335 r1 (1)): a call for left or muted never joins a meeting,
+    /// so its loop refuses any join; only audio_joined and unmuted may join from a pre-join dialog.
     static func ensureRefuse(_ s: State) -> (IrreversibleGuard.ElementInfo) -> Bool {
-        { _ in false }
+        switch s {
+        case .left, .muted: return joins
+        case .audio, .audio_joined, .unmuted: return { _ in false }
+        }
     }
 
     /// What the generic loop's model is told the call is for.
@@ -504,6 +508,7 @@ enum HeadlessEnsure {
             guard let g = hands.generic, ask.state != .audio else { return nil }
             let known = parseBaseline(token, secret: secret)?.ids ?? []
             let o = genericLoop(g, copy: copy, hands: hands, started: started, goal: genericGoal(ask.state), key: ask.key,
+                                refuse: ensureRefuse(ask.state),
                                 // The blocker: a pre-join dialog, else a window neither a meeting nor there at the baseline.
                                 pick: { ws in ws.first(where: isPreflight) ?? ws.first(where: { !isMeeting($0) && !known.contains($0.id) }) ?? ws.first },
                                 readback: { ws in
