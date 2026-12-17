@@ -195,6 +195,87 @@ struct DoStepsTests {
         #expect(f.looks == 1)
     }
 
+    // MARK: one log line per batch: kinds and counts only (Quill event-0efc0ae4, measured in the after-runs)
+
+    @Test
+    func aFinishedBatchLogsOneLineWithCountsAndDone() async {
+        let f = Fixture(ids: 3)
+
+        _ = await f.ladder.doSteps([["press": 1], ["press": 2], ["press": 3]])
+
+        #expect(f.logged == ["bg: do_steps n=3 ran=3 end=done"])
+    }
+
+    @Test
+    func aStoppedBatchLogsTheStopKindAndTheStepKindWhereItStopped() async {
+        let f = Fixture(ids: 3)
+        f.verdicts = [.confirmed("changed"), .unverifiable("nothing to read")]
+        let a = await logLine(f, [["press": 1], ["press": 2], ["press": 3]])
+        #expect(a == "bg: do_steps n=3 ran=2 end=stop:not_verified at=press")
+
+        let g = Fixture(ids: 3)
+        g.verdicts = [.noEffect("no change")]
+        #expect(await logLine(g, [["press": 1], ["press": 2]]) == "bg: do_steps n=2 ran=1 end=stop:no_effect at=press")
+
+        let h = Fixture(ids: 3)
+        h.labels[2] = "Send"
+        #expect(await logLine(h, [["press": 1], ["press": 2]]) == "bg: do_steps n=2 ran=2 end=stop:needs_approval at=press")
+
+        let k = Fixture(ids: 2)
+        #expect(await logLine(k, [["type": "Ada Field", "into": 1], ["press": 2]]) == "bg: do_steps n=2 ran=1 end=stop:not_text at=type")
+    }
+
+    @Test
+    func aTypeStepWhoseFocusIsNotVerifiedLogsAsATypeStop() async {
+        let f = Fixture(ids: 2)
+        f.roles[1] = "AXTextField"
+        f.verdicts = [.unverifiable("focus can't be read")]
+
+        let line = await logLine(f, [["type": "Ada Field", "into": 1], ["press": 2]])
+
+        #expect(line == "bg: do_steps n=2 ran=1 end=stop:not_verified at=type")
+        #expect(f.posted.isEmpty)
+    }
+
+    @Test
+    func refusedStoppedWaitingAndRejectedBatchesLogTheirKind() async {
+        let r = Fixture(ids: 3)
+        r.roles[2] = "AXMenuItem"
+        #expect(await logLine(r, [["press": 1], ["press": 2]]) == "bg: do_steps n=2 ran=2 end=refused at=press")
+
+        let s = Fixture(ids: 3)
+        s.stopAfterPresses = 1
+        #expect(await logLine(s, [["press": 1], ["press": 2]]) == "bg: do_steps n=2 ran=1 end=stopped at=press")
+
+        let w = Fixture(ids: 3)
+        w.clearAnswers = [true, false]
+        #expect(await logLine(w, [["press": 1], ["key": "tab"]]) == "bg: do_steps n=2 ran=2 end=waiting at=key")
+
+        let x = Fixture(ids: 2)
+        #expect(await logLine(x, [["press": 1], ["press": 9]]) == "bg: do_steps n=2 ran=0 end=rejected")
+    }
+
+    @Test
+    func theLogLineNeverCarriesLabelsTypedTextOrTheAppName() async {
+        let f = Fixture(ids: 3)
+        f.roles[1] = "AXTextField"
+        f.focusedID = 1
+        f.labels[2] = "Secret Label"
+        f.verdicts = [.confirmed("changed"), .confirmed("changed"), .noEffect("Secret Label did not change")]
+
+        _ = await f.ladder.doSteps([["type": "hunter2 typed", "into": 1], ["press": 2], ["press": 3]])
+
+        #expect(f.logged.count == 1)
+        let line = f.logged.first ?? ""
+        for secret in ["Secret", "hunter2", "Fixture", "Item", "#"] { #expect(!line.contains(secret), "\(line)") }
+    }
+
+    private func logLine(_ f: Fixture, _ steps: [[String: Any]]) async -> String? {
+        _ = await f.ladder.doSteps(steps)
+        #expect(f.logged.count == 1, "\(f.logged)")
+        return f.logged.first
+    }
+
     // MARK: find with several queries
 
     @Test
@@ -252,6 +333,7 @@ struct DoStepsTests {
         var stopAfterPresses: Int?
         var posted: [String] = []
         var focusedID: Int?
+        var logged: [String] = []
         private var stopped = false
         private var verifyCalls = 0
 
@@ -304,6 +386,7 @@ struct DoStepsTests {
                                                 belongsToTarget: true)
             }
             ladder.isStopped = { [unowned self] in stopped }
+            ladder.logBatch = { [unowned self] in logged.append($0) }
         }
 
         func text(_ result: ToolResult) -> String {

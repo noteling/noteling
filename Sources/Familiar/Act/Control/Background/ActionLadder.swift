@@ -61,6 +61,8 @@ final class ActionLadder {
     var verifyOverride: ((ActionVerifier.Expectation) async -> Verdict)?
     var clearOverride: (() async -> Bool)?
     var finalLook: (() async -> ToolResult)?
+    /// Where do_steps writes its one line per batch (kinds and counts only); tests capture it.
+    var logBatch: (String) -> Void = { Log.info($0) }
 
     init(target: TargetWindow, maxLongEdge: Int) {
         self.target = target
