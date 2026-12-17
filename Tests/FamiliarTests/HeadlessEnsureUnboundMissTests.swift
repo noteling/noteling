@@ -53,6 +53,22 @@ struct HeadlessEnsureUnboundMissTests {
     }
 
     @Test
+    func whenTheNewWindowGoesTheLoopNeverFallsBackToTheHomeWindow() {
+        // The press closes the one new window and nothing replaces it: the next look has no new window, so the model
+        // is shown nothing (no `ws.first` fallback onto the baseline's home window) and nothing more is pressed.
+        let (world, b) = Self.f2(helpers: 2)
+        world.onPress["Got it"] = { w in w.windows.removeAll { $0.id == 77 } }
+        var prompts: [String] = []
+        var h = world.hands()
+        h.generic = HeadlessEnsure.Generic(frontOwner: { G.zoom }, bundle: { _ in "us.zoom.xos" },
+                                           ask: { p, _ in prompts.append(p); return "{\"press\": 1}" })
+        let (code, _, _) = G.run(h, T.args("muted", baseline: b))
+        #expect(code != 0)
+        #expect(world.pressed == ["Got it"])
+        #expect(prompts.allSatisfy { !$0.contains("New Meeting") })
+    }
+
+    @Test
     func withoutGenericHandsItIsNotRecognizedNeverNoMeeting() {
         let (world, b) = Self.f2(helpers: 2)
         for state in ["muted", "left", "audio", "audio_joined"] {
