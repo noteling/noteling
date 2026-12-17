@@ -351,12 +351,18 @@ enum HeadlessClick {
         }
         let press: () -> Int32
         switch hands.resolve(running, hit) {
-        case .failed: return stopped("control_changed")
+        case .failed(let stage, let status):
+            report.stage = stage.rawValue; report.ax_status = status
+            return stopped("control_changed")
         case .press(let p): press = p
         }
         // AX lookups can block. Sample again after validation, leaving only the action itself.
         if let quiet = ask.quietFor, hands.idle() < quiet { return stopped("user_active_after_spend") }
-        guard press() == 0 else { return stopped("control_changed") }
+        let status = press()
+        guard status == AXError.success.rawValue else {
+            report.stage = LivePress.Stage.axpressError.rawValue; report.ax_status = status
+            return stopped("control_changed")
+        }
         report.pressed = true
         browser.wait(0.5)
         if let after = read(running) {
@@ -735,9 +741,10 @@ enum LivePress {
     static func check(_ chain: [Seen], for hit: PageElement) -> Result<Int, Stage> {
         guard let i = chain.prefix(climb).firstIndex(where: \.pressable) else { return .failure(.noPressable) }
         let el = chain[i]
-        guard el.role == hit.role else { return .failure(.noPressable) }
+        guard el.role == hit.role else { return .failure(.roleMismatch) }
         let label = [el.title, el.description].compactMap { $0 }.first { !$0.isEmpty }
-        guard NoteAnchor.norm(label) == NoteAnchor.norm(hit.label), el.enabled != false else { return .failure(.noPressable) }
+        guard NoteAnchor.norm(label) == NoteAnchor.norm(hit.label) else { return .failure(.nameMismatch) }
+        guard el.enabled != false else { return .failure(.disabled) }
         return .success(i)
     }
 
