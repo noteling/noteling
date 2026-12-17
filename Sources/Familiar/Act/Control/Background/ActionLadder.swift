@@ -200,6 +200,7 @@ final class ActionLadder {
         if let gone = refreshTarget() { return gone }
         hits.removeAll()
         let lines = collectHits(query, firstID: 1, limit: 12)
+        logFind(queries: 1, hits: lines.count, empty: lines.isEmpty ? 1 : 0)
         return .text(lines.isEmpty ? "No element with text matching “\(query)”. Try a screenshot or zoom." : lines.joined(separator: "\n"))
     }
 
@@ -218,12 +219,21 @@ final class ActionLadder {
         hits.removeAll()
         let per = Self.maxMultiHits / queries.count
         var out: [String] = []
+        var found = 0, empty = 0
         for query in queries {
             let lines = collectHits(query, firstID: hits.count + 1, limit: per)
+            found += lines.count
+            if lines.isEmpty { empty += 1 }
             out.append("“\(query)”:")
             out += lines.isEmpty ? ["  no element with matching text"] : lines
         }
+        logFind(queries: queries.count, hits: found, empty: empty)
         return .text(out.joined(separator: "\n"))
+    }
+
+    /// One debug line per search that ran: counts only, never query text, labels or ids (#324).
+    private func logFind(queries: Int, hits: Int, empty: Int) {
+        logBatch("bg: find q=\(queries) hits=\(hits) empty=\(empty)")
     }
 
     /// Walks the target window for elements whose text contains `query`, giving each hit the next id from `firstID`.
