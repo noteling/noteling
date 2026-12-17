@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import FamiliarRuntime
 import Foundation
 import IOKit
 
@@ -117,6 +118,30 @@ enum HeadlessEnsure {
         var baseline: String?
         /// Only on a refusal that found no meeting window.
         var seen: Seen?
+        /// #298 generic path: "generic" when the look-and-act loop ran in this call; nil on the strict path alone.
+        var path: String?
+        /// The generic loop's steps: the control's own AX label, the strict reread, the front window's owner.
+        var steps: [EnsureGeneric.Step]?
+        /// Why the generic loop stopped at 16 (no_ax_controls, ambiguous_target, bad_answers).
+        var detail: String?
+    }
+
+    /// #298 generic path hands (Quill event-c8ef4d31): nil runs the strict path only, as every test that doesn't set it.
+    struct Generic {
+        var frontOwner: () -> EnsureGeneric.Owner?
+        /// The bundle id of the copy's app, so a Zoom helper's sheet counts as Zoom.
+        var bundle: (Copy) -> String?
+        /// One plain no-tools model call on the tracked CLI child path, killed at the deadline; nil on any failure.
+        var ask: (_ prompt: String, _ deadline: Date) -> String?
+        var limits = EnsureGeneric.Limits()
+
+        static let live = Generic(
+            frontOwner: { LiveZoom.frontOwner() },
+            bundle: { NSRunningApplication(processIdentifier: $0.pid)?.bundleIdentifier },
+            ask: { prompt, deadline in
+                ClaudeCodeClient(config: Config.load()).oneShot(prompt: prompt, system: EnsureGeneric.system,
+                                                               timeout: max(1, deadline.timeIntervalSinceNow))
+            })
     }
 
     /// What `--ensure` touches, so a test can stand in for each.
@@ -142,6 +167,7 @@ enum HeadlessEnsure {
         var helpers: (Copy) -> Int? = { _ in nil }
         /// That window's own title-bar close button's AXPress; nil when it has none.
         var close: (Copy, UInt32) -> (() -> Bool)? = { _, _ in nil }
+        var generic: Generic? = nil
 
         static let live = Hands(
             trusted: { Permissions.accessibilityGranted },
@@ -156,7 +182,8 @@ enum HeadlessEnsure {
             wait: { Thread.sleep(forTimeInterval: $0) },
             idle: { LiveZoom.hidIdle() },
             helpers: { LiveZoom.helpers($0) },
-            close: { LiveZoom.close($0, $1) })
+            close: { LiveZoom.close($0, $1) },
+            generic: .live)
     }
 
     // MARK: - Pure pieces

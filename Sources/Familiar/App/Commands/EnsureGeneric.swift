@@ -199,6 +199,9 @@ enum EnsureGeneric {
 
     enum Answer: Equatable { case press(Int), needsText, giveUp, bad }
 
+    /// The system prompt of the one call: the answer is a choice, never an action.
+    static let system = "You choose at most one control in a Zoom window for a program that presses it. You cannot act yourself. Answer with exactly one JSON object and nothing else."
+
     static let textCap = 2048
     static let controlCap = 40
     static let labelCap = 80
