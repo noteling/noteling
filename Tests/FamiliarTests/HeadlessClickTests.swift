@@ -68,6 +68,25 @@ struct HeadlessClickTests {
         #expect(Self.prepare(sheet).exit == 7 && Self.prepare(sheet).reason == "sheet_open")
     }
 
+    @Test func zoomEndMeetingForAllAsksAndLeaveMeetingDoesNot() {
+        // #297: a real Zoom window will be in front of --click (North star); ending the meeting for all needs the name.
+        let frame = CGRect(x: 0, y: 0, width: 9, height: 9)
+        for name in ["End meeting for all", "End Meeting", "End for all"] {
+            let page = Self.shop([HeadlessReadTests.element("AXButton", name, frame)])
+            let r = Self.prepare(page, name: name)
+            #expect(r.ok && r.guard == "confirm", Comment(rawValue: name))
+            let tokens = (r.page_token!, r.hit_token!)
+            let refused = Self.fire(page, expect: tokens, name: name, named: "Leave Meeting")
+            #expect(refused.0.exit == 7 && refused.1 == nil, Comment(rawValue: name))
+        }
+        for name in ["Leave Meeting", "Extend"] {
+            let page = Self.shop([HeadlessReadTests.element("AXButton", name, frame)])
+            #expect(Self.prepare(page, name: name).guard == "safe", Comment(rawValue: name))
+        }
+        let send = Self.shop([HeadlessReadTests.element("AXButton", "Send", frame)])
+        #expect(Self.prepare(send, name: "Send").guard == "confirm")
+    }
+
     // MARK: - Fire
 
     func expect(_ page: PageSnapshot) -> (String, String) {
