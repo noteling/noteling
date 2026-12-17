@@ -87,7 +87,8 @@ enum HeadlessRead {
         /// "app_ambiguous" (exit 12) only: the pids of the copies a person could use, ascending; pass one as `--pid`.
         var pids: [Int32]?
         /// "app_ambiguous" and "pid_mismatch" only: false, nothing was pressed or typed. A caller tells a refusal by
-        /// `reason`, never by exit code alone (`--ensure` also exits 12, for `two_copies`, `state_unknown` and `state_changed`).
+        /// `reason`, never by exit code alone (`--ensure` also exits 12, for `two_copies`, `two_meetings`, `meeting_open`,
+        /// `no_baseline`, `baseline_stale`, `not_new`, `state_unknown` and `state_changed`).
         var pressed: Bool?
     }
 

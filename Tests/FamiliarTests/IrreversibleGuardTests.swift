@@ -128,6 +128,28 @@ struct IrreversibleGuardTests {
     }
 
     @Test
+    func zoomEndMeetingButtonsAsk() {
+        // #297: Zoom's "End meeting for all" ends the meeting for everyone and can't be undone; it was rated safe.
+        for title in ["End meeting for all", "End Meeting for All", "END MEETING", "End meeting", "End for all", "End for All",
+                      "End  meeting", "end-meeting", "end_for_all"] {
+            #expect(press(el(title: title)) == .confirm(title), Comment(rawValue: title))
+        }
+        #expect(press(el(description: "End meeting for all")) == .confirm("End meeting for all"))
+        #expect(press(el(title: "", value: "End meeting")) == .confirm("End meeting"))
+        #expect(press(el(domID: "end-meeting-btn")) == .confirm("end-meeting-btn"))
+        // Narrow phrases only: no bare "end" or "leave", and whole words, so these stay free.
+        for title in ["Leave Meeting", "Leave meeting", "Leave", "End", "Extend", "Extend meeting",
+                      "Weekend meetings", "End meetings", "Ending meeting", "Leave a review", "Backend for all", "Endorse"] {
+            #expect(press(el(title: title)) == .safe, Comment(rawValue: title))
+        }
+        #expect(press(el(title: "Send")) == .confirm("Send"))
+        // The phrases live in the guard, not in ConfirmWords: the pen's renamed-hint check shares that list.
+        for phrase in ["End meeting for all", "End meeting", "End for all"] {
+            #expect(!ConfirmWords.contains(phrase), Comment(rawValue: phrase))
+        }
+    }
+
+    @Test
     func hyphenJoinsPhraseWords() {
         // Rowan's #140 review (L1): kebab-case ids and hyphenated labels hid committing phrases.
         #expect(press(el(domID: "place-order")) == .confirm("place-order"))
