@@ -60,6 +60,8 @@ final class ActionLadder {
     // one look at the end of a batch.
     var verifyOverride: ((ActionVerifier.Expectation) async -> Verdict)?
     var clearOverride: (() async -> Bool)?
+    /// Tests plant find_on_screen result lines (query, firstID, limit); the walk itself needs a live Accessibility tree.
+    var collectOverride: ((String, Int, Int) -> [String])?
     var finalLook: (() async -> ToolResult)?
     /// Where do_steps writes its one line per batch (kinds and counts only); tests capture it.
     var logBatch: (String) -> Void = { Log.info($0) }
@@ -226,6 +228,7 @@ final class ActionLadder {
 
     /// Walks the target window for elements whose text contains `query`, giving each hit the next id from `firstID`.
     private func collectHits(_ query: String, firstID: Int, limit: Int) -> [String] {
+        if let collectOverride { return collectOverride(query, firstID, limit) }
         let q = query.lowercased()
         var lines: [String] = []
         var stack: [AXUIElement] = [target.axWindow]
