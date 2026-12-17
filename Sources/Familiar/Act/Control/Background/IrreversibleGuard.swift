@@ -153,6 +153,79 @@ enum IrreversibleGuard {
         el.isSecure ? .forbidden("a password field") : .safe
     }
 
+    // MARK: Return in a composer (#333, Quill ruling A + amendments 1-6)
+
+    /// Why a Return was refused in a field that has text, as the reason the session logs and counts. The message
+    /// box reason never names the address bar's way out, and the other way round.
+    static let composerReturnReason = "Return in a message box with text"
+    static let addressBarReturnReason = "Return in the address bar"
+
+    /// What the model reads after a refused Return: only Shift+Return (a new line), send_message (send) and open_url
+    /// (the address bar) are named.
+    static func composerReturnMessage(_ reason: String) -> String {
+        reason == addressBarReturnReason
+            ? "Not done: \(reason) was not pressed. To go to an address, use open_url."
+            : "Not done: \(reason) was not pressed, because it can send what is typed. To send, use send_message (it shows the person the message first). For a new line, use Shift+Return."
+    }
+
+    /// Pure. A focused, non-secure AXTextField or AXTextArea outside a sheet or dialog, where Return can send or
+    /// submit. AXSearchField is exempt (Return searches); AXComboBox isn't covered.
+    static func isComposer(_ el: ElementInfo, inSheetOrDialog: Bool) -> Bool {
+        guard let role = el.role, role == "AXTextField" || role == "AXTextArea" else { return false }
+        return !el.isSecure && !inSheetOrDialog
+    }
+
+    /// An unreadable value counts as text: the guard can't tell an empty composer from a full one.
+    private static func hasText(_ value: String?) -> Bool { value.map { !$0.isEmpty } ?? true }
+
+    /// The address bar by its accessibility name (Chrome: "Address and search bar"). Only picks the way out named
+    /// in the refusal; a Return there is refused like any other filled field.
+    static func isAddressBar(_ el: ElementInfo) -> Bool {
+        for text in [el.title, el.description] {
+            guard let t = text?.lowercased(), !t.isEmpty else { continue }
+            if t.contains("address and search") || t.contains("address bar") || t == "address" || t.contains("smart search field") { return true }
+        }
+        return false
+    }
+
+    /// Pure. Return / Enter / keypad Enter, alone or with any modifier other than exactly Shift (Cmd+Return,
+    /// Ctrl+Return, Option+Return, an unknown modifier). Shift+Return alone is a new line and is allowed.
+    static func isSendingReturn(_ combo: String) -> Bool {
+        let parts = combo.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard let key = parts.last, ["return", "enter", "kp_enter"].contains(key) else { return false }
+        var mods = Set<String>()
+        for m in parts.dropLast() {
+            switch m {
+            case "shift", "⇧": mods.insert("shift")
+            default: mods.insert(m)   // anything else (cmd, ctrl, option, an unknown token) keeps it a Return that can send
+            }
+        }
+        return mods != ["shift"]
+    }
+
+    /// Pure. classifyKey's forbidden combos first; then a Return that can send in a filled composer is forbidden with
+    /// `composerReturnReason` (or `addressBarReturnReason`). `focused` is nil when no text field of the target has focus.
+    static func classifyKey(_ combo: String, focused: ElementInfo?, inSheetOrDialog: Bool) -> Classification {
+        let plain = classifyKey(combo)
+        if case .forbidden = plain { return plain }
+        guard let f = focused, isComposer(f, inSheetOrDialog: inSheetOrDialog), isSendingReturn(combo), hasText(f.value) else { return plain }
+        return .forbidden(isAddressBar(f) ? addressBarReturnReason : composerReturnReason)
+    }
+
+    /// Pure. Text typed with posted key events: each "\n" / "\r" becomes a Return (`PidEvents.type`). Forbidden in a
+    /// composer when the field already has text or any newline has typed text before it. A password field keeps its
+    /// own reason. An Accessibility insert posts no Return, so `ActionLadder` may still insert newlines into an
+    /// AXTextArea that way (amendment 2).
+    static func classifyTypedReturn(_ text: String, into el: ElementInfo, inSheetOrDialog: Bool) -> Classification {
+        let plain = classifyType(into: el)
+        if case .forbidden = plain { return plain }
+        let isReturn: (Character) -> Bool = { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }
+        guard isComposer(el, inSheetOrDialog: inSheetOrDialog), let last = text.lastIndex(where: isReturn) else { return plain }
+        // Any Return with something typed before it (in the field or in this text) can send.
+        guard hasText(el.value) || text[..<last].contains(where: { !isReturn($0) }) else { return plain }
+        return .forbidden(isAddressBar(el) ? addressBarReturnReason : composerReturnReason)
+    }
+
     /// The human said yes to one press (or a few) of one control, for a little while.
     struct Confirmation: Equatable { var label: String; var expires: Date; var usesLeft: Int }
 
