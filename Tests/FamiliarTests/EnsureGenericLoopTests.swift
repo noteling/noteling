@@ -307,4 +307,70 @@ struct EnsureGenericLoopTests {
         #expect(L.Exit.neverDo.rawValue == 19)
         #expect(L.Limits() == L.Limits(presses: 4, wall: 60, calls: 16))
     }
+
+    // MARK: Quill event-a71fdd0d (b) one token per call, (c) a caller's own never-do
+
+    @Test
+    func theTokenIsSpentOnceJustBeforeTheFirstPress() {
+        let r = Rig()
+        r.turns = [Self.press("Got it"), Self.press("OK")]
+        r.readbacks = [.notYet("preflight"), .reached("recognized")]
+        var spentAt: [Int] = []
+        var h = r.hands()
+        h.spend = { spentAt.append(r.pressed.count); return true }
+        let o = L.run(bound: Self.zoom, hands: h)
+        #expect(o.exit == 0)
+        #expect(spentAt == [0])
+        #expect(o.spent)
+    }
+
+    @Test
+    func aUsedTokenStopsTheLoopBeforeAnyPress() {
+        let r = Rig()
+        r.turns = [Self.press("Got it")]
+        var h = r.hands()
+        h.spend = { false }
+        let o = L.run(bound: Self.zoom, hands: h)
+        #expect(o.exit == HeadlessClick.Exit.pageChanged.rawValue)
+        #expect(o.reason == "token_used")
+        #expect(r.pressed.isEmpty)
+        #expect(o.steps.map(\.pressed) == [nil])
+        #expect(!o.spent)
+    }
+
+    @Test
+    func noPressNoSpend() {
+        let r = Rig()
+        r.turns = [L.Turn(move: .giveUp, calls: 1)]
+        var spends = 0
+        var h = r.hands()
+        h.spend = { spends += 1; return true }
+        let o = L.run(bound: Self.zoom, hands: h)
+        #expect(o.exit == 16)
+        #expect(spends == 0 && !o.spent)
+    }
+
+    @Test(arguments: ["Join without Video", "Join Audio", "Join with Computer Audio"])
+    func recoversJoinRefusalIsNineteenWithNothingPressedOrSpent(_ label: String) {
+        let r = Rig()
+        r.turns = [Self.press(label)]
+        var spends = 0
+        var h = r.hands()
+        h.spend = { spends += 1; return true }
+        h.refuse = HeadlessEnsure.joins
+        let o = L.run(bound: Self.zoom, hands: h)
+        #expect(o.exit == 19)
+        #expect(o.reason == "never_do_refused")
+        #expect(r.pressed.isEmpty && spends == 0)
+    }
+
+    @Test
+    func withoutARefusalJoinIsAnOrdinaryPress() {
+        let r = Rig()
+        r.turns = [Self.press("Join without Video")]
+        r.readbacks = [.reached("recognized")]
+        let o = r.run()
+        #expect(o.exit == 0)
+        #expect(r.pressed == ["Join without Video"])
+    }
 }

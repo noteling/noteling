@@ -62,6 +62,9 @@ enum EnsureGeneric {
         var steps: [Step]
         /// Why it stopped, for 16 (`no_ax_controls`, `ambiguous_target`, `bad_answers`); nil otherwise.
         var detail: String? = nil
+        /// The call's one-use token was spent before the first press (Quill event-a71fdd0d (b)): a strict rerun after
+        /// cleared reuses that spend instead of spending again.
+        var spent = false
     }
 
     struct Hands {
@@ -74,6 +77,10 @@ enum EnsureGeneric {
         /// Presses the chosen control in the bound Zoom copy; true when the AXPress went through.
         var press: (IrreversibleGuard.ElementInfo) -> PressResult
         var readback: () -> Readback
+        /// Spends the call's one-use token; called once, just before the first press. False: it was used already.
+        var spend: () -> Bool = { true }
+        /// A caller's own never-do on top of the guard's (recover: anything that joins); true refuses with 19.
+        var refuse: (IrreversibleGuard.ElementInfo) -> Bool = { _ in false }
     }
 
     /// One on-screen window from CGWindowList, front to back: owner pid, layer and alpha only (never a title).
@@ -121,11 +128,12 @@ enum EnsureGeneric {
         var steps: [Step] = []
         var calls = 0
         var bad = 0
+        var spent = false
         func end(_ exit: Exit, _ reason: String, detail: String? = nil) -> Outcome {
-            Outcome(exit: exit.rawValue, reason: reason, steps: steps, detail: detail)
+            Outcome(exit: exit.rawValue, reason: reason, steps: steps, detail: detail, spent: spent)
         }
         func userActive() -> Outcome {
-            Outcome(exit: HeadlessClick.Exit.userActive.rawValue, reason: "user_active", steps: steps)
+            Outcome(exit: HeadlessClick.Exit.userActive.rawValue, reason: "user_active", steps: steps, spent: spent)
         }
         func overBounds() -> Bool { calls > limits.calls || hands.now() > deadline }
         while true {
@@ -157,11 +165,23 @@ enum EnsureGeneric {
                     steps.append(Step(pressed: nil, readback: nil, owner: before))
                     return end(.neverDo, "never_do_refused")
                 }
+                if hands.refuse(info) {
+                    steps.append(Step(pressed: nil, readback: nil, owner: before))
+                    return end(.neverDo, "never_do_refused")
+                }
                 if hands.userActive() { return userActive() }
                 let now = hands.frontOwner()
                 guard isBoundApp(now, bound: bound) else {
                     steps.append(Step(pressed: nil, readback: nil, owner: now))
                     return end(.needsPerson, "needs_person")
+                }
+                if !spent {
+                    // One token per call, whatever the path (Quill event-a71fdd0d (b)): spent before the first press.
+                    guard hands.spend() else {
+                        steps.append(Step(pressed: nil, readback: nil, owner: now))
+                        return Outcome(exit: HeadlessClick.Exit.pageChanged.rawValue, reason: "token_used", steps: steps)
+                    }
+                    spent = true
                 }
                 let result = hands.press(info)
                 if result == .ambiguous {

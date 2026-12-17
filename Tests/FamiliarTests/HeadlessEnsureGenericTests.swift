@@ -334,8 +334,10 @@ struct HeadlessEnsureGenericTests {
     }
 
     // Quill event-a71fdd0d (c): recover only exists to get out, so its loop never enters a meeting or audio: any label
-    // with "join" in it (any case) is 19 with nothing pressed and nothing spent.
-    @Test(arguments: ["Join without Video", "Join Audio", "Join with Computer Audio"])
+    // with "join" in it (any case) is 19 with nothing pressed and nothing spent. Of Quill's three labels only "Join
+    // without Video" can sit in a dialog the loop is shown: "Join with Computer Audio" makes the window the audio prompt
+    // and "Join Audio" is a meeting mark, both the strict path's. All three go through `joins` in the loop tests.
+    @Test(arguments: ["Join without Video", "join without video"])
     func recoversLoopRefusesAnyJoin(_ label: String) {
         let world = Self.recoverWorld(["Test Microphone", "Test Camera", label])
         world.onPress[label] = { w in w.windows.removeAll { $0.id == 78 } }
@@ -361,6 +363,13 @@ struct HeadlessEnsureGenericTests {
         #expect(code2 == HeadlessClick.Exit.pageChanged.rawValue)
         #expect(report2.reason == "token_used")
         #expect(world.pressed == ["Got it"])
+    }
+
+    @Test(arguments: ["Join without Video", "Join Audio", "Join with Computer Audio", "JOIN", "Rejoin"])
+    func joinsMatchesAnyJoinInTheLabelValueOrID(_ label: String) {
+        #expect(HeadlessEnsure.joins(IrreversibleGuard.ElementInfo(role: "AXButton", title: label)))
+        #expect(HeadlessEnsure.joins(IrreversibleGuard.ElementInfo(role: "AXButton", title: "Close", domID: label)))
+        #expect(!HeadlessEnsure.joins(IrreversibleGuard.ElementInfo(role: "AXButton", title: "Got it")))
     }
 
     @Test

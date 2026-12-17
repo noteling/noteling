@@ -306,7 +306,8 @@ enum HeadlessEnsure {
 
     /// #298 generic path: EnsureGeneric's loop over one Zoom copy with `--ensure`'s own hands. `pick` chooses the window
     /// shown to the model from the copy's windows (nil: no controls, no call); `readback` is the strict reread.
-    static func genericLoop(_ g: Generic, copy: Copy, hands: Hands, started: Date, goal: String,
+    static func genericLoop(_ g: Generic, copy: Copy, hands: Hands, started: Date, goal: String, key: String,
+                            refuse: @escaping (IrreversibleGuard.ElementInfo) -> Bool = { _ in false },
                             pick: @escaping ([Window]) -> Window?,
                             readback: @escaping ([Window]) -> EnsureGeneric.Readback) -> EnsureGeneric.Outcome {
         var target: UInt32?
@@ -330,8 +331,30 @@ enum HeadlessEnsure {
                 guard let id = target, let press = hands.press(copy, id, el) else { return .ambiguous }
                 return press() ? .pressed : .failed
             },
-            readback: { readback(hands.windows(copy)) })
+            readback: { readback(hands.windows(copy)) },
+            spend: { hands.spend(key) },
+            refuse: refuse)
         return EnsureGeneric.run(bound: EnsureGeneric.Owner(pid: copy.pid, bundle: g.bundle(copy)), limits: g.limits, hands: loop)
+    }
+
+    /// The strict rerun after the loop cleared: never a second loop, and the token the loop already spent counts as this
+    /// call's one spend (Quill event-a71fdd0d (b)), once. Any other token goes to the real spend.
+    static func strictAfterLoop(_ hands: Hands, spent: Bool, key: String) -> Hands {
+        var strict = hands
+        strict.generic = nil
+        guard spent else { return strict }
+        var reused = false
+        strict.spend = { k in
+            if k == key && !reused { reused = true; return true }
+            return hands.spend(k)
+        }
+        return strict
+    }
+
+    /// recover's own never-do on top of the guard's (Quill event-a71fdd0d (c)): recover only gets out, so its loop never
+    /// presses anything that would join a meeting or its audio.
+    static func joins(_ el: IrreversibleGuard.ElementInfo) -> Bool {
+        [el.label, el.value ?? "", el.domID ?? ""].contains { $0.range(of: "join", options: .caseInsensitive) != nil }
     }
 
     /// What the generic loop's model is told the call is for.
@@ -472,7 +495,7 @@ enum HeadlessEnsure {
         func generic() -> Int32? {
             guard let g = hands.generic, ask.state != .audio else { return nil }
             let known = parseBaseline(token, secret: secret)?.ids ?? []
-            let o = genericLoop(g, copy: copy, hands: hands, started: started, goal: genericGoal(ask.state),
+            let o = genericLoop(g, copy: copy, hands: hands, started: started, goal: genericGoal(ask.state), key: ask.key,
                                 // The blocker: a pre-join dialog, else a window neither a meeting nor there at the baseline.
                                 pick: { ws in ws.first(where: isPreflight) ?? ws.first(where: { !isMeeting($0) && !known.contains($0.id) }) ?? ws.first },
                                 readback: { ws in
@@ -483,8 +506,7 @@ enum HeadlessEnsure {
                 report.path = "generic"; report.steps = o.steps; report.detail = o.detail
                 return fail(o.exit, o.reason)
             }
-            var strict = hands
-            strict.generic = nil
+            let strict = strictAfterLoop(hands, spent: o.spent, key: ask.key)
             var printed = ""
             let code = run(args, hands: strict, stdin: { want }, print: { printed += $0 })
             guard var again = try? JSONDecoder().decode(Report.self, from: Data(printed.utf8)) else { say(printed); return code }
@@ -803,15 +825,15 @@ enum HeadlessEnsure {
         func generic(_ dialog: Window) -> Report? {
             guard let g = hands.generic else { return nil }
             let o = genericLoop(g, copy: copy, hands: hands, started: started,
-                                goal: "close this Zoom dialog, so the program can leave the meeting under it",
+                                goal: "close this Zoom dialog, so the program can leave the meeting under it", key: ask.key,
+                                refuse: joins,
                                 pick: { ws in ws.first { $0.id == dialog.id && isPreflight($0) } },
                                 readback: { ws in ws.contains(where: isPreflight) ? .notYet("preflight") : .reached("dialog_gone") })
             guard o.exit == EnsureGeneric.Exit.cleared.rawValue else {
                 report.path = "generic"; report.steps = o.steps; report.detail = o.detail
                 return fail(o.exit, o.reason, nil)
             }
-            var strict = hands
-            strict.generic = nil
+            let strict = strictAfterLoop(hands, spent: o.spent, key: ask.key)
             var again = recover(ask, copies: strict.copies(), secret: secret, hands: strict)
             again.path = "generic"; again.steps = o.steps
             return again
