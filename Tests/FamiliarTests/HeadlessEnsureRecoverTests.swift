@@ -75,12 +75,28 @@ struct HeadlessEnsureRecoverTests {
         #expect(world.pressed.isEmpty && world.spent.isEmpty)
     }
 
-    @Test func noMeetingWindowIsAlreadyLeftWithNothingSpent() {
+    @Test func noMeetingWindowIsNoMeetingNotLeft() {
+        // Quill 12-17 (#298 r7): "left" only on a readback that the meeting is gone, never because nothing was found.
         let world = T.World()
         _ = Self.baseline(world)
         let (code, report, _) = T.run(world, Self.recover)
-        #expect(code == 0 && report.ok && report.pressed == false && report.state_after == "left")
-        #expect(world.spent.isEmpty)
+        #expect(code == HeadlessRead.Exit.noWindow.rawValue && report.ok == false && report.reason == "no_meeting")
+        #expect(report.pressed == false && report.state_after == nil && report.state_before == nil)
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    @Test func aMeetingTheRecognizerMissesIsNeverReportedLeft() {
+        // #298 r7 on 0.10.49: a new meeting window was open (helpers running) but carried no mark the recognizer
+        // knows, so recover found no meeting and printed left with exit 0. It must say no_meeting and press nothing.
+        let world = T.World()
+        _ = Self.baseline(world)
+        world.windows.append(T.window(77, ["Participants", "Chat", "Share Screen"]))
+        world.clock = world.clock.addingTimeInterval(400)
+        Self.leaves(world)
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code != 0 && report.ok == false && report.state_after != "left")
+        #expect(code == HeadlessRead.Exit.noWindow.rawValue && report.reason == "no_meeting")
+        #expect(world.pressed.isEmpty && world.spent.isEmpty && world.windows.contains { $0.id == 77 })
     }
 
     @Test func endIsNeverPressed() {
