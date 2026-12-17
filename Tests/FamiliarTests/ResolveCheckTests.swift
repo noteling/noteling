@@ -82,6 +82,31 @@ struct ResolveCheckTests {
         #expect(ran.code != 0 && ran.n.resolves == 0 && ran.report.resolve_stage == nil && !ran.line.contains("resolve_"))
     }
 
+    /// A refusal with exactly one exact hit (the control is disabled): still not checked, since only a prepare
+    /// that succeeded is.
+    @Test func aRefusedPrepareWithOneExactHitIsNotChecked() {
+        let off = C.shop([HeadlessReadTests.element("AXButton", "Add to cart", CGRect(x: 0, y: 0, width: 9, height: 9),
+                                                    enabled: false)])
+        let ran = prepare(page: off)
+        #expect(ran.code != 0 && !ran.report.ok)
+        #expect(ran.n.resolves == 0 && ran.report.resolve_stage == nil && !ran.line.contains("resolve_"))
+    }
+
+    /// Only a point lookup miss carries the AXError; a status that comes with any other stage is dropped.
+    @Test(arguments: allStages.filter { $0 != .pointLookupMiss })
+    func onlyALookupMissCarriesAStatus(stage: LivePress.Stage) {
+        let ran = prepare { _ in .failed(stage, AXError.cannotComplete.rawValue) }
+        #expect(ran.report.resolve_stage == stage.rawValue)
+        #expect(ran.report.resolve_ax_status == nil && !ran.line.contains("resolve_ax_status"))
+    }
+
+    /// Two asks that differ only by the flag are different asks.
+    @Test func theFlagIsPartOfTheAsk() throws {
+        let t = ["--click", "Add to cart", "--prepare", "--json", "--token", C.key]
+        let with = try HeadlessClick.ask(t + ["--resolve-check"]).get(), without = try HeadlessClick.ask(t).get()
+        #expect(with != without)
+    }
+
     @Test func itGoesWithAPreparedNamedClickOnly() {
         let t = ["--json", "--token", C.key, "--resolve-check"]
         let tokens = C().expect(C.shop())
