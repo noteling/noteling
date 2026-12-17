@@ -32,7 +32,26 @@ enum IrreversibleGuard {
     private static let forbiddenSubroles: Set<String> = ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"]
     private static let forbiddenRoles: Set<String> = ["AXMenuBarItem", "AXMenuItem"]
 
-    private static func containsConfirmWord(_ s: String?) -> Bool { ConfirmWords.contains(s) }
+    /// Phrases that end a call for everyone (Zoom's "End meeting for all", #297). Kept out of `ConfirmWords` on purpose:
+    /// the pen's renamed-hint check shares that list, and these only matter for a press. Narrow phrases only, so
+    /// "Leave meeting", "Extend" and "Weekend meetings" stay free; matched like confirm words (whole words,
+    /// case-insensitive, whitespace, "_" or "-" between words).
+    static let endForAllPhrases: [String] = ["end meeting for all", "end for all", "end meeting"]
+
+    private static let endForAllRegex: NSRegularExpression = {
+        let alternatives = endForAllPhrases.map { phrase in
+            phrase.split(separator: " ").map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: "[\\s_-]+")
+        }
+        // A compile-time constant list, so a bad pattern is a programming error.
+        return try! NSRegularExpression(pattern: "(?<![\\p{L}\\p{M}\\p{N}])(?:" + alternatives.joined(separator: "|") + ")(?![\\p{L}\\p{M}\\p{N}])",
+                                        options: [.caseInsensitive])
+    }()
+
+    private static func containsConfirmWord(_ s: String?) -> Bool {
+        if ConfirmWords.contains(s) { return true }
+        guard let s, !s.isEmpty else { return false }
+        return endForAllRegex.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
+    }
 
     /// Pure. cmd+q, cmd+w, cmd+shift+w, cmd+option+w, cmd+h, cmd+m (any spelling/order of modifiers, case-insensitive) → forbidden; every other combo → safe.
     static func classifyKey(_ combo: String) -> Classification {
@@ -59,7 +78,7 @@ enum IrreversibleGuard {
     }
 
     /// Pure. Forbidden: subrole AXCloseButton/AXMinimizeButton/AXZoomButton/AXFullScreenButton, role AXMenuBarItem/AXMenuItem.
-    /// Confirm: label/value/domID matches a confirm word as a whole word (case-insensitive), or isDefaultButton inside a sheet,
+    /// Confirm: label/value/domID matches a confirm word or an end-for-all phrase as a whole word (case-insensitive), or isDefaultButton inside a sheet,
     /// or NoteAnchor.norm(label) equals a normalised `declared` entry, or `warningNoteLabels` contains it. Else safe.
     /// The confirm payload is the label the session should ask about (falls back to value, then domID, when the
     /// control has no label of its own).
