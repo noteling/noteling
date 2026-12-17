@@ -58,13 +58,16 @@ enum HeadlessEnsure {
     /// The Zoom profile (labels unverified).
     enum Zoom {
         static let bundle = "us.zoom.xos"
-        static let mute = "mute audio"
-        static let unmute = "unmute audio"
+        /// The mic control's labels, normalised. "mute my audio" / "unmute my audio": the live read of #335 r6 f3
+        /// (Zoom 12-17, "Mute my audio" seen; "Unmute my audio" by symmetry, unverified). "mute audio" / "unmute audio":
+        /// the earlier guess, kept.
+        static let mute: Set<String> = ["mute audio", "mute my audio"]
+        static let unmute: Set<String> = ["unmute audio", "unmute my audio"]
         static let leave = "leave"
         static let leaveConfirm = "leave meeting"
         static let joinAudio = "join audio"
         /// A window holding any of these is a meeting window.
-        static let marks: Set<String> = [mute, unmute, leave, leaveConfirm, joinAudio, "end meeting for all"]
+        static let marks: Set<String> = mute.union(unmute).union([leave, leaveConfirm, joinAudio, "end meeting for all"])
         static let numberPrefix = "meeting id"
         /// The audio-join prompt when Zoom shows it in a window of its own (labels unverified).
         static let promptJoin: Set<String> = ["join with computer audio", "join audio by computer"]
@@ -95,6 +98,9 @@ enum HeadlessEnsure {
         /// Which of `elements` is the window's AXDefaultButton (the one Return presses); nil when it has none or it
         /// couldn't be matched to exactly one read button.
         var defaultIndex: Int? = nil
+        /// The labels of the window's video tiles (AXTabGroup), read only to tell muted from unmuted when the toolbar is
+        /// hidden (#335 r6 f3 F2). Never shown, logged or reported: they hold participants' names.
+        var tiles: [String] = []
     }
 
     /// What a refusal that found no meeting window saw, in counts only: never a label, title or id.
@@ -134,6 +140,8 @@ enum HeadlessEnsure {
         var steps: [EnsureGeneric.Step]?
         /// Why the generic loop stopped at 16 (no_ax_controls, ambiguous_target, bad_answers).
         var detail: String?
+        /// What stopped the call that only a person can clear: `system_prompt` for an OS prompt in front (F3).
+        var blocker: String?
     }
 
     /// #298 generic path hands (Quill event-c8ef4d31): nil runs the strict path only, as every test that doesn't set it.
@@ -207,17 +215,57 @@ enum HeadlessEnsure {
     }
 
     /// The visible controls with this label: the only ones `--ensure` presses.
-    static func controls(_ w: Window, _ label: String) -> [PageElement] {
-        w.elements.filter { $0.kind != "text" && $0.visible && NoteAnchor.norm($0.label) == label }
+    static func controls(_ w: Window, _ labels: Set<String>) -> [PageElement] {
+        w.elements.filter { $0.kind != "text" && $0.visible && labelMatches($0.label, labels) }
     }
+    static func controls(_ w: Window, _ label: String) -> [PageElement] { controls(w, [label]) }
 
     /// The controls with this label whether shown or not: Zoom keeps its meeting toolbar in the tree while it hides it
     /// (assumed, #298 r6), so such a control says what the meeting is but is never pressed.
-    static func present(_ w: Window, _ label: String) -> [PageElement] {
-        w.elements.filter { $0.kind != "text" && NoteAnchor.norm($0.label) == label }
+    static func present(_ w: Window, _ labels: Set<String>) -> [PageElement] {
+        w.elements.filter { $0.kind != "text" && labelMatches($0.label, labels) }
+    }
+    static func present(_ w: Window, _ label: String) -> [PageElement] { present(w, [label]) }
+
+    /// A label matches a set when it is one of them, or one of them followed by " (": Zoom puts the shortcut after the
+    /// name ("Mute my audio (⇧⌘A)", #335 r6 f3 F1, Quill 12-17). A longer, different name ("mute my audio options") is
+    /// not a match.
+    static func labelMatches(_ label: String?, _ labels: Set<String>) -> Bool {
+        guard let l = NoteAnchor.norm(label) else { return false }
+        return labels.contains(l) || labels.contains { l.hasPrefix($0 + " (") }
     }
 
-    static func isMark(_ e: PageElement) -> Bool { e.kind != "text" && NoteAnchor.norm(e.label).map(Zoom.marks.contains) == true }
+    /// The audio-state suffixes of a video tile's label (#335 r6 f3 F2), normalised.
+    static let tileSuffixes: [(String, State)] = [(", computer audio muted", .muted), (", computer audio unmuted", .unmuted)]
+
+    /// Muted or unmuted from the window's tiles: only when exactly ONE tile ends with the suffix (Quill 12-17: other
+    /// participants' tiles can carry it too, and reading someone else's is worse than reading nothing). Read-only: never
+    /// a mark, never a press target.
+    static func tileAudio(_ w: Window) -> State? {
+        let read = w.tiles.compactMap { t -> State? in
+            guard let l = NoteAnchor.norm(t) else { return nil }
+            return tileSuffixes.first { l.hasSuffix($0.0) }?.1
+        }
+        return read.count == 1 ? read[0] : nil
+    }
+
+    /// The labels (title, else description) of the AXTabGroups under a window, breadth first within `maxNodes`: Zoom's
+    /// video tiles. The page reader skips that role, so this is the only read of them; the labels stay in memory.
+    static func tileLabels<N: PageNode>(_ window: N, maxNodes: Int = 1_500) -> [String] {
+        var queue = window.children, i = 0, out: [String] = []
+        while i < queue.count && i < maxNodes {
+            let node = queue[i]; i += 1
+            if node.string(kAXRoleAttribute) == "AXTabGroup",
+               let label = [node.string(kAXTitleAttribute), node.string(kAXDescriptionAttribute)]
+                .compactMap({ $0?.trimmingCharacters(in: .whitespacesAndNewlines) }).first(where: { !$0.isEmpty }) {
+                out.append(label)
+            }
+            queue.append(contentsOf: node.children)
+        }
+        return out
+    }
+
+    static func isMark(_ e: PageElement) -> Bool { e.kind != "text" && labelMatches(e.label, Zoom.marks) }
 
     /// A window holding a meeting mark, shown or hidden: a hidden toolbar doesn't make a meeting window anything else.
     static func isMeeting(_ w: Window) -> Bool { w.elements.contains(where: isMark) }
@@ -248,14 +296,17 @@ enum HeadlessEnsure {
     /// Muted or unmuted, read positively: one control for the other state and none for this one. Read from the visible
     /// controls; only when none of either is visible, from the hidden ones.
     static func audio(_ w: Window) -> State? {
-        func read(_ find: (Window, String) -> [PageElement]) -> State? {
+        func read(_ find: (Window, Set<String>) -> [PageElement]) -> State? {
             let mute = find(w, Zoom.mute).count, unmute = find(w, Zoom.unmute).count
             if unmute == 1 && mute == 0 { return .muted }
             if mute == 1 && unmute == 0 { return .unmuted }
             return nil
         }
         let shown = controls(w, Zoom.mute).count + controls(w, Zoom.unmute).count
-        return shown > 0 ? read(controls) : read(present)
+        if shown > 0 { return read(controls) }
+        // No mic control at all, shown or hidden (the toolbar hid and took its labels, #335 r6 f3): the one tile.
+        if present(w, Zoom.mute).isEmpty && present(w, Zoom.unmute).isEmpty { return tileAudio(w) }
+        return read(present)
     }
 
     /// Both a "join audio" and a mute/unmute control is unknown, never joined. `prompts` is how many audio-join prompt
@@ -562,7 +613,7 @@ enum HeadlessEnsure {
                                     return ws.contains(where: isMeeting) ? .reached("recognized") : .notYet("not_recognized")
                                 })
             guard o.exit == EnsureGeneric.Exit.cleared.rawValue else {
-                report.path = "generic"; report.steps = o.steps; report.detail = o.detail
+                report.path = "generic"; report.steps = o.steps; report.detail = o.detail; report.blocker = o.blocker
                 return fail(o.exit, o.reason)
             }
             let strict = strictAfterLoop(hands, spent: o.spent, key: ask.key)
@@ -579,7 +630,7 @@ enum HeadlessEnsure {
         var wins = hands.windows(copy)
         var meetings = wins.filter(isMeeting)
         seeing = { seen(copies: copies.count, wins, helpers: helpers(copies, hands)) }
-        enum Bound { case window(Window), failed(Int32, String), alreadyLeft, unrecognized, none }
+        enum Bound { case window(Window), failed(Int32, String), alreadyLeft, unrecognized(Window?), none }
         let slot = EnsureBindings.slot(token, secret: secret)
         let resolved = EnsureBindings.locked(hands.store) { () -> Bound in
             guard case .records(var records) = EnsureBindings.read(hands.store, secret: secret) else {
@@ -624,7 +675,11 @@ enum HeadlessEnsure {
             guard let w = wins.first(where: { $0.id == wid }), isMeeting(w) else {
                 // #298 r7: the bound window is still there but shows no mark the recognizer knows. That is no readback
                 // of anything, least of all of left (left = the bound window gone, Quill 12-16): keep the binding.
-                if wins.contains(where: { $0.id == wid }) && meetings.isEmpty { return .unrecognized }
+                if let w = wins.first(where: { $0.id == wid }), meetings.isEmpty {
+                    // The same window, unchanged and of the same meeting: its tiles may still say muted or unmuted (F2).
+                    let same = identity(w, secret: secret) == record.identity && number(w, record.number) == nil
+                    return .unrecognized(same ? w : nil)
+                }
                 if ask.state == .left && meetings.isEmpty {
                     records[slot]?.left = true
                     _ = EnsureBindings.write(records, to: hands.store, secret: secret)
@@ -663,9 +718,19 @@ enum HeadlessEnsure {
                 return generic(onlyNew: true) ?? fail(HeadlessRead.Exit.noWindow.rawValue, "not_recognized")
             }
             return fail(HeadlessRead.Exit.noWindow.rawValue, "no_meeting")
-        case .unrecognized?:
+        case .unrecognized(let same)?:
             report.seen = seen(copies: copies.count, wins, helpers: helpers(copies, hands))
             if ask.micOnly { return micOnlyRefused("not_recognized") }
+            // F2 (Quill 12-17): the bound window lost its toolbar labels, yet one tile says the computer audio is muted
+            // or unmuted. That is joined, read only: nothing pressed, no model call.
+            if let w = same, ask.state == .audio || ask.state == .audio_joined, !wins.contains(where: isPreflight),
+               case .joined(let state) = audioState(w, prompts: wins.filter { $0.id != w.id && isPrompt($0) }.count) {
+                report.binding = want == nil ? "token-only" : "verified number"
+                report.audio_state = AudioState.joined(state).name
+                report.ok = true; report.pressed = false
+                report.state_before = state.rawValue; report.state_after = state.rawValue
+                return out()
+            }
             if let code = generic() { return code }
             if wins.contains(where: isPreflight) { return fail(HeadlessRead.Exit.noWindow.rawValue, "preflight") }
             return fail(HeadlessRead.Exit.noWindow.rawValue, "not_recognized")
@@ -685,7 +750,7 @@ enum HeadlessEnsure {
         report.state_before = before?.rawValue
 
         // What to press first.
-        let label: String
+        let label: Set<String>
         switch ask.state {
         case .audio, .audio_joined:
             let read = audioState(bound, prompts: wins.filter { $0.id != bound.id && isPrompt($0) }.count)
@@ -700,16 +765,18 @@ enum HeadlessEnsure {
             }
             guard read == .notJoined else { return fail(Exit.ambiguous.rawValue, "state_unknown") }
             report.state_before = "not_joined"
-            label = Zoom.joinAudio
+            label = [Zoom.joinAudio]
         case .muted, .unmuted:
             guard let before else { return fail(Exit.ambiguous.rawValue, "state_unknown") }
             if before == ask.state {
                 report.ok = true; report.pressed = false; report.state_after = before.rawValue
                 return out()
             }
+            // Read from the tile only (no mic control, shown or hidden): never pressed through, as with a hidden one.
+            if present(bound, Zoom.mute.union(Zoom.unmute)).isEmpty { return fail(Exit.ambiguous.rawValue, "controls_hidden") }
             label = ask.state == .muted ? Zoom.mute : Zoom.unmute
         case .left:
-            label = Zoom.leave
+            label = [Zoom.leave]
         }
         let found = controls(bound, label)
         // Only a hidden copy is there (the toolbar auto-hidden): never pressed, and nothing moves the mouse to show it.
@@ -909,7 +976,7 @@ enum HeadlessEnsure {
                                 pick: { ws in ws.first { $0.id == dialog.id && isPreflight($0) } },
                                 readback: { ws in ws.contains(where: isPreflight) ? .notYet("preflight") : .reached("dialog_gone") })
             guard o.exit == EnsureGeneric.Exit.cleared.rawValue else {
-                report.path = "generic"; report.steps = o.steps; report.detail = o.detail
+                report.path = "generic"; report.steps = o.steps; report.detail = o.detail; report.blocker = o.blocker
                 return fail(o.exit, o.reason, nil)
             }
             let strict = strictAfterLoop(hands, spent: o.spent, key: ask.key)
@@ -1261,7 +1328,8 @@ enum LiveZoom {
                                          truncated: result.truncated, fullScreen: fullScreen(window),
                                          closable: closeButton(window) != nil,
                                          defaultIndex: defaultIndex(AX.element(window, kAXDefaultButtonAttribute).flatMap { AXPageNode(element: $0).frame },
-                                                                    in: result.elements))
+                                                                    in: result.elements),
+                                         tiles: HeadlessEnsure.tileLabels(node))
         }
     }
 

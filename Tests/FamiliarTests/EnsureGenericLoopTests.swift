@@ -116,8 +116,21 @@ struct EnsureGenericLoopTests {
         #expect(o.reason == "needs_person")
         #expect(r.pressed.isEmpty)
         #expect(r.turnsTaken == 0)
-        #expect(o.steps.last?.owner?.bundle == "com.apple.UserNotificationCenter")
-        #expect(o.steps.last?.pressed == nil)
+        // F3 (Quill 12-17): an OS prompt is a system_prompt blocker, never a step's owner.
+        #expect(o.blocker == "system_prompt")
+        #expect(o.steps.allSatisfy { $0.owner == nil })
+    }
+
+    @Test
+    func anotherOrdinaryAppInFrontIsNamedAsTheOwner() {
+        let r = Rig()
+        r.owners = [L.Owner(pid: 333, bundle: "com.example.other")]
+        r.turns = [Self.press("Allow")]
+        let o = r.run()
+        #expect(o.exit == 17 && o.reason == "needs_person")
+        #expect(o.blocker == nil)
+        #expect(o.steps.last?.owner?.bundle == "com.example.other")
+        #expect(r.pressed.isEmpty)
     }
 
     @Test
