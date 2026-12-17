@@ -22,6 +22,37 @@ enum RunningApp {
         return left.first?.pid
     }
 
+    /// What a headless `--app` command binds to (#281). Unlike `choose` it never picks between copies a person could
+    /// use: one of them may be the person's own, and a program must not send input there by guessing.
+    enum Pick: Equatable {
+        /// The one copy a person could use, or the copy `pid` named.
+        case one(pid_t)
+        /// No copy a person could use is running.
+        case none
+        /// More than one, with their pids in ascending order, so the caller can name one.
+        case ambiguous([pid_t])
+        /// `pid` isn't a copy of this app a person could use: another app's, gone, or background-only.
+        case pidMismatch
+    }
+
+    /// The copy `pid` names, else the only copy a person could use. Background-only copies never count.
+    static func pick(_ candidates: [Candidate], pid: pid_t?) -> Pick {
+        let left = candidates.filter { $0.policy != .prohibited }
+        if let pid { return left.contains { $0.pid == pid } ? .one(pid) : .pidMismatch }
+        switch left.count {
+        case 0: return .none
+        case 1: return .one(left[0].pid)
+        default: return .ambiguous(left.map(\.pid).sorted())
+        }
+    }
+
+    /// Every running process with this bundle id, as the system lists it (`pick` decides which may be used).
+    static func candidates(_ bundleID: String) -> [Candidate] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { !$0.isTerminated }
+            .map { Candidate(pid: $0.processIdentifier, policy: $0.activationPolicy) }
+    }
+
     /// The running copy of the app with this bundle id a person works in; nil when there is none.
     static func named(_ bundleID: String) -> NSRunningApplication? {
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)

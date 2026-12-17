@@ -23,6 +23,11 @@ enum ReadPageCommand {
         var wait: (TimeInterval) -> Void
         /// Reads a native app's focused window (an `--app` that isn't a browser). Nothing is held for it.
         var readWindow: (NSRunningApplication) -> PageSnapshot? = { PageReader.readWindow($0) }
+        /// Headless `--app` (#281): every process with the bundle id, for `RunningApp.pick`. Nil (a stand-in that lists
+        /// nothing) leaves the copy to `app`, as before #281; the live browser always lists.
+        var candidates: ((_ bundle: String) -> [RunningApp.Candidate])? = nil
+        /// The running copy with this pid, once `pick` has settled on it.
+        var copy: (pid_t) -> NSRunningApplication? = { NSRunningApplication(processIdentifier: $0) }
         /// The timing lines' clock and where they go (Timing): a test hands in its own.
         var now: () -> TimeInterval = Timing.now
         var note: (String) -> Void = Timing.line
@@ -42,7 +47,8 @@ enum ReadPageCommand {
             nudge: { app in onMain { BrowserAccessibility.nudge(app) } },
             read: { PageReader.read($0) },
             settle: { Timing.line("settle"); onMain { BrowserAccessibility.settle() } },
-            wait: { Thread.sleep(forTimeInterval: $0) })
+            wait: { Thread.sleep(forTimeInterval: $0) },
+            candidates: RunningApp.candidates)
     }
 
     /// The site, as the counts name it: never the host itself.

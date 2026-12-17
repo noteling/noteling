@@ -55,6 +55,15 @@ enum HeadlessClick {
         var submitted: Bool?
         /// `--click --fire` on a checkbox: its state read back after the press; left out when unknown or gone.
         var checked: Bool?
+        /// With `--app`: the pid of the copy this call bound to (#281).
+        var pid: Int32?
+        /// "app_ambiguous" (exit 12) only: the pids of the copies a person could use, ascending (#281).
+        var pids: [Int32]?
+    }
+
+    /// A `--pid` or `--app` refusal (HeadlessRead.pidArgument / bind) as this command's report.
+    static func refusal(_ r: HeadlessRead.Report) -> Report {
+        Report(ok: false, exit: r.exit, error: r.error, reason: r.reason, pressed: r.pressed, pids: r.pids)
     }
 
     // MARK: - Tokens
@@ -281,13 +290,23 @@ enum HeadlessClick {
     static func run(_ args: [String], hands: Hands = .live, print say: (String) -> Void = { print($0) }) -> Int32 {
         let browser = hands.browser
         defer { browser.settle() }
-        func out(_ report: Report) -> Int32 { say(json(report)); return report.exit }
+        var bound: pid_t?
+        func out(_ report: Report) -> Int32 {
+            var report = report
+            if report.pid == nil { report.pid = bound }
+            say(json(report)); return report.exit
+        }
         let ask: Ask
         switch Self.ask(args) {
         case .failure(let usage): return out(Report(ok: false, exit: HeadlessRead.Exit.usage.rawValue, error: usage.message))
         case .success(let a): ask = a
         }
         let app = HeadlessRead.value(after: "--app", in: args) ?? nil
+        let pid: pid_t?
+        switch HeadlessRead.pidArgument(args, app: app) {
+        case .refused(let r): return out(refusal(r))
+        case .pid(let given): pid = given
+        }
         let native = HeadlessRead.isNative(app)
         guard browser.trusted() else {
             return out(Report(ok: false, exit: HeadlessRead.Exit.noPermission.rawValue,
@@ -296,7 +315,11 @@ enum HeadlessClick {
         // A browser's page as ever; any other app's own focused window, with nothing held.
         let read: (NSRunningApplication) -> PageSnapshot? = native ? browser.readWindow : { browser.read($0) }
         let page: PageSnapshot?
-        let running = browser.app(app)
+        let running: NSRunningApplication?
+        switch HeadlessRead.bind(app: app, pid: pid, browser: browser) {
+        case .refused(let r): return out(refusal(r))
+        case .copy(let copy, let pid): running = copy; if app != nil { bound = pid }
+        }
         if let running { page = native ? read(running) : ReadPageCommand.read(running, with: browser) } else { page = nil }
         guard let running, let page else {
             if native {
@@ -499,13 +522,23 @@ extension HeadlessClick {
     static func runAt(_ args: [String], hands: Hands = .live, print say: (String) -> Void = { print($0) }) -> Int32 {
         let browser = hands.browser
         defer { browser.settle() }
-        func out(_ report: Report) -> Int32 { say(json(report)); return report.exit }
+        var bound: pid_t?
+        func out(_ report: Report) -> Int32 {
+            var report = report
+            if report.pid == nil { report.pid = bound }
+            say(json(report)); return report.exit
+        }
         let ask: Ask
         switch askAt(args) {
         case .failure(let usage): return out(Report(ok: false, exit: HeadlessRead.Exit.usage.rawValue, error: usage.message))
         case .success(let a): ask = a
         }
         let app = HeadlessRead.value(after: "--app", in: args) ?? nil
+        let pid: pid_t?
+        switch HeadlessRead.pidArgument(args, app: app) {
+        case .refused(let r): return out(refusal(r))
+        case .pid(let given): pid = given
+        }
         let native = HeadlessRead.isNative(app)
         guard browser.trusted() else {
             return out(Report(ok: false, exit: HeadlessRead.Exit.noPermission.rawValue,
@@ -517,7 +550,11 @@ extension HeadlessClick {
             if page?.scale == nil, let f = page?.windowFrame { page?.scale = hands.scale(f) }
             return page
         }
-        let running = browser.app(app)
+        let running: NSRunningApplication?
+        switch HeadlessRead.bind(app: app, pid: pid, browser: browser) {
+        case .refused(let r): return out(refusal(r))
+        case .copy(let copy, let pid): running = copy; if app != nil { bound = pid }
+        }
         guard let running, let page = read(running, first: true) else {
             if native {
                 return out(Report(ok: false, exit: HeadlessRead.Exit.noWindow.rawValue,
