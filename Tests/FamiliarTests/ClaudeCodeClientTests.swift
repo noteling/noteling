@@ -957,4 +957,22 @@ struct ClaudeCodeOneShotTests {
         config.claudePath = "/nonexistent/claude-\(UUID().uuidString)"
         #expect(ClaudeCodeClient(config: config).oneShot(prompt: "p", system: "s", timeout: 2) == nil)
     }
+
+    @Test
+    func theCallIsInTheChildRegistryWhileItRuns() async throws {
+        let fixture = try FakeClaude(script: "time.sleep(2)\nprint('{\"give_up\": true}')")
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        let call = Task.detached { client.oneShot(prompt: "p", system: "s", timeout: 10) }
+        var pid: pid_t?
+        for _ in 0..<60 where pid == nil {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            pid = (try? fixture.capture())?["pid"].flatMap { ($0 as? NSNumber)?.int32Value }
+        }
+        let running = try #require(pid)
+        // #320: the app's quit stops it too (CLIChildren.stopAll), so it must be registered while it runs.
+        #expect(CLIChildRegistry.shared.tracks(pid: running))
+        #expect(await call.value == "{\"give_up\": true}")
+        #expect(!CLIChildRegistry.shared.tracks(pid: running))
+    }
 }

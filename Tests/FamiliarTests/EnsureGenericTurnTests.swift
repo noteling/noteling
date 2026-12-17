@@ -204,4 +204,10 @@ struct EnsureGenericTurnTests {
         let json = String(decoding: try! JSONEncoder().encode(o.steps), as: UTF8.self)
         #expect(!json.contains("Ada"))
     }
+
+    @Test
+    func aBooleanPressIsBad() {
+        #expect(L.parse("{\"press\": true}", count: 3) == .bad)
+        #expect(L.parse("{\"press\": false}", count: 3) == .bad)
+    }
 }

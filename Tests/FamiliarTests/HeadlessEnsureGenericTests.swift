@@ -443,4 +443,52 @@ struct HeadlessEnsureGenericTests {
         #expect(LiveZoom.defaultIndex(CGRect(x: 200, y: 0, width: 60, height: 30), in: els) == nil)   // not a button
         #expect(LiveZoom.defaultIndex(CGRect(x: 0, y: 0, width: 60, height: 30), in: [el("AXButton", 0), el("AXButton", 1)]) == nil)
     }
+
+    @Test
+    func recoversRerunAfterTheLoopNeverLoopsAgain() {
+        // The loop clears one unknown dialog and its readback sees it gone; then another unknown dialog shows up before
+        // the strict rerun reads. The rerun refuses it as no_dismiss: never a second loop, never a second model call.
+        let world = Self.recoverWorld(["Test Microphone", "Test Camera", "Got it"])
+        var pressedAt: Int?
+        var reads = 0
+        world.onPress["Got it"] = { w in w.windows.removeAll { $0.id == 78 }; pressedAt = reads }
+        let model = Model(); model.answers = ["{\"press\": 3}", "{\"press\": 3}"]
+        var h = Self.hands(world, model)
+        let windows = h.windows
+        h.windows = { copy in
+            reads += 1
+            if let at = pressedAt, reads == at + 2, !world.windows.contains(where: { $0.id == 79 }) {
+                world.windows.append(T.window(79, ["Test Microphone", "Test Camera", "Okay then"]))
+            }
+            return windows(copy)
+        }
+        let (code, report, _) = Self.run(h, R.recover)
+        #expect(model.asked == 1)
+        #expect(code == HeadlessRead.Exit.notFound.rawValue)
+        #expect(report.reason == "no_dismiss")
+        #expect(world.pressed == ["Got it"])
+    }
+
+    @Test
+    func aControlGoneAtPressTimeIsAmbiguousTargetAndNotPressed() {
+        let (world, b) = T.joined(muted: false)
+        world.windows.append(Self.dialog(["Test Microphone", "Got it"]))
+        T.mutes(world)
+        let model = Model(); model.answers = ["{\"press\": 2}", "{\"press\": 2}"]
+        var h = Self.hands(world, model)
+        var owners = 0
+        h.generic?.frontOwner = {
+            owners += 1
+            // Checked before the turn and again just before the press: the control goes in between.
+            if owners == 2, let i = world.windows.firstIndex(where: { $0.id == 90 }) {
+                world.windows[i].elements.removeAll { $0.label == "Got it" }
+            }
+            return Self.zoom
+        }
+        let (code, report, _) = Self.run(h, T.args("muted", baseline: b))
+        #expect(code == 16)
+        #expect(report.detail == "ambiguous_target")
+        #expect(world.pressed.isEmpty)
+        #expect(model.asked == 1)
+    }
 }
