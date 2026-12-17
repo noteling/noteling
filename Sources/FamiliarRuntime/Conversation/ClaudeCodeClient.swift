@@ -195,12 +195,20 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
                         continue
                     }
                     let identifier = request.deletingPathExtension().lastPathComponent
+                    let failed = latchedBy != nil && binding.toolset == "computer"
+                    let invalid = !Self.validComputerArguments(arguments, for: binding)
+                    if !failed && !invalid && toolCalls >= maxToolRounds {
+                        // #319: Claude Code's --max-turns did not hold a turn to the cap (81 calls against 40), so
+                        // Noteling counts for itself. The call over the cap doesn't run and isn't kept: the history
+                        // holds only the steps that ran, each with its result, so the turn can be kept going.
+                        endKind = .toolLimit
+                        Self.stop(process)
+                        throw ConversationCut(ended: ended(), message: "I used up my \(maxToolRounds) steps before finishing, so I stopped here.")
+                    }
                     var use: [String: Any] = ["type": "tool_use", "id": identifier, "name": binding.originalName, "input": arguments]
                     if let toolset = binding.toolset { use["toolset_name"] = toolset }
                     messages.append(["role": "assistant", "content": [use]])
                     let resultBox = CLIToolResultBox()
-                    let failed = latchedBy != nil && binding.toolset == "computer"
-                    let invalid = !Self.validComputerArguments(arguments, for: binding)
                     if !failed && !invalid { toolCalls += 1 }
                     onStatus("Running \(binding.originalName.replacingOccurrences(of: "__", with: "/"))…")
                     let task = Task {
