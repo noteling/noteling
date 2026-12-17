@@ -52,6 +52,8 @@ enum HeadlessEnsure {
         /// A window holding any of these is a meeting window.
         static let marks: Set<String> = [mute, unmute, leave, leaveConfirm, joinAudio, "end meeting for all"]
         static let numberPrefix = "meeting id"
+        /// The audio-join prompt when Zoom shows it in a window of its own (labels unverified).
+        static let promptJoin: Set<String> = ["join with computer audio", "join audio by computer"]
     }
 
     struct Copy: Equatable { var pid: Int32; var started: Double }
@@ -64,6 +66,18 @@ enum HeadlessEnsure {
         var subrole: String?
         var identifier: String?
         var elements: [PageElement]
+        /// The read of this window ran out of budget before the whole window was read.
+        var truncated = false
+    }
+
+    /// What a refusal that found no meeting window saw, in counts only: never a label, title or id.
+    struct Seen: Codable, Equatable {
+        var copies: Int
+        var windows: Int
+        var truncated: Int
+        var marks_visible: Int
+        var marks_hidden: Int
+        var prompt_windows: Int
     }
 
     struct Report: Codable, Equatable {
@@ -80,6 +94,8 @@ enum HeadlessEnsure {
         var binding: String?
         /// Only from `--ensure baseline`: no other call prints a token.
         var baseline: String?
+        /// Only on a refusal that found no meeting window.
+        var seen: Seen?
     }
 
     /// What `--ensure` touches, so a test can stand in for each.
@@ -121,29 +137,61 @@ enum HeadlessEnsure {
         return words.contains("end") && (words.contains("all") || words.contains("meeting"))
     }
 
+    /// The visible controls with this label: the only ones `--ensure` presses.
     static func controls(_ w: Window, _ label: String) -> [PageElement] {
         w.elements.filter { $0.kind != "text" && $0.visible && NoteAnchor.norm($0.label) == label }
     }
 
-    static func isMeeting(_ w: Window) -> Bool {
-        w.elements.contains { $0.kind != "text" && $0.visible && NoteAnchor.norm($0.label).map(Zoom.marks.contains) == true }
+    /// The controls with this label whether shown or not: Zoom keeps its meeting toolbar in the tree while it hides it
+    /// (assumed, #298 r6), so such a control says what the meeting is but is never pressed.
+    static func present(_ w: Window, _ label: String) -> [PageElement] {
+        w.elements.filter { $0.kind != "text" && NoteAnchor.norm($0.label) == label }
     }
 
-    /// Muted or unmuted, read positively: one control for the other state and none for this one.
+    static func isMark(_ e: PageElement) -> Bool { e.kind != "text" && NoteAnchor.norm(e.label).map(Zoom.marks.contains) == true }
+
+    /// A window holding a meeting mark, shown or hidden: a hidden toolbar doesn't make a meeting window anything else.
+    static func isMeeting(_ w: Window) -> Bool { w.elements.contains(where: isMark) }
+
+    /// The audio-join prompt in a window of its own: a visible, enabled prompt control and no meeting mark.
+    static func isPrompt(_ w: Window) -> Bool {
+        !isMeeting(w) && w.elements.contains { $0.kind != "text" && $0.visible && $0.enabled
+            && NoteAnchor.norm($0.label).map(Zoom.promptJoin.contains) == true }
+    }
+
+    /// Muted or unmuted, read positively: one control for the other state and none for this one. Read from the visible
+    /// controls; only when none of either is visible, from the hidden ones.
     static func audio(_ w: Window) -> State? {
-        let mute = controls(w, Zoom.mute).count, unmute = controls(w, Zoom.unmute).count
-        if unmute == 1 && mute == 0 { return .muted }
-        if mute == 1 && unmute == 0 { return .unmuted }
-        return nil
+        func read(_ find: (Window, String) -> [PageElement]) -> State? {
+            let mute = find(w, Zoom.mute).count, unmute = find(w, Zoom.unmute).count
+            if unmute == 1 && mute == 0 { return .muted }
+            if mute == 1 && unmute == 0 { return .unmuted }
+            return nil
+        }
+        let shown = controls(w, Zoom.mute).count + controls(w, Zoom.unmute).count
+        return shown > 0 ? read(controls) : read(present)
     }
 
-    /// Both a "join audio" and a mute/unmute control is unknown, never joined.
-    static func audioState(_ w: Window) -> AudioState {
+    /// Both a "join audio" and a mute/unmute control is unknown, never joined. `prompts` is how many audio-join prompt
+    /// windows the copy shows besides `w`: one, with neither a "join audio" nor a mute/unmute control in `w`, is not
+    /// joined; a prompt next to a joined read is unknown.
+    static func audioState(_ w: Window, prompts: Int = 0) -> AudioState {
         let join = controls(w, Zoom.joinAudio)
+        let mutes = present(w, Zoom.mute).count + present(w, Zoom.unmute).count
+        if prompts > 0 {
+            return prompts == 1 && join.isEmpty && mutes == 0 ? .notJoined : .unknown
+        }
         if join.isEmpty, let state = audio(w) { return .joined(state) }
-        let mutes = controls(w, Zoom.mute).count + controls(w, Zoom.unmute).count
         if mutes == 0, join.count == 1, join[0].enabled { return .notJoined }
         return .unknown
+    }
+
+    /// The counts a no-meeting refusal reports.
+    static func seen(copies: Int, _ wins: [Window]) -> Seen {
+        let marks = wins.flatMap { $0.elements.filter(isMark) }
+        return Seen(copies: copies, windows: wins.count, truncated: wins.filter(\.truncated).count,
+                    marks_visible: marks.filter(\.visible).count, marks_hidden: marks.filter { !$0.visible }.count,
+                    prompt_windows: wins.filter(isPrompt).count)
     }
 
     static func digits(_ s: String?) -> String { String((s ?? "").filter(\.isASCII).filter(\.isNumber)) }
@@ -252,7 +300,7 @@ enum HeadlessEnsure {
 
         if ask.baseline {
             let all = copies.flatMap { hands.windows($0) }
-            if all.contains(where: isMeeting) { return fail(Exit.ambiguous.rawValue, "meeting_open") }
+            if all.contains(where: { isMeeting($0) || isPrompt($0) }) { return fail(Exit.ambiguous.rawValue, "meeting_open") }
             let at = hands.now()
             let token = baselineToken(at, copies: copies, ids: all.map(\.id), secret: secret)
             let saved = EnsureBindings.locked(hands.store) { () -> Bool in
@@ -285,7 +333,7 @@ enum HeadlessEnsure {
         // calls can't both make the first bind.
         var wins = hands.windows(copy)
         var meetings = wins.filter(isMeeting)
-        enum Bound { case window(Window), failed(Int32, String), alreadyLeft }
+        enum Bound { case window(Window), failed(Int32, String), alreadyLeft, none }
         let slot = EnsureBindings.slot(token, secret: secret)
         let resolved = EnsureBindings.locked(hands.store) { () -> Bound in
             guard case .records(var records) = EnsureBindings.read(hands.store, secret: secret) else {
@@ -304,7 +352,7 @@ enum HeadlessEnsure {
                 // The first bind of an unbound B: only here does the baseline's age count.
                 let age = started.timeIntervalSince1970 - base.at
                 guard age >= 0, age <= baselineFresh else { return .failed(Exit.ambiguous.rawValue, "baseline_stale") }
-                guard !meetings.isEmpty else { return .failed(HeadlessRead.Exit.noWindow.rawValue, "no_meeting") }
+                guard !meetings.isEmpty else { return .none }
                 guard meetings.count == 1, let w = meetings.first else { return .failed(Exit.ambiguous.rawValue, "two_meetings") }
                 guard !base.ids.contains(w.id) else { return .failed(Exit.ambiguous.rawValue, "not_new") }
                 if let bad = number(w, nil) { return bad }
@@ -340,6 +388,16 @@ enum HeadlessEnsure {
         switch resolved {
         case nil: return fail(HeadlessRead.Exit.usage.rawValue, "no_store", error: "Noteling's ensure binding file can't be locked.")
         case .failed(let exit, let reason)?: return fail(exit, reason)
+        case .none?:
+            // No meeting window: say what was seen, in counts, and what it most likely was.
+            let new = wins.filter { w in parseBaseline(token, secret: secret).map { !$0.ids.contains(w.id) } ?? true }
+            report.seen = seen(copies: copies.count, wins)
+            if new.filter(isPrompt).count == 1 {
+                report.audio_state = AudioState.notJoined.name
+                return fail(HeadlessRead.Exit.noWindow.rawValue, "audio_prompt_only")
+            }
+            if new.contains(where: \.truncated) { return fail(HeadlessRead.Exit.noWindow.rawValue, "read_truncated") }
+            return fail(HeadlessRead.Exit.noWindow.rawValue, "no_meeting")
         case .alreadyLeft?:
             report.ok = true; report.pressed = false; report.state_before = "left"; report.state_after = "left"
             return out()
@@ -353,7 +411,7 @@ enum HeadlessEnsure {
         let label: String
         switch ask.state {
         case .audio, .audio_joined:
-            let read = audioState(bound)
+            let read = audioState(bound, prompts: wins.filter { $0.id != bound.id && isPrompt($0) }.count)
             report.audio_state = read.name
             if case .joined(let state) = read {
                 report.ok = true; report.pressed = false; report.state_after = state.rawValue
@@ -377,6 +435,8 @@ enum HeadlessEnsure {
             label = Zoom.leave
         }
         let found = controls(bound, label)
+        // Only a hidden copy is there (the toolbar auto-hidden): never pressed, and nothing moves the mouse to show it.
+        if found.isEmpty, present(bound, label).count == 1 { return fail(Exit.ambiguous.rawValue, "controls_hidden") }
         guard !found.isEmpty else { return fail(HeadlessRead.Exit.notFound.rawValue, "no_control") }
         guard found.count == 1, let control = found.first else { return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "not_unique") }
         guard control.enabled else { return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "disabled") }
@@ -611,7 +671,8 @@ enum LiveZoom {
             guard let result = held.result else { return nil }
             return HeadlessEnsure.Window(id: id, pid: copy.pid, role: AX.string(window, kAXRoleAttribute) ?? "",
                                          subrole: AX.string(window, kAXSubroleAttribute),
-                                         identifier: AX.string(window, kAXIdentifierAttribute), elements: result.elements)
+                                         identifier: AX.string(window, kAXIdentifierAttribute), elements: result.elements,
+                                         truncated: result.truncated)
         }
     }
 
