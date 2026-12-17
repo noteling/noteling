@@ -463,8 +463,11 @@ enum HeadlessEnsure {
             say((try? encoder.encode(report)).flatMap { String(data: $0, encoding: .utf8) } ?? "{\"ok\":false,\"exit\":2}")
             return report.exit
         }
+        // #347: once the call has looked at the windows, every refusal reports what it saw, in counts (Quill 19:12Z 12-17).
+        var seeing: (() -> Seen)?
         func fail(_ exit: Int32, _ reason: String?, error: String? = nil) -> Int32 {
             report.ok = false; report.exit = exit; report.reason = reason; report.error = error
+            if report.seen == nil, let seeing { report.seen = seeing() }
             return out()
         }
         let ask: Ask
@@ -538,13 +541,22 @@ enum HeadlessEnsure {
         // #298 generic path (Quill scope r2, event-c8ef4d31): on not_recognized or a dialog with no known route, look →
         // one press → strict reread (EnsureGeneric). Only the strict path presses the asked control: on cleared it runs
         // once more, without the loop. nil when the loop doesn't apply (no generic hands, or the read-only `audio`).
-        func generic() -> Int32? {
+        // `onlyNew` (#347, the unbound miss): the model is shown only the one window new against B that is no meeting,
+        // never a baseline window (Zoom's home window) and no `ws.first` fallback; two or more such windows show nothing.
+        func generic(onlyNew: Bool = false) -> Int32? {
             guard let g = hands.generic, ask.state != .audio, !ask.micOnly else { return nil }
             let known = parseBaseline(token, secret: secret)?.ids ?? []
+            func newOne(_ ws: [Window]) -> Window? {
+                let fresh = ws.filter { !isMeeting($0) && !known.contains($0.id) }
+                return fresh.count == 1 ? fresh.first : nil
+            }
             let o = genericLoop(g, copy: copy, hands: hands, started: started, goal: genericGoal(ask.state), key: ask.key,
                                 refuse: ensureRefuse(ask.state),
                                 // The blocker: a pre-join dialog, else a window neither a meeting nor there at the baseline.
-                                pick: { ws in ws.first(where: isPreflight) ?? ws.first(where: { !isMeeting($0) && !known.contains($0.id) }) ?? ws.first },
+                                pick: { ws in
+                                    if onlyNew { return newOne(ws) }
+                                    return ws.first(where: isPreflight) ?? ws.first(where: { !isMeeting($0) && !known.contains($0.id) }) ?? ws.first
+                                },
                                 readback: { ws in
                                     if ws.contains(where: isPreflight) { return .notYet("preflight") }
                                     return ws.contains(where: isMeeting) ? .reached("recognized") : .notYet("not_recognized")
@@ -566,6 +578,7 @@ enum HeadlessEnsure {
         // calls can't both make the first bind.
         var wins = hands.windows(copy)
         var meetings = wins.filter(isMeeting)
+        seeing = { seen(copies: copies.count, wins, helpers: helpers(copies, hands)) }
         enum Bound { case window(Window), failed(Int32, String), alreadyLeft, unrecognized, none }
         let slot = EnsureBindings.slot(token, secret: secret)
         let resolved = EnsureBindings.locked(hands.store) { () -> Bound in
@@ -639,6 +652,16 @@ enum HeadlessEnsure {
                 return fail(HeadlessRead.Exit.noWindow.rawValue, "audio_prompt_only")
             }
             if new.contains(where: \.truncated) { return fail(HeadlessRead.Exit.noWindow.rawValue, "read_truncated") }
+            // #347 (the #335 f2 miss; Quill 19:12Z 12-17): the meeting helpers are up and a window is new against B, yet
+            // none is recognized. Exactly one new window: not_recognized, and the generic path looks at that window
+            // only. Two or more (a cold start: the home window and a panel are both new): refuse, nothing pressed. No
+            // helpers (or unreadable): Zoom has no meeting in progress, so still no_meeting.
+            if (report.seen?.helpers ?? 0) > 0, !new.isEmpty {
+                guard new.count == 1, let only = new.first, !isPrompt(only) else {
+                    return fail(HeadlessRead.Exit.noWindow.rawValue, "not_recognized")
+                }
+                return generic(onlyNew: true) ?? fail(HeadlessRead.Exit.noWindow.rawValue, "not_recognized")
+            }
             return fail(HeadlessRead.Exit.noWindow.rawValue, "no_meeting")
         case .unrecognized?:
             report.seen = seen(copies: copies.count, wins, helpers: helpers(copies, hands))
