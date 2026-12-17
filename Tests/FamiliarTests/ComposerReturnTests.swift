@@ -140,6 +140,28 @@ struct ComposerReturnLadderTests {
         }
     }
 
+    @Test
+    func aFilledBoxFocusedInAnotherWindowOfTheAppIsGuardedToo() async {
+        let f = Fixture(role: "AXTextArea", value: "hello", belongsToTarget: false)
+        let result = await f.ladder.run("key", ["text": "return"])
+        #expect(result.isError)
+        #expect(f.keys.isEmpty)
+        #expect(f.refusals.count == 1)
+    }
+
+    @Test
+    func aBoxThatFillsWhileWaitingForThePersonIsCheckedAgainBeforeTheKey() async {
+        let f = Fixture(role: "AXTextArea", value: "")
+        f.ladder.clearOverride = { [unowned f] in
+            f.value = "typed meanwhile"
+            return true
+        }
+        let result = await f.ladder.run("key", ["text": "return"])
+        #expect(result.isError)
+        #expect(f.keys.isEmpty)
+        #expect(f.refusals.count == 1)
+    }
+
     @Test(arguments: [true, false])
     func typingANewlineIntoAFilledTextFieldIsRefusedBeforeAnyInput(asksFirst: Bool) async {
         let f = Fixture(role: "AXTextField", value: "hello")
@@ -188,19 +210,21 @@ struct ComposerReturnLadderTests {
         var typed: [String] = []
         var refusals: [String] = []
         var logged: [String] = []
+        var value: String?
 
-        init(role: String, value: String?, inSheetOrDialog: Bool = false) {
+        init(role: String, value: String?, inSheetOrDialog: Bool = false, belongsToTarget: Bool = true) {
+            self.value = value
             let element = self.element
             let target = TargetWindow(pid: -23466, bundleID: "test.composer", appName: "Fixture", cgWindowID: 0,
                                       axApp: element, axWindow: element, toolkit: .appKit, backingScale: 1,
                                       scWindow: nil, frameCG: CGRect(x: 0, y: 0, width: 640, height: 480), title: "Fixture")
             ladder = ActionLadder(target: target, maxLongEdge: 640)
             ladder.refreshWindow = { _ in true }
-            let info = IrreversibleGuard.ElementInfo(role: role, value: value)
-            ladder.readTypingFocus = {
-                ActionLadder.TypingFocus(element: element, info: info, belongsToTarget: true, inSheetOrDialog: inSheetOrDialog)
+            ladder.readTypingFocus = { [unowned self] in
+                ActionLadder.TypingFocus(element: element, info: IrreversibleGuard.ElementInfo(role: role, value: self.value),
+                                         belongsToTarget: belongsToTarget, inSheetOrDialog: inSheetOrDialog)
             }
-            ladder.readPressInfo = { _ in info }
+            ladder.readPressInfo = { [unowned self] _ in IrreversibleGuard.ElementInfo(role: role, value: self.value) }
             ladder.makeMainForTyping = { _ in true }
             ladder.captureTypingState = { _ in AXSnapshot() }
             ladder.capturePressState = { _ in AXSnapshot() }

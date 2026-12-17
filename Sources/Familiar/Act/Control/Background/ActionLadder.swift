@@ -595,6 +595,15 @@ final class ActionLadder {
         }
     }
 
+    /// #333: the refusal for a Return that can send in the focused, filled message box; nil when the key may go.
+    private func composerReturnRefusal(_ combo: String) -> ToolResult? {
+        let focus = typingFocus()
+        guard case .forbidden(let why) = IrreversibleGuard.classifyKey(combo, focused: focus?.info, inSheetOrDialog: focus?.inSheetOrDialog ?? false),
+              why == IrreversibleGuard.composerReturnReason || why == IrreversibleGuard.addressBarReturnReason else { return nil }
+        onRefused?(TaskHandback.refusal(forbidden: why))
+        return .text(IrreversibleGuard.composerReturnMessage(why), isError: true)
+    }
+
     private func typingFocus() -> TypingFocus? {
         if let readTypingFocus { return readTypingFocus() }
         guard let field = focusedElement() else { return nil }
@@ -640,13 +649,10 @@ final class ActionLadder {
             return .text("Not done: \(why). Noteling never does that in the background.", isError: true)
         }
         // #333: Return (or Cmd/Ctrl+Return) in a filled message box sends it; that goes through send_message, which
-        // asks. Refused in ask-first and smooth alike, before any key is posted.
+        // asks. Refused in ask-first and smooth alike, before any key is posted. Any focused field of the app counts,
+        // not only the target window's: the key goes to whichever has focus.
+        if let refused = composerReturnRefusal(combo) { return refused }
         let focus = typingFocus().flatMap { $0.belongsToTarget ? $0 : nil }
-        if case .forbidden(let why) = IrreversibleGuard.classifyKey(combo, focused: focus?.info, inSheetOrDialog: focus?.inSheetOrDialog ?? false),
-           why == IrreversibleGuard.composerReturnReason || why == IrreversibleGuard.addressBarReturnReason {
-            onRefused?(TaskHandback.refusal(forbidden: why))
-            return .text(IrreversibleGuard.composerReturnMessage(why), isError: true)
-        }
         caption(hold == nil ? "Pressing \(combo)" : "Holding \(combo)")
         guard let (code, flags) = ComputerController.parseCombo(combo) else {
             if combo.count == 1 { return await type(combo, verdict: report) }
@@ -657,6 +663,8 @@ final class ActionLadder {
         if target.isMinimized { return .text("Not done: the window is minimized, so keystrokes are dropped. I can press buttons and set values; ask the user to bring it back for keys.") }
         guard makeMainForTyping(target) else { return .text("Not done: I couldn't make the window take keys (it isn't the app's main window).") }
         guard await clear() else { return busyResult }
+        // Making the window main and waiting for the person can move focus or fill the box: look again.
+        if let refused = composerReturnRefusal(combo) { return refused }
         let field = focus?.element ?? focusedElement()
         let before = await typingSnapshot(field)
         if let hold {
