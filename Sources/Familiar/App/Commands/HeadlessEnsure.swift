@@ -31,6 +31,10 @@ enum HeadlessEnsure {
     /// How long after a baseline the first call may still bind a new meeting window.
     static let baselineFresh: TimeInterval = 180
 
+    /// How long after a baseline that never bound `--ensure recover` may still take a new meeting window for that
+    /// baseline's (proposed 2 h, Quill's ruling pending as D2). A bound baseline's window is recovered at any age.
+    static let recoverWindow: TimeInterval = 2 * 3600
+
     enum State: String { case muted, unmuted, left, audio, audio_joined }
 
     /// What `--ensure audio` reads (#302): audio not yet joined (one visible, enabled "join audio" control and no
@@ -233,6 +237,7 @@ enum HeadlessEnsure {
 
     struct Ask: Equatable {
         var baseline = false
+        var recover = false
         var state: State = .muted
         var key = ""
         var baselineToken: String?
@@ -252,8 +257,19 @@ enum HeadlessEnsure {
         guard args.contains("--json") else { return bad("--ensure needs --json.") }
         var a = Ask()
         if state == "baseline" { a.baseline = true; return .success(a) }
+        if state == "recover" {
+            // Recovery works from Noteling's records alone: no baseline, no number, only a fresh one-use token.
+            guard base == nil, !args.contains("--number-stdin") else { return bad("--ensure recover takes no --baseline and no number.") }
+            guard let key = token ?? nil, HeadlessClick.isToken(key) else { return bad("--token takes 64 lowercase hex characters.") }
+            a.recover = true; a.key = key; a.deadline = 8
+            if let d = deadline ?? nil {
+                guard let v = Double(d), v > 0, v <= 30 else { return bad("--deadline takes seconds, more than 0 and at most 30.") }
+                a.deadline = v
+            }
+            return .success(a)
+        }
         guard let s = (state ?? nil).flatMap(State.init(rawValue:)) else {
-            return bad("--ensure takes baseline, muted, unmuted, left, audio or audio_joined.")
+            return bad("--ensure takes baseline, muted, unmuted, left, audio, audio_joined or recover.")
         }
         a.state = s
         // `audio` only reads, so it spends nothing and needs no token; one given is checked but never spent.
@@ -306,7 +322,11 @@ enum HeadlessEnsure {
             let saved = EnsureBindings.locked(hands.store) { () -> Bool in
                 guard case .records(var records) = EnsureBindings.read(hands.store, secret: secret) else { return false }
                 records = EnsureBindings.pruned(records, now: at, alive: hands.alive)
-                records[EnsureBindings.slot(token, secret: secret)] = EnsureBindings.Record(at: Int64(ms(at.timeIntervalSince1970)) ?? 0)
+                // The copies and windows at the baseline stay in Noteling's record too, so `recover` can tell a new
+                // meeting window without the caller's B.
+                records[EnsureBindings.slot(token, secret: secret)] = EnsureBindings.Record(
+                    at: Int64(ms(at.timeIntervalSince1970)) ?? 0, ids: all.map(\.id).sorted(),
+                    copies: copies.map { "\($0.pid)_\(ms($0.started))" })
                 return EnsureBindings.write(records, to: hands.store, secret: secret)
             }
             guard saved == true else {
@@ -314,6 +334,11 @@ enum HeadlessEnsure {
             }
             report.ok = true
             report.baseline = token
+            return out()
+        }
+
+        if ask.recover {
+            report = recover(ask, copies: copies, secret: secret, hands: hands)
             return out()
         }
 
@@ -504,6 +529,111 @@ enum HeadlessEnsure {
         }
         return fail(Exit.unknownOutcome.rawValue, ask.state == .left ? "no_left_signal" : "no_readback")
     }
+
+    // MARK: - Recovery
+
+    /// A meeting window `recover` may leave, and the records that let it in.
+    struct Candidate { var copy: Copy; var window: Window; var slots: [String] }
+
+    /// The meeting windows Noteling's own records let in: a bound record's exact window (same pid, start time, id and
+    /// AX identity), or, for a baseline that never bound and is at most `recoverWindow` old, a meeting window that wasn't
+    /// there at that baseline on a copy that was (or started after it). Left records count for nothing.
+    static func candidates(_ records: [String: EnsureBindings.Record], windows: [(Copy, [Window])], now: Date,
+                           secret: String) -> [Candidate] {
+        var found: [Candidate] = []
+        func add(_ copy: Copy, _ w: Window, _ slot: String) {
+            if let i = found.firstIndex(where: { $0.copy == copy && $0.window.id == w.id }) { found[i].slots.append(slot) }
+            else { found.append(Candidate(copy: copy, window: w, slots: [slot])) }
+        }
+        for (slot, r) in records.sorted(by: { $0.key < $1.key }) where r.left != true {
+            if let pid = r.pid, let wid = r.window {
+                for (copy, wins) in windows where copy.pid == pid && ms(copy.started) == r.started {
+                    for w in wins where w.id == wid && isMeeting(w) && identity(w, secret: secret) == r.identity { add(copy, w, slot) }
+                }
+                continue
+            }
+            let age = now.timeIntervalSince1970 - Double(r.at) / 1000
+            guard let ids = r.ids, age >= 0, age <= recoverWindow else { continue }
+            for (copy, wins) in windows {
+                let atBaseline = r.copies?.contains("\(copy.pid)_\(ms(copy.started))") == true
+                guard atBaseline || copy.started * 1000 > Double(r.at) else { continue }
+                for w in wins where isMeeting(w) && !ids.contains(w.id) { add(copy, w, slot) }
+            }
+        }
+        return found
+    }
+
+    static func recover(_ ask: Ask, copies: [Copy], secret: String, hands: Hands) -> Report {
+        var report = Report(ok: false, exit: 0)
+        func fail(_ exit: Int32, _ reason: String?, _ error: String?) -> Report {
+            report.ok = false; report.exit = exit; report.reason = reason; report.error = error
+            return report
+        }
+        let started = hands.now(), end = started.addingTimeInterval(ask.deadline)
+        let windows = copies.map { ($0, hands.windows($0)) }
+        let read = EnsureBindings.locked(hands.store) { EnsureBindings.read(hands.store, secret: secret) }
+        guard let read else { return fail(HeadlessRead.Exit.usage.rawValue, "no_store", "Noteling's ensure binding file can't be locked.") }
+        guard case .records(let records) = read else { return fail(Exit.bindingLost.rawValue, "binding_invalid", nil) }
+        let found = candidates(records, windows: windows, now: started, secret: secret)
+        let anyMeeting = windows.contains { $0.1.contains(where: isMeeting) }
+        guard let only = found.first else {
+            if anyMeeting { return fail(HeadlessRead.Exit.noWindow.rawValue, "no_candidate", nil) }
+            report.ok = true; report.pressed = false; report.state_before = "left"; report.state_after = "left"
+            return report
+        }
+        // Two candidates, or another meeting window on the candidate's copy: no guess.
+        let others = windows.first { $0.0 == only.copy }?.1.filter { isMeeting($0) && $0.id != only.window.id } ?? []
+        guard found.count == 1, others.isEmpty else { return fail(Exit.ambiguous.rawValue, "two_meetings", nil) }
+        let copy = only.copy, bound = only.window
+        report.state_before = audio(bound)?.rawValue
+
+        let leave = controls(bound, Zoom.leave)
+        if leave.isEmpty, present(bound, Zoom.leave).count == 1 { return fail(Exit.ambiguous.rawValue, "controls_hidden", nil) }
+        guard !leave.isEmpty else { return fail(HeadlessRead.Exit.notFound.rawValue, "no_control", nil) }
+        guard leave.count == 1, let control = leave.first else { return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "not_unique", nil) }
+        guard control.enabled else { return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "disabled", nil) }
+        guard !denied(control.label) else { return fail(HeadlessClick.Exit.guardRefused.rawValue, "denied", nil) }
+
+        report.pressed = false
+        guard hands.spend(ask.key) else { return fail(HeadlessClick.Exit.pageChanged.rawValue, "token_used", nil) }
+        // Continuity just before the press: the same copy, the same window, still the only meeting on it.
+        guard hands.alive(copy), hands.copies().contains(copy) else { return fail(Exit.bindingLost.rawValue, "binding_lost", nil) }
+        let now = hands.windows(copy)
+        guard now.filter(isMeeting).map(\.id) == [bound.id], let w = now.first(where: { $0.id == bound.id }),
+              identity(w, secret: secret) == identity(bound, secret: secret), controls(w, Zoom.leave).count == 1 else {
+            return fail(Exit.bindingLost.rawValue, "binding_lost", nil)
+        }
+        guard hands.now() < end else { return fail(Exit.unknownOutcome.rawValue, "deadline", nil) }
+        guard let press = hands.press(copy, bound.id, control), press() else {
+            return fail(HeadlessClick.Exit.pageChanged.rawValue, "control_changed", nil)
+        }
+        report.pressed = true
+
+        var confirmed = false
+        while hands.now() < end {
+            hands.wait(min(0.1, end.timeIntervalSince(hands.now())))
+            guard hands.alive(copy) else { return fail(Exit.unknownOutcome.rawValue, "app_gone", nil) }
+            let wins = hands.windows(copy)
+            let still = wins.first { $0.id == bound.id && isMeeting($0) }
+            if still == nil && !wins.contains(where: isMeeting) {
+                _ = EnsureBindings.locked(hands.store) { () -> Bool in
+                    guard case .records(var records) = EnsureBindings.read(hands.store, secret: secret) else { return false }
+                    for slot in only.slots { records[slot]?.left = true }
+                    return EnsureBindings.write(records, to: hands.store, secret: secret)
+                }
+                report.ok = true; report.exit = 0; report.state_after = State.left.rawValue
+                return report
+            }
+            if !confirmed, let still, hands.now() < end {
+                let step = controls(still, Zoom.leaveConfirm)
+                if step.count == 1, let c = step.first, c.enabled, !denied(c.label), let press = hands.press(copy, bound.id, c) {
+                    confirmed = true
+                    _ = press()
+                }
+            }
+        }
+        return fail(Exit.unknownOutcome.rawValue, "no_left_signal", nil)
+    }
 }
 
 /// Noteling's own key for `--ensure` baseline and bind tokens: 32 random bytes, owner-only, made on first use.
@@ -544,6 +674,9 @@ enum EnsureBindings {
 
     struct Record: Codable, Equatable {
         var at: Int64
+        /// The baseline's window ids and copies ("pid_startms"), for `recover`; nil in records from before 0.10.49.
+        var ids: [UInt32]? = nil
+        var copies: [String]? = nil
         var pid: Int32?
         var started: String?
         var window: UInt32?
