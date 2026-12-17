@@ -370,7 +370,7 @@ enum HeadlessEnsure {
         // calls can't both make the first bind.
         var wins = hands.windows(copy)
         var meetings = wins.filter(isMeeting)
-        enum Bound { case window(Window), failed(Int32, String), alreadyLeft, none }
+        enum Bound { case window(Window), failed(Int32, String), alreadyLeft, unrecognized, none }
         let slot = EnsureBindings.slot(token, secret: secret)
         let resolved = EnsureBindings.locked(hands.store) { () -> Bound in
             guard case .records(var records) = EnsureBindings.read(hands.store, secret: secret) else {
@@ -409,6 +409,9 @@ enum HeadlessEnsure {
                 return .failed(Exit.bindingLost.rawValue, "pid_changed")
             }
             guard let w = wins.first(where: { $0.id == wid }), isMeeting(w) else {
+                // #298 r7: the bound window is still there but shows no mark the recognizer knows. That is no readback
+                // of anything, least of all of left (left = the bound window gone, Quill 12-16): keep the binding.
+                if wins.contains(where: { $0.id == wid }) && meetings.isEmpty { return .unrecognized }
                 if ask.state == .left && meetings.isEmpty {
                     records[slot]?.left = true
                     _ = EnsureBindings.write(records, to: hands.store, secret: secret)
@@ -435,6 +438,9 @@ enum HeadlessEnsure {
             }
             if new.contains(where: \.truncated) { return fail(HeadlessRead.Exit.noWindow.rawValue, "read_truncated") }
             return fail(HeadlessRead.Exit.noWindow.rawValue, "no_meeting")
+        case .unrecognized?:
+            report.seen = seen(copies: copies.count, wins)
+            return fail(HeadlessRead.Exit.noWindow.rawValue, "not_recognized")
         case .alreadyLeft?:
             report.ok = true; report.pressed = false; report.state_before = "left"; report.state_after = "left"
             return out()
