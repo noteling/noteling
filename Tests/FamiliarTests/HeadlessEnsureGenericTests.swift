@@ -261,17 +261,41 @@ struct HeadlessEnsureGenericTests {
         #expect(world.pressed.isEmpty && world.spent.isEmpty)
     }
 
-    // Quill event-a71fdd0d (c): only recover's loop refuses "join"; --ensure may join from a pre-join dialog.
-    @Test
-    func ensuresLoopMayStillPressJoinWithoutVideo() {
+    // Quill PR #335 r1 (1): a call for left or muted that meets a pre-join dialog never joins: any join is 19 with
+    // nothing pressed and nothing spent. Joining is allowed only when the call asks for audio_joined or unmuted.
+    @Test(arguments: ["left", "muted"])
+    func ensuresLoopNeverJoinsForLeftOrMuted(_ state: String) {
         let (world, b) = T.joined(muted: false)
         world.windows.append(Self.dialog(["Test Microphone", "Join without Video"]))
         T.mutes(world)
         world.onPress["Join without Video"] = { w in w.windows.removeAll { $0.id == 90 } }
+        world.onPress["Leave"] = { w in w.windows.removeAll { $0.id == 77 } }
         let model = Model(); model.answers = ["{\"press\": 2}"]
-        let (code, _, _) = Self.run(Self.hands(world, model), T.args("muted", baseline: b))
+        let (code, report, _) = Self.run(Self.hands(world, model), T.args(state, baseline: b))
+        #expect(code == 19)
+        #expect(report.reason == "never_do_refused")
+        #expect(report.path == "generic")
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    @Test
+    func ensuresLoopMayPressJoinWithoutVideoForUnmuted() {
+        let (world, b) = T.joined(muted: true)
+        world.windows.append(Self.dialog(["Test Microphone", "Join without Video"]))
+        T.mutes(world)
+        world.onPress["Join without Video"] = { w in w.windows.removeAll { $0.id == 90 } }
+        let model = Model(); model.answers = ["{\"press\": 2}"]
+        let (code, _, _) = Self.run(Self.hands(world, model), T.args("unmuted", baseline: b))
         #expect(code == 0)
-        #expect(world.pressed == ["Join without Video", "Mute audio"])
+        #expect(world.pressed == ["Join without Video", "Unmute audio"])
+    }
+
+    @Test(arguments: [(HeadlessEnsure.State.left, true), (.muted, true), (.unmuted, false), (.audio_joined, false)])
+    func onlyLeftAndMutedRefuseJoins(_ state: HeadlessEnsure.State, _ refuses: Bool) {
+        let join = IrreversibleGuard.ElementInfo(role: "AXButton", title: "Join without Video")
+        let other = IrreversibleGuard.ElementInfo(role: "AXButton", title: "Got it")
+        #expect(HeadlessEnsure.ensureRefuse(state)(join) == refuses)
+        #expect(!HeadlessEnsure.ensureRefuse(state)(other))
     }
 
     // Quill event-a71fdd0d (d): a sheet's default button stays forbidden in ensure mode (nobody can approve it), and

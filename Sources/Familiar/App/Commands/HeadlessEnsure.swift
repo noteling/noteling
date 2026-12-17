@@ -360,6 +360,11 @@ enum HeadlessEnsure {
         [el.label, el.value ?? "", el.domID ?? ""].contains { $0.range(of: "join", options: .caseInsensitive) != nil }
     }
 
+    /// `--ensure`'s own never-do for its loop (Quill PR #335 r1 (1)). Fail-first stub: refuses nothing.
+    static func ensureRefuse(_ s: State) -> (IrreversibleGuard.ElementInfo) -> Bool {
+        { _ in false }
+    }
+
     /// What the generic loop's model is told the call is for.
     static func genericGoal(_ s: State) -> String {
         switch s {
