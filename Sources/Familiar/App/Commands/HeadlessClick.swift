@@ -166,6 +166,7 @@ enum HeadlessClick {
             a.name == b.name && a.role == b.role && a.key == b.key && a.fire == b.fire && a.expect?.page == b.expect?.page
                 && a.expect?.hit == b.expect?.hit && a.namedApproval == b.namedApproval && a.requireFront == b.requireFront
                 && a.quietFor == b.quietFor && a.at == b.at && a.window == b.window && a.text == b.text && a.submit == b.submit
+                && a.resolveCheck == b.resolveCheck
         }
     }
 
@@ -228,6 +229,17 @@ enum HeadlessClick {
 
     struct Usage: Error, Equatable { var message: String }
 
+    static let resolveCheckNamedOnly = "--resolve-check goes with --click NAME --prepare only."
+
+    /// `--resolve-check` (#336): what the press's re-find gave, as the report's `resolve_stage` and, for a lookup
+    /// miss, `resolve_ax_status`. The press it may return is dropped here, never called.
+    static func resolveCheck(_ resolved: LivePress.Resolved) -> (String, Int32?) {
+        switch resolved {
+        case .press: return ("ok", nil)
+        case .failed(let stage, let status): return (stage.rawValue, stage == .pointLookupMiss ? status : nil)
+        }
+    }
+
     static func ask(_ args: [String]) -> Result<Ask, Usage> {
         let v = HeadlessRead.value
         let name = v("--click", args), role = v("--role", args), token = v("--token", args), app = v("--app", args)
@@ -240,6 +252,10 @@ enum HeadlessClick {
         guard let key = token ?? nil, isToken(key) else { return .failure(Usage(message: "--token takes 64 lowercase hex characters.")) }
         var ask = Ask(name: name, role: role ?? nil, key: key, fire: fire, namedApproval: named ?? nil,
                       requireFront: args.contains("--require-front"))
+        if args.contains("--resolve-check") {
+            guard !fire else { return .failure(Usage(message: "--resolve-check goes with --prepare only.")) }
+            ask.resolveCheck = true
+        }
         if fire {
             let parts = (expect ?? nil)?.split(separator: ",").map(String.init) ?? []
             guard parts.count == 2, parts.allSatisfy({ isToken($0) }) else {
@@ -342,6 +358,10 @@ enum HeadlessClick {
             return out(Report(ok: false, exit: HeadlessRead.Exit.noWindow.rawValue, error: "No browser window with a page was found."))
         }
         var (report, hit) = decide(page, ask, front: hands.isFront(running))
+        if !ask.fire, ask.resolveCheck, report.ok {
+            let hits = exact(ask.name, role: ask.role, in: page)
+            if hits.count == 1 { (report.resolve_stage, report.resolve_ax_status) = resolveCheck(hands.resolve(running, hits[0])) }
+        }
         guard ask.fire, let hit else { return out(report) }
         // Yield before spending when possible so the caller can try again once the person is idle.
         if let quiet = ask.quietFor, hands.idle() < quiet {
@@ -510,6 +530,7 @@ extension HeadlessClick {
         }
         let prepare = args.contains("--prepare"), fire = args.contains("--fire")
         guard prepare != fire else { return .failure(Usage(message: "Give exactly one of --prepare and --fire.")) }
+        guard !args.contains("--resolve-check") else { return .failure(Usage(message: resolveCheckNamedOnly)) }
         guard args.contains("--json") else { return .failure(Usage(message: "--click-at speaks JSON only: add --json.")) }
         guard let key = token ?? nil, isToken(key) else { return .failure(Usage(message: "--token takes 64 lowercase hex characters.")) }
         var ask = Ask(name: "", role: nil, key: key, fire: fire, namedApproval: named ?? nil, requireFront: args.contains("--require-front"))
