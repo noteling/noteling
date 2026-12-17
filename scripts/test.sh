@@ -10,6 +10,11 @@ if [ -d "$TEST_FRAMEWORKS/Testing.framework" ]; then
   TEST_ARGS+=(-Xswiftc -F -Xswiftc "$TEST_FRAMEWORKS" -Xlinker -rpath -Xlinker "$TEST_FRAMEWORKS"
              -Xlinker -rpath -Xlinker "$TEST_DEVELOPER/usr/lib")
 fi
-# Tests never touch your real data folder.
-export NOTELING_HOME="${NOTELING_HOME:-$(mktemp -d "${TMPDIR:-/tmp}/noteling-tests.XXXXXX")}"
-exec swift test "${TEST_ARGS[@]}" "$@"
+# Tests never touch your real data folder. A home this script makes is removed when it exits;
+# one you pass in through NOTELING_HOME is never removed.
+if [ -z "${NOTELING_HOME:-}" ]; then
+  OWN_HOME="$(mktemp -d "${TMPDIR:-/tmp}/noteling-tests.XXXXXX")"
+  trap 'rm -rf "$OWN_HOME"' EXIT
+  export NOTELING_HOME="$OWN_HOME"
+fi
+swift test "${TEST_ARGS[@]}" "$@"
