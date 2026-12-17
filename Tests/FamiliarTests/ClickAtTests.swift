@@ -281,7 +281,7 @@ struct ClickAtTests {
                       idle: TimeInterval = 9) -> HeadlessClick.Hands {
         var hands = HeadlessClick.Hands(browser: HeadlessReadTests.browser(told, pages: [nil], windows: windows),
                                         isFront: { _ in true }, spend: { _ in n.spent += 1; return spend },
-                                        resolve: { _, _ in nil }, idle: { n.idleReads += 1; return idle })
+                                        resolve: { _, _ in .failed(.noPressable, nil) }, idle: { n.idleReads += 1; return idle })
         hands.hitTest = { _, _, _ in
             n.probes += 1
             let probe = probes[min(n.probes - 1, probes.count - 1)]

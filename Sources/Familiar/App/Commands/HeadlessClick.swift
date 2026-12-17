@@ -59,6 +59,11 @@ enum HeadlessClick {
         var pid: Int32?
         /// "app_ambiguous" (exit 12) only: the pids of the copies a person could use, ascending (#281).
         var pids: [Int32]?
+        /// `--click --fire` "control_changed" after the spend only (#331): which step stopped it, as a code
+        /// (`LivePress.Stage`), never what was found there. Left out on every other outcome.
+        var stage: String?
+        /// With `stage` "point_lookup_miss" or "axpress_error": the numeric AXError of that call.
+        var ax_status: Int32?
     }
 
     /// A `--pid` or `--app` refusal (HeadlessRead.pidArgument / bind) as this command's report.
@@ -257,8 +262,9 @@ enum HeadlessClick {
         var isFront: (NSRunningApplication) -> Bool
         /// Marks a token's key used; false when it already was (a token presses at most once).
         var spend: (String) -> Bool
-        /// Re-finds the control in `app`, re-checks it is still that control and enabled, and returns just the AXPress.
-        var resolve: (NSRunningApplication, PageElement) -> (() -> Bool)?
+        /// Re-finds the control in `app`, re-checks it is still that control and enabled, and returns just the AXPress
+        /// (its AXError, 0 on success), or the stage that stopped it (#331).
+        var resolve: (NSRunningApplication, PageElement) -> LivePress.Resolved
         /// Seconds since the person last touched the mouse or keyboard (any event, whole session).
         var idle: () -> TimeInterval = { HeadlessClick.liveIdle() }
         /// `--click-at`: what is at a point (screen points, top-left) in the app's window, and the press of it.
@@ -343,10 +349,14 @@ enum HeadlessClick {
             report.ok = false; report.exit = Exit.pageChanged.rawValue; report.reason = reason; report.pressed = false
             return out(report)
         }
-        guard let press = hands.resolve(running, hit) else { return stopped("control_changed") }
+        let press: () -> Int32
+        switch hands.resolve(running, hit) {
+        case .failed: return stopped("control_changed")
+        case .press(let p): press = p
+        }
         // AX lookups can block. Sample again after validation, leaving only the action itself.
         if let quiet = ask.quietFor, hands.idle() < quiet { return stopped("user_active_after_spend") }
-        guard press() else { return stopped("control_changed") }
+        guard press() == 0 else { return stopped("control_changed") }
         report.pressed = true
         browser.wait(0.5)
         if let after = read(running) {
@@ -695,26 +705,52 @@ enum LivePress {
     /// How many elements up from the one under the point the press looks for a pressable control.
     static let climb = 13
 
-    /// Pure: of the chain from the element under the hit's centre up through its ancestors, the index of the control
-    /// to press, or nil when it must not be pressed: the first pressable element within `climb`, and only when its role
-    /// and name (title, else description) are the hit's and it isn't disabled. A window that moved, or another
-    /// control now at that point, fails here and is never pressed ("control_changed").
-    static func pick(_ chain: [Seen], for hit: PageElement) -> Int? {
-        guard let i = chain.prefix(climb).firstIndex(where: \.pressable) else { return nil }
-        let el = chain[i]
-        guard el.role == hit.role else { return nil }
-        let label = [el.title, el.description].compactMap { $0 }.first { !$0.isEmpty }
-        guard NoteAnchor.norm(label) == NoteAnchor.norm(hit.label), el.enabled != false else { return nil }
-        return i
+    /// Which step of the press stopped it (#331), for the report's `stage`. Codes only: never what was found.
+    enum Stage: String, Error, Equatable {
+        case noFrame = "no_frame"
+        case pointLookupMiss = "point_lookup_miss"
+        case noPressable = "no_pressable"
+        case roleMismatch = "role_mismatch"
+        case nameMismatch = "name_mismatch"
+        case disabled
+        case axpressError = "axpress_error"
     }
 
-    static func resolve(_ app: NSRunningApplication, _ hit: PageElement) -> (() -> Bool)? {
-        guard let frame = hit.frame else { return nil }
+    /// What re-finding the control gave: its AXPress (returning the AXError, 0 on success), or the stage that
+    /// stopped it with the AXError of that call when there was one.
+    enum Resolved {
+        case press(() -> Int32)
+        case failed(Stage, Int32?)
+
+        /// A press that only says whether it worked (stand-ins): false is kAXErrorFailure.
+        static func pressing(_ press: @escaping () -> Bool) -> Resolved {
+            .press { press() ? AXError.success.rawValue : AXError.failure.rawValue }
+        }
+    }
+
+    /// Pure: of the chain from the element under the hit's centre up through its ancestors, the index of the control
+    /// to press, or the stage that rules it out: the first pressable element within `climb`, and only when its role
+    /// and name (title, else description) are the hit's and it isn't disabled. A window that moved, or another
+    /// control now at that point, fails here and is never pressed ("control_changed").
+    static func check(_ chain: [Seen], for hit: PageElement) -> Result<Int, Stage> {
+        guard let i = chain.prefix(climb).firstIndex(where: \.pressable) else { return .failure(.noPressable) }
+        let el = chain[i]
+        guard el.role == hit.role else { return .failure(.noPressable) }
+        let label = [el.title, el.description].compactMap { $0 }.first { !$0.isEmpty }
+        guard NoteAnchor.norm(label) == NoteAnchor.norm(hit.label), el.enabled != false else { return .failure(.noPressable) }
+        return .success(i)
+    }
+
+    /// `check`'s index, or nil when the control must not be pressed.
+    static func pick(_ chain: [Seen], for hit: PageElement) -> Int? { try? check(chain, for: hit).get() }
+
+    static func resolve(_ app: NSRunningApplication, _ hit: PageElement) -> Resolved {
+        guard let frame = hit.frame else { return .failed(.noFrame, nil) }
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(axApp, 0.5)
         var found: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(axApp, Float(frame.midX), Float(frame.midY), &found) == .success,
-              var el = found else { return nil }
+        let lookup = AXUIElementCopyElementAtPosition(axApp, Float(frame.midX), Float(frame.midY), &found)
+        guard lookup == .success, var el = found else { return .failed(.pointLookupMiss, lookup.rawValue) }
         var chain: [Seen] = [], elements: [AXUIElement] = []
         while chain.count < climb {
             let pressable = actions(el).contains(kAXPressAction)
@@ -728,8 +764,11 @@ enum LivePress {
             guard let parent = AX.element(el, kAXParentAttribute) else { break }
             el = parent
         }
-        guard let i = pick(chain, for: hit) else { return nil }
-        let target = elements[i]
-        return { AXUIElementPerformAction(target, kAXPressAction as CFString) == .success }
+        switch check(chain, for: hit) {
+        case .failure(let stage): return .failed(stage, nil)
+        case .success(let i):
+            let target = elements[i]
+            return .press { AXUIElementPerformAction(target, kAXPressAction as CFString).rawValue }
+        }
     }
 }

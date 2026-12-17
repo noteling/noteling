@@ -100,7 +100,7 @@ struct CheckboxCheckedTests {
         let pages: [PageSnapshot?] = [Self.page(before), after.map(Self.page) ?? HeadlessReadTests.page("https://forms.example/settings", [])]
         let hands = HeadlessClick.Hands(browser: HeadlessReadTests.browser(told, fresh: false, pages: pages),
                                         isFront: { _ in true }, spend: { _ in true },
-                                        resolve: { _, _ in { pressed.count += 1; return true } })
+                                        resolve: { _, _ in .pressing { pressed.count += 1; return true } })
         var out: [String] = []
         let code = HeadlessClick.run(["--click", before.label ?? "", "--fire", "--json", "--token", Self.key,
                                       "--expect", (r.page_token ?? "") + "," + (r.hit_token ?? ""),
@@ -129,7 +129,7 @@ struct CheckboxCheckedTests {
         var after = Self.page(Self.box(true))
         after.elements.append(twin)
         let hands = HeadlessClick.Hands(browser: HeadlessReadTests.browser(told, fresh: false, pages: [Self.page(Self.box(false)), after]),
-                                        isFront: { _ in true }, spend: { _ in true }, resolve: { _, _ in { true } })
+                                        isFront: { _ in true }, spend: { _ in true }, resolve: { _, _ in .pressing { true } })
         var out: [String] = []
         _ = HeadlessClick.run(["--click", "Remember me", "--fire", "--json", "--token", Self.key,
                                "--expect", (r.page_token ?? "") + "," + (r.hit_token ?? ""), "--named-approval", "Remember me"],

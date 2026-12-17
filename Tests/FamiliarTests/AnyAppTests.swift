@@ -206,16 +206,16 @@ struct AnyAppTests {
     }
 
     /// A window laid out as `layout` at press time: what is under a point is the one control whose frame holds it.
-    static func pressAgainst(_ layout: PageSnapshot?, log: Log) -> (NSRunningApplication, PageElement) -> (() -> Bool)? {
+    static func pressAgainst(_ layout: PageSnapshot?, log: Log) -> (NSRunningApplication, PageElement) -> LivePress.Resolved {
         { _, hit in
-            guard let frame = hit.frame else { return nil }
+            guard let frame = hit.frame else { return .failed(.noFrame, nil) }
             log.resolvedAt.append(frame)
             let point = CGPoint(x: frame.midX, y: frame.midY)
             let chain = (layout?.elements ?? []).filter { $0.frame?.contains(point) == true }.map {
                 LivePress.Seen(role: $0.role, title: $0.label, description: nil, enabled: $0.enabled, pressable: $0.kind == "button")
             }
-            guard let i = LivePress.pick(chain, for: hit) else { return nil }
-            return { log.pressed += 1; log.picked.append(chain[i]); return true }
+            guard let i = LivePress.pick(chain, for: hit) else { return .failed(.noPressable, nil) }
+            return .pressing { log.pressed += 1; log.picked.append(chain[i]); return true }
         }
     }
 
@@ -246,7 +246,7 @@ struct AnyAppTests {
     @Test func aNativePrepareNeedsNoBrowser() {
         let told = HeadlessReadTests.Told()
         let hands = HeadlessClick.Hands(browser: HeadlessReadTests.browser(told, pages: [nil], windows: [Self.snapshot()]),
-                                        isFront: { _ in true }, spend: { _ in true }, resolve: { _, _ in nil })
+                                        isFront: { _ in true }, spend: { _ in true }, resolve: { _, _ in .failed(.noPressable, nil) })
         var out: [String] = []
         let code = HeadlessClick.run(["--click", "7", "--app", Self.bundle, "--prepare", "--json", "--token", Self.key],
                                      hands: hands) { out.append($0) }
@@ -256,7 +256,7 @@ struct AnyAppTests {
     @Test func aNativeAppWithNoWindowIsNoAppWindowOnClick() {
         let told = HeadlessReadTests.Told()
         let hands = HeadlessClick.Hands(browser: HeadlessReadTests.browser(told, pages: [Self.snapshot()], windows: [nil]),
-                                        isFront: { _ in true }, spend: { _ in true }, resolve: { _, _ in nil })
+                                        isFront: { _ in true }, spend: { _ in true }, resolve: { _, _ in .failed(.noPressable, nil) })
         var out: [String] = []
         let code = HeadlessClick.run(["--click", "7", "--app", Self.bundle, "--prepare", "--json", "--token", Self.key],
                                      hands: hands) { out.append($0) }
