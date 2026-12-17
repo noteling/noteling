@@ -9,6 +9,12 @@ enum Secrets {
     enum Store: String { case file, keychain }
     nonisolated(unsafe) static var store: Store = .file
     static let service = "app.noteling.mac"
+
+    /// Which store this launch uses: config.json's `secretsStore` ("file" or "keychain"), else ("auto" or anything
+    /// unknown) the Keychain for Developer ID builds and the file for dev builds.
+    static func chooseStore(configValue: String, isDeveloperID: Bool, environment: [String: String]) -> Store {
+        Store(rawValue: configValue) ?? (isDeveloperID ? .keychain : .file)
+    }
     static var fileURL: URL { Config.dir.appendingPathComponent("secrets.json") }
 
     private static func loadFile(_ url: URL = fileURL) -> [String: String] {
