@@ -151,6 +151,28 @@ final class ComputerController {
 
     // Native event dispatch is replaceable for isolated controller transition tests.
     var dispatchEvent: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
+    /// #354: the system-wide keyboard focus read before each key on the mouse loan; replaceable in tests.
+    var readForegroundFocus: () -> IrreversibleGuard.ForegroundFocus = ComputerController.systemFocus
+
+    static func systemFocus() -> IrreversibleGuard.ForegroundFocus {
+        var value: CFTypeRef?
+        let err = AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &value)
+        if err == .noValue { return .none }
+        guard err == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return .unreadable }
+        let el = value as! AXUIElement
+        return .field(ActionLadder.elementInfo(el), inSheetOrDialog: ActionLadder.inSheetOrDialog(el))
+    }
+
+    /// #354: on the mouse loan, the refusal for a key, held key or typed text; nil when it may be posted (or no loan).
+    private func loanRefusal(_ name: String, _ text: String) -> ToolResult? {
+        guard grantActive else { return nil }
+        let focus = readForegroundFocus()
+        let why = name == "type" ? IrreversibleGuard.foregroundTypeRefusal(text, focus: focus)
+                                 : IrreversibleGuard.foregroundKeyRefusal(text, focus: focus)
+        guard let why else { return nil }
+        noteRefusal(TaskHandback.refusal(forbidden: why))
+        return .text(IrreversibleGuard.foregroundRefusalMessage(why), isError: true)
+    }
 
     init() {}
 
@@ -729,6 +751,7 @@ final class ComputerController {
             return .text("OK")
         case "type":
             guard let text = input["text"] as? String else { return .text("Missing text.", isError: true) }
+            if let refused = loanRefusal(name, text) { return refused }
             caption("Typing “\(text.prefix(40))\(text.count > 40 ? "…" : "")”")
             await typeText(text)
             return stopped ? .text("Stopped by the user.", isError: true) : .text("OK")
@@ -738,12 +761,14 @@ final class ComputerController {
             caption("Pressing \(combo)")
             for _ in 0..<times {
                 if interrupted { return .text("Stopped.", isError: true) }
+                if let refused = loanRefusal(name, combo) { return refused }   // every repeat: focus may have moved
                 guard press(combo) else { return .text("Unknown key: \(combo)", isError: true) }
                 await sleep(0.05)
             }
             return interrupted ? .text("Stopped.", isError: true) : .text("OK")
         case "hold_key":
             guard let combo = input["text"] as? String, let (code, flags) = Self.parseCombo(combo) else { return .text("Unknown key.", isError: true) }
+            if let refused = loanRefusal(name, combo) { return refused }
             let d = min(30, (input["duration"] as? NSNumber)?.doubleValue ?? 1)
             caption("Holding \(combo)")
             post(key(code, down: true, flags: flags)); await sleep(d); post(key(code, down: false, flags: flags))
