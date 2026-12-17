@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import IOKit
 
 /// `--ensure baseline --profile zoom --json` and
 /// `--ensure muted|unmuted|left|audio_joined --profile zoom --json --token T --baseline B [--number-stdin] [--deadline SECONDS]`
@@ -31,6 +32,11 @@ enum HeadlessEnsure {
     /// How long after a baseline the first call may still bind a new meeting window.
     static let baselineFresh: TimeInterval = 180
 
+    /// How long after a baseline that never bound `--ensure recover` may still take a new meeting window for that
+    /// baseline's (Quill D2, 12-17: 2 h, and only while nobody has touched the Mac since that baseline). A bound
+    /// baseline's window is recovered at any age.
+    static let recoverWindow: TimeInterval = 2 * 3600
+
     enum State: String { case muted, unmuted, left, audio, audio_joined }
 
     /// What `--ensure audio` reads (#302): audio not yet joined (one visible, enabled "join audio" control and no
@@ -52,6 +58,8 @@ enum HeadlessEnsure {
         /// A window holding any of these is a meeting window.
         static let marks: Set<String> = [mute, unmute, leave, leaveConfirm, joinAudio, "end meeting for all"]
         static let numberPrefix = "meeting id"
+        /// The audio-join prompt when Zoom shows it in a window of its own (labels unverified).
+        static let promptJoin: Set<String> = ["join with computer audio", "join audio by computer"]
     }
 
     struct Copy: Equatable { var pid: Int32; var started: Double }
@@ -64,6 +72,22 @@ enum HeadlessEnsure {
         var subrole: String?
         var identifier: String?
         var elements: [PageElement]
+        /// The read of this window ran out of budget before the whole window was read.
+        var truncated = false
+        /// The window is in full screen, or that couldn't be read: `recover` never presses its close button then.
+        var fullScreen = false
+        /// The window has its own title-bar close button (AXCloseButton) that takes AXPress.
+        var closable = false
+    }
+
+    /// What a refusal that found no meeting window saw, in counts only: never a label, title or id.
+    struct Seen: Codable, Equatable {
+        var copies: Int
+        var windows: Int
+        var truncated: Int
+        var marks_visible: Int
+        var marks_hidden: Int
+        var prompt_windows: Int
     }
 
     struct Report: Codable, Equatable {
@@ -80,6 +104,8 @@ enum HeadlessEnsure {
         var binding: String?
         /// Only from `--ensure baseline`: no other call prints a token.
         var baseline: String?
+        /// Only on a refusal that found no meeting window.
+        var seen: Seen?
     }
 
     /// What `--ensure` touches, so a test can stand in for each.
@@ -99,6 +125,10 @@ enum HeadlessEnsure {
         var store: URL
         var now: () -> Date
         var wait: (TimeInterval) -> Void
+        /// Seconds since a person last touched this Mac (IOHIDSystem's HIDIdleTime); nil when it can't be read.
+        var idle: () -> TimeInterval? = { nil }
+        /// That window's own title-bar close button's AXPress; nil when it has none.
+        var close: (Copy, UInt32) -> (() -> Bool)? = { _, _ in nil }
 
         static let live = Hands(
             trusted: { Permissions.accessibilityGranted },
@@ -110,7 +140,9 @@ enum HeadlessEnsure {
             secret: { EnsureKey.hex() ?? "" },
             store: EnsureBindings.file,
             now: { Date() },
-            wait: { Thread.sleep(forTimeInterval: $0) })
+            wait: { Thread.sleep(forTimeInterval: $0) },
+            idle: { LiveZoom.hidIdle() },
+            close: { LiveZoom.close($0, $1) })
     }
 
     // MARK: - Pure pieces
@@ -121,29 +153,61 @@ enum HeadlessEnsure {
         return words.contains("end") && (words.contains("all") || words.contains("meeting"))
     }
 
+    /// The visible controls with this label: the only ones `--ensure` presses.
     static func controls(_ w: Window, _ label: String) -> [PageElement] {
         w.elements.filter { $0.kind != "text" && $0.visible && NoteAnchor.norm($0.label) == label }
     }
 
-    static func isMeeting(_ w: Window) -> Bool {
-        w.elements.contains { $0.kind != "text" && $0.visible && NoteAnchor.norm($0.label).map(Zoom.marks.contains) == true }
+    /// The controls with this label whether shown or not: Zoom keeps its meeting toolbar in the tree while it hides it
+    /// (assumed, #298 r6), so such a control says what the meeting is but is never pressed.
+    static func present(_ w: Window, _ label: String) -> [PageElement] {
+        w.elements.filter { $0.kind != "text" && NoteAnchor.norm($0.label) == label }
     }
 
-    /// Muted or unmuted, read positively: one control for the other state and none for this one.
+    static func isMark(_ e: PageElement) -> Bool { e.kind != "text" && NoteAnchor.norm(e.label).map(Zoom.marks.contains) == true }
+
+    /// A window holding a meeting mark, shown or hidden: a hidden toolbar doesn't make a meeting window anything else.
+    static func isMeeting(_ w: Window) -> Bool { w.elements.contains(where: isMark) }
+
+    /// The audio-join prompt in a window of its own: a visible, enabled prompt control and no meeting mark.
+    static func isPrompt(_ w: Window) -> Bool {
+        !isMeeting(w) && w.elements.contains { $0.kind != "text" && $0.visible && $0.enabled
+            && NoteAnchor.norm($0.label).map(Zoom.promptJoin.contains) == true }
+    }
+
+    /// Muted or unmuted, read positively: one control for the other state and none for this one. Read from the visible
+    /// controls; only when none of either is visible, from the hidden ones.
     static func audio(_ w: Window) -> State? {
-        let mute = controls(w, Zoom.mute).count, unmute = controls(w, Zoom.unmute).count
-        if unmute == 1 && mute == 0 { return .muted }
-        if mute == 1 && unmute == 0 { return .unmuted }
-        return nil
+        func read(_ find: (Window, String) -> [PageElement]) -> State? {
+            let mute = find(w, Zoom.mute).count, unmute = find(w, Zoom.unmute).count
+            if unmute == 1 && mute == 0 { return .muted }
+            if mute == 1 && unmute == 0 { return .unmuted }
+            return nil
+        }
+        let shown = controls(w, Zoom.mute).count + controls(w, Zoom.unmute).count
+        return shown > 0 ? read(controls) : read(present)
     }
 
-    /// Both a "join audio" and a mute/unmute control is unknown, never joined.
-    static func audioState(_ w: Window) -> AudioState {
+    /// Both a "join audio" and a mute/unmute control is unknown, never joined. `prompts` is how many audio-join prompt
+    /// windows the copy shows besides `w`: one, with neither a "join audio" nor a mute/unmute control in `w`, is not
+    /// joined; a prompt next to a joined read is unknown.
+    static func audioState(_ w: Window, prompts: Int = 0) -> AudioState {
         let join = controls(w, Zoom.joinAudio)
+        let mutes = present(w, Zoom.mute).count + present(w, Zoom.unmute).count
+        if prompts > 0 {
+            return prompts == 1 && join.isEmpty && mutes == 0 ? .notJoined : .unknown
+        }
         if join.isEmpty, let state = audio(w) { return .joined(state) }
-        let mutes = controls(w, Zoom.mute).count + controls(w, Zoom.unmute).count
         if mutes == 0, join.count == 1, join[0].enabled { return .notJoined }
         return .unknown
+    }
+
+    /// The counts a no-meeting refusal reports.
+    static func seen(copies: Int, _ wins: [Window]) -> Seen {
+        let marks = wins.flatMap { $0.elements.filter(isMark) }
+        return Seen(copies: copies, windows: wins.count, truncated: wins.filter(\.truncated).count,
+                    marks_visible: marks.filter(\.visible).count, marks_hidden: marks.filter { !$0.visible }.count,
+                    prompt_windows: wins.filter(isPrompt).count)
     }
 
     static func digits(_ s: String?) -> String { String((s ?? "").filter(\.isASCII).filter(\.isNumber)) }
@@ -185,6 +249,7 @@ enum HeadlessEnsure {
 
     struct Ask: Equatable {
         var baseline = false
+        var recover = false
         var state: State = .muted
         var key = ""
         var baselineToken: String?
@@ -204,8 +269,19 @@ enum HeadlessEnsure {
         guard args.contains("--json") else { return bad("--ensure needs --json.") }
         var a = Ask()
         if state == "baseline" { a.baseline = true; return .success(a) }
+        if state == "recover" {
+            // Recovery works from Noteling's records alone: no baseline, no number, only a fresh one-use token.
+            guard base == nil, !args.contains("--number-stdin") else { return bad("--ensure recover takes no --baseline and no number.") }
+            guard let key = token ?? nil, HeadlessClick.isToken(key) else { return bad("--token takes 64 lowercase hex characters.") }
+            a.recover = true; a.key = key; a.deadline = 8
+            if let d = deadline ?? nil {
+                guard let v = Double(d), v > 0, v <= 30 else { return bad("--deadline takes seconds, more than 0 and at most 30.") }
+                a.deadline = v
+            }
+            return .success(a)
+        }
         guard let s = (state ?? nil).flatMap(State.init(rawValue:)) else {
-            return bad("--ensure takes baseline, muted, unmuted, left, audio or audio_joined.")
+            return bad("--ensure takes baseline, muted, unmuted, left, audio, audio_joined or recover.")
         }
         a.state = s
         // `audio` only reads, so it spends nothing and needs no token; one given is checked but never spent.
@@ -252,13 +328,17 @@ enum HeadlessEnsure {
 
         if ask.baseline {
             let all = copies.flatMap { hands.windows($0) }
-            if all.contains(where: isMeeting) { return fail(Exit.ambiguous.rawValue, "meeting_open") }
+            if all.contains(where: { isMeeting($0) || isPrompt($0) }) { return fail(Exit.ambiguous.rawValue, "meeting_open") }
             let at = hands.now()
             let token = baselineToken(at, copies: copies, ids: all.map(\.id), secret: secret)
             let saved = EnsureBindings.locked(hands.store) { () -> Bool in
                 guard case .records(var records) = EnsureBindings.read(hands.store, secret: secret) else { return false }
                 records = EnsureBindings.pruned(records, now: at, alive: hands.alive)
-                records[EnsureBindings.slot(token, secret: secret)] = EnsureBindings.Record(at: Int64(ms(at.timeIntervalSince1970)) ?? 0)
+                // The copies and windows at the baseline stay in Noteling's record too, so `recover` can tell a new
+                // meeting window without the caller's B.
+                records[EnsureBindings.slot(token, secret: secret)] = EnsureBindings.Record(
+                    at: Int64(ms(at.timeIntervalSince1970)) ?? 0, ids: all.map(\.id).sorted(),
+                    copies: copies.map { "\($0.pid)_\(ms($0.started))" })
                 return EnsureBindings.write(records, to: hands.store, secret: secret)
             }
             guard saved == true else {
@@ -266,6 +346,11 @@ enum HeadlessEnsure {
             }
             report.ok = true
             report.baseline = token
+            return out()
+        }
+
+        if ask.recover {
+            report = recover(ask, copies: copies, secret: secret, hands: hands)
             return out()
         }
 
@@ -285,7 +370,7 @@ enum HeadlessEnsure {
         // calls can't both make the first bind.
         var wins = hands.windows(copy)
         var meetings = wins.filter(isMeeting)
-        enum Bound { case window(Window), failed(Int32, String), alreadyLeft }
+        enum Bound { case window(Window), failed(Int32, String), alreadyLeft, none }
         let slot = EnsureBindings.slot(token, secret: secret)
         let resolved = EnsureBindings.locked(hands.store) { () -> Bound in
             guard case .records(var records) = EnsureBindings.read(hands.store, secret: secret) else {
@@ -304,7 +389,7 @@ enum HeadlessEnsure {
                 // The first bind of an unbound B: only here does the baseline's age count.
                 let age = started.timeIntervalSince1970 - base.at
                 guard age >= 0, age <= baselineFresh else { return .failed(Exit.ambiguous.rawValue, "baseline_stale") }
-                guard !meetings.isEmpty else { return .failed(HeadlessRead.Exit.noWindow.rawValue, "no_meeting") }
+                guard !meetings.isEmpty else { return .none }
                 guard meetings.count == 1, let w = meetings.first else { return .failed(Exit.ambiguous.rawValue, "two_meetings") }
                 guard !base.ids.contains(w.id) else { return .failed(Exit.ambiguous.rawValue, "not_new") }
                 if let bad = number(w, nil) { return bad }
@@ -340,6 +425,16 @@ enum HeadlessEnsure {
         switch resolved {
         case nil: return fail(HeadlessRead.Exit.usage.rawValue, "no_store", error: "Noteling's ensure binding file can't be locked.")
         case .failed(let exit, let reason)?: return fail(exit, reason)
+        case .none?:
+            // No meeting window: say what was seen, in counts, and what it most likely was.
+            let new = wins.filter { w in parseBaseline(token, secret: secret).map { !$0.ids.contains(w.id) } ?? true }
+            report.seen = seen(copies: copies.count, wins)
+            if new.filter(isPrompt).count == 1 {
+                report.audio_state = AudioState.notJoined.name
+                return fail(HeadlessRead.Exit.noWindow.rawValue, "audio_prompt_only")
+            }
+            if new.contains(where: \.truncated) { return fail(HeadlessRead.Exit.noWindow.rawValue, "read_truncated") }
+            return fail(HeadlessRead.Exit.noWindow.rawValue, "no_meeting")
         case .alreadyLeft?:
             report.ok = true; report.pressed = false; report.state_before = "left"; report.state_after = "left"
             return out()
@@ -353,7 +448,7 @@ enum HeadlessEnsure {
         let label: String
         switch ask.state {
         case .audio, .audio_joined:
-            let read = audioState(bound)
+            let read = audioState(bound, prompts: wins.filter { $0.id != bound.id && isPrompt($0) }.count)
             report.audio_state = read.name
             if case .joined(let state) = read {
                 report.ok = true; report.pressed = false; report.state_after = state.rawValue
@@ -377,6 +472,8 @@ enum HeadlessEnsure {
             label = Zoom.leave
         }
         let found = controls(bound, label)
+        // Only a hidden copy is there (the toolbar auto-hidden): never pressed, and nothing moves the mouse to show it.
+        if found.isEmpty, present(bound, label).count == 1 { return fail(Exit.ambiguous.rawValue, "controls_hidden") }
         guard !found.isEmpty else { return fail(HeadlessRead.Exit.notFound.rawValue, "no_control") }
         guard found.count == 1, let control = found.first else { return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "not_unique") }
         guard control.enabled else { return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "disabled") }
@@ -444,6 +541,155 @@ enum HeadlessEnsure {
         }
         return fail(Exit.unknownOutcome.rawValue, ask.state == .left ? "no_left_signal" : "no_readback")
     }
+
+    // MARK: - Recovery
+
+    /// A meeting window `recover` may leave, and the records that let it in.
+    struct Candidate {
+        var copy: Copy; var window: Window; var slots: [String]
+        /// Seconds since the oldest unbound baseline that let this window in; nil when a bound record vouches for it.
+        var since: TimeInterval?
+    }
+
+    /// The meeting windows Noteling's own records let in: a bound record's exact window (same pid, start time, id and
+    /// AX identity), or, for a baseline that never bound and is at most `recoverWindow` old, a meeting window that wasn't
+    /// there at that baseline on a copy that was (or started after it). Left records count for nothing.
+    static func candidates(_ records: [String: EnsureBindings.Record], windows: [(Copy, [Window])], now: Date,
+                           secret: String) -> [Candidate] {
+        var found: [Candidate] = []
+        func add(_ copy: Copy, _ w: Window, _ slot: String, since: TimeInterval?) {
+            if let i = found.firstIndex(where: { $0.copy == copy && $0.window.id == w.id }) {
+                found[i].slots.append(slot)
+                if let old = found[i].since, let since { found[i].since = max(old, since) } else { found[i].since = nil }
+            } else { found.append(Candidate(copy: copy, window: w, slots: [slot], since: since)) }
+        }
+        for (slot, r) in records.sorted(by: { $0.key < $1.key }) where r.left != true {
+            if let pid = r.pid, let wid = r.window {
+                for (copy, wins) in windows where copy.pid == pid && ms(copy.started) == r.started {
+                    for w in wins where w.id == wid && isMeeting(w) && identity(w, secret: secret) == r.identity { add(copy, w, slot, since: nil) }
+                }
+                continue
+            }
+            let age = now.timeIntervalSince1970 - Double(r.at) / 1000
+            guard let ids = r.ids, age >= 0, age <= recoverWindow else { continue }
+            for (copy, wins) in windows {
+                let atBaseline = r.copies?.contains("\(copy.pid)_\(ms(copy.started))") == true
+                guard atBaseline || copy.started * 1000 > Double(r.at) else { continue }
+                for w in wins where isMeeting(w) && !ids.contains(w.id) { add(copy, w, slot, since: age) }
+            }
+        }
+        return found
+    }
+
+    /// Visible controls a leave sheet may offer instead of an exact "Leave meeting": "End", "End meeting for all",
+    /// "Assign and leave" and the like. Counted before and after the close press, so a host's toolbar "End" isn't a sheet.
+    static func otherLeaves(_ w: Window) -> Int {
+        w.elements.filter { e in e.kind != "text" && e.visible && NoteAnchor.norm(e.label).map {
+            $0 != Zoom.leaveConfirm && ($0 == "end" || denied($0) || $0.split(separator: " ").contains("leave"))
+        } == true }.count
+    }
+
+    static func recover(_ ask: Ask, copies: [Copy], secret: String, hands: Hands) -> Report {
+        var report = Report(ok: false, exit: 0)
+        func fail(_ exit: Int32, _ reason: String?, _ error: String?) -> Report {
+            report.ok = false; report.exit = exit; report.reason = reason; report.error = error
+            return report
+        }
+        let started = hands.now(), end = started.addingTimeInterval(ask.deadline)
+        let windows = copies.map { ($0, hands.windows($0)) }
+        let read = EnsureBindings.locked(hands.store) { EnsureBindings.read(hands.store, secret: secret) }
+        guard let read else { return fail(HeadlessRead.Exit.usage.rawValue, "no_store", "Noteling's ensure binding file can't be locked.") }
+        guard case .records(let records) = read else { return fail(Exit.bindingLost.rawValue, "binding_invalid", nil) }
+        let found = candidates(records, windows: windows, now: started, secret: secret)
+        let anyMeeting = windows.contains { $0.1.contains(where: isMeeting) }
+        guard let only = found.first else {
+            if anyMeeting { return fail(HeadlessRead.Exit.noWindow.rawValue, "no_candidate", nil) }
+            report.ok = true; report.pressed = false; report.state_before = "left"; report.state_after = "left"
+            return report
+        }
+        // Two candidates, or another meeting window on the candidate's copy: no guess.
+        let others = windows.first { $0.0 == only.copy }?.1.filter { isMeeting($0) && $0.id != only.window.id } ?? []
+        guard found.count == 1, others.isEmpty else { return fail(Exit.ambiguous.rawValue, "two_meetings", nil) }
+        let copy = only.copy, bound = only.window
+        // Quill D2: a window only an unbound baseline vouches for is a guess about whose meeting it is; make none once a
+        // person has touched the Mac since that baseline (or when that can't be read). A bound record skips this.
+        if let since = only.since {
+            guard let idle = hands.idle(), idle >= since else { return fail(HeadlessClick.Exit.userActive.rawValue, "user_active", nil) }
+        }
+        report.state_before = audio(bound)?.rawValue
+
+        // Quill D1: recovery may AXPress a Leave that is present but hidden (no posted input); mute/unmute never.
+        let leave = present(bound, Zoom.leave)
+        guard leave.count <= 1 else { return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "not_unique", nil) }
+        let byClose = leave.isEmpty
+        if let control = leave.first {
+            guard control.enabled else { return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "disabled", nil) }
+            guard !denied(control.label) else { return fail(HeadlessClick.Exit.guardRefused.rawValue, "denied", nil) }
+        } else {
+            // Quill D3: no Leave at all, so the window's own close button, last; never in full screen.
+            guard bound.closable else { return fail(HeadlessRead.Exit.notFound.rawValue, "no_control", nil) }
+            guard !bound.fullScreen else { return fail(HeadlessRead.Exit.notFound.rawValue, "full_screen", nil) }
+        }
+
+        report.pressed = false
+        guard hands.spend(ask.key) else { return fail(HeadlessClick.Exit.pageChanged.rawValue, "token_used", nil) }
+        // Continuity just before the press: the same copy, the same window, still the only meeting on it.
+        guard hands.alive(copy), hands.copies().contains(copy) else { return fail(Exit.bindingLost.rawValue, "binding_lost", nil) }
+        let now = hands.windows(copy)
+        guard now.filter(isMeeting).map(\.id) == [bound.id], let w = now.first(where: { $0.id == bound.id }),
+              identity(w, secret: secret) == identity(bound, secret: secret),
+              byClose ? (present(w, Zoom.leave).isEmpty && w.closable && !w.fullScreen) : present(w, Zoom.leave).count == 1 else {
+            return fail(Exit.bindingLost.rawValue, "binding_lost", nil)
+        }
+        guard hands.now() < end else { return fail(Exit.unknownOutcome.rawValue, "deadline", nil) }
+        let before = Set(now.map(\.id))
+        let cancelsBefore = now.reduce(0) { $0 + controls($1, "cancel").count }
+        let othersBefore = now.reduce(0) { $0 + otherLeaves($1) }
+        let press = byClose ? hands.close(copy, bound.id) : hands.press(copy, bound.id, leave[0])
+        guard let press, press() else { return fail(HeadlessClick.Exit.pageChanged.rawValue, "control_changed", nil) }
+        report.pressed = true
+
+        var confirmed = false
+        while hands.now() < end {
+            hands.wait(min(0.1, end.timeIntervalSince(hands.now())))
+            guard hands.alive(copy) else { return fail(Exit.unknownOutcome.rawValue, "app_gone", nil) }
+            let wins = hands.windows(copy)
+            let still = wins.first { $0.id == bound.id && isMeeting($0) }
+            if still == nil && !wins.contains(where: isMeeting) {
+                _ = EnsureBindings.locked(hands.store) { () -> Bool in
+                    guard case .records(var records) = EnsureBindings.read(hands.store, secret: secret) else { return false }
+                    for slot in only.slots { records[slot]?.left = true }
+                    return EnsureBindings.write(records, to: hands.store, secret: secret)
+                }
+                report.ok = true; report.exit = 0; report.state_after = State.left.rawValue
+                return report
+            }
+            if byClose, !confirmed, hands.now() < end {
+                // After the close press: one exact "Leave meeting", else the sheet's Cancel and denied; nothing else.
+                let sheetWins = wins.filter { $0.id == bound.id || !before.contains($0.id) }
+                let confirm = sheetWins.flatMap { w in controls(w, Zoom.leaveConfirm).map { (w.id, $0) } }
+                if confirm.count == 1, let (wid, c) = confirm.first, c.enabled, let press = hands.press(copy, wid, c) {
+                    confirmed = true
+                    _ = press()
+                    continue
+                }
+                let others = wins.reduce(0) { $0 + otherLeaves($1) }
+                let cancels = sheetWins.flatMap { w in controls(w, "cancel").map { (w.id, $0) } }
+                if cancels.count > cancelsBefore || (others > othersBefore && confirm.isEmpty) {
+                    if cancelsBefore == 0, cancels.count == 1, let (wid, c) = cancels.first, c.enabled,
+                       let press = hands.press(copy, wid, c) { _ = press() }
+                    return fail(HeadlessClick.Exit.guardRefused.rawValue, "denied", nil)
+                }
+            } else if !confirmed, let still, hands.now() < end {
+                let step = controls(still, Zoom.leaveConfirm)
+                if step.count == 1, let c = step.first, c.enabled, !denied(c.label), let press = hands.press(copy, bound.id, c) {
+                    confirmed = true
+                    _ = press()
+                }
+            }
+        }
+        return fail(Exit.unknownOutcome.rawValue, "no_left_signal", nil)
+    }
 }
 
 /// Noteling's own key for `--ensure` baseline and bind tokens: 32 random bytes, owner-only, made on first use.
@@ -484,6 +730,9 @@ enum EnsureBindings {
 
     struct Record: Codable, Equatable {
         var at: Int64
+        /// The baseline's window ids and copies ("pid_startms"), for `recover`; nil in records from before 0.10.49.
+        var ids: [UInt32]? = nil
+        var copies: [String]? = nil
         var pid: Int32?
         var started: String?
         var window: UInt32?
@@ -611,8 +860,44 @@ enum LiveZoom {
             guard let result = held.result else { return nil }
             return HeadlessEnsure.Window(id: id, pid: copy.pid, role: AX.string(window, kAXRoleAttribute) ?? "",
                                          subrole: AX.string(window, kAXSubroleAttribute),
-                                         identifier: AX.string(window, kAXIdentifierAttribute), elements: result.elements)
+                                         identifier: AX.string(window, kAXIdentifierAttribute), elements: result.elements,
+                                         truncated: result.truncated, fullScreen: fullScreen(window),
+                                         closable: closeButton(window) != nil)
         }
+    }
+
+    /// AXFullScreen; unreadable counts as full screen, so the close button is never pressed on a guess.
+    static func fullScreen(_ window: AXUIElement) -> Bool {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &value) == .success, let on = value as? Bool else { return true }
+        return on
+    }
+
+    /// The window's own title-bar close button, when it has one that takes AXPress.
+    static func closeButton(_ window: AXUIElement) -> AXUIElement? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(window, kAXCloseButtonAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        let button = value as! AXUIElement
+        return LivePress.actions(button).contains(kAXPressAction as String) ? button : nil
+    }
+
+    /// That window's close button's AXPress (no posted input); nil when it has none.
+    static func close(_ copy: HeadlessEnsure.Copy, _ windowID: UInt32) -> (() -> Bool)? {
+        let cg = cgWindows(copy.pid)
+        guard let window = axWindows(copy.pid).first(where: { self.windowID(AXPageNode(element: $0).frame, in: cg) == windowID }),
+              !fullScreen(window), let button = closeButton(window) else { return nil }
+        return { AXUIElementPerformAction(button, kAXPressAction as CFString) == .success }
+    }
+
+    /// IOHIDSystem's HIDIdleTime in seconds: how long since a person (or posted input) last touched this Mac.
+    static func hidIdle() -> TimeInterval? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))
+        guard service != 0 else { return nil }
+        defer { IOObjectRelease(service) }
+        guard let value = IORegistryEntryCreateCFProperty(service, "HIDIdleTime" as CFString, kCFAllocatorDefault, 0)?
+            .takeRetainedValue() as? NSNumber else { return nil }
+        return value.doubleValue / 1_000_000_000
     }
 
     /// Walks that window for exactly one enabled control named `element`'s label and returns its AXPress.

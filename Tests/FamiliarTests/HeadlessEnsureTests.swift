@@ -50,6 +50,8 @@ struct HeadlessEnsureTests {
         var store: URL { dir.appendingPathComponent("ensure-bindings.json") }
         /// Called on each `alive` check (a lock probe uses it).
         var onAlive: (() -> Void)? = nil
+        /// Seconds since a person last touched the Mac; nil when unreadable. Idle for a long time by default.
+        var idle: TimeInterval? = 1e9
 
         deinit { try? FileManager.default.removeItem(at: dir) }
 
@@ -77,6 +79,15 @@ struct HeadlessEnsureTests {
                 wait: { seconds in
                     self.clock = self.clock.addingTimeInterval(seconds)
                     self.onWait?(self)
+                },
+                idle: { self.idle },
+                close: { copy, windowID in
+                    guard self.windows.contains(where: { $0.id == windowID && $0.pid == copy.pid && $0.closable }) else { return nil }
+                    return {
+                        self.pressed.append("close")
+                        self.onPress["close"]?(self)
+                        return true
+                    }
                 })
         }
     }
