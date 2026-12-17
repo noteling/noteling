@@ -20,6 +20,7 @@ struct EnsureGenericLoopTests {
         var active: [Bool] = []
         var pressed: [String] = []
         var pressOK = true
+        var ambiguous = false
         var turnCost: TimeInterval = 5
         var turnsTaken = 0
 
@@ -33,7 +34,10 @@ struct EnsureGenericLoopTests {
                     self.clock.addTimeInterval(self.turnCost)
                     return self.turns.isEmpty ? L.Turn(move: .giveUp, calls: 1) : self.turns.removeFirst()
                 },
-                press: { info in self.pressed.append(info.label); return self.pressOK },
+                press: { info in
+                    if self.ambiguous { return .ambiguous }
+                    self.pressed.append(info.label); return self.pressOK ? .pressed : .failed
+                },
                 readback: { self.readbacks.isEmpty ? .notYet("not_recognized") : self.readbacks.removeFirst() })
         }
 
@@ -221,6 +225,78 @@ struct EnsureGenericLoopTests {
         // saw is stderr material: it is not part of a step.
         let json = String(decoding: try! JSONEncoder().encode(o.steps), as: UTF8.self)
         #expect(!json.contains("Ada"))
+    }
+
+    // Quill event-c8ef4d31 (3): a bad answer costs its call and presses nothing; a second bad answer in a row is 16.
+    @Test
+    func oneBadAnswerCostsACallAndTheLoopGoesOn() {
+        let r = Rig()
+        r.turns = [L.Turn(move: .bad, calls: 1), Self.press("Got it", calls: 1)]
+        r.readbacks = [.reached("audio_joined")]
+        let o = r.run()
+        #expect(o.exit == 0)
+        #expect(r.pressed == ["Got it"])
+        #expect(r.turnsTaken == 2)
+    }
+
+    @Test
+    func twoBadAnswersInARowAreStuck() {
+        let r = Rig()
+        r.turns = [L.Turn(move: .bad, calls: 1), L.Turn(move: .bad, calls: 1), Self.press("Got it", calls: 1)]
+        let o = r.run()
+        #expect(o.exit == 16)
+        #expect(o.reason == "generic_stuck")
+        #expect(o.detail == "bad_answers")
+        #expect(r.pressed.isEmpty)
+        #expect(r.turnsTaken == 2)
+    }
+
+    @Test
+    func badAnswersMustBeInARow() {
+        let r = Rig()
+        r.turns = [L.Turn(move: .bad, calls: 1), Self.press("Next", calls: 1), L.Turn(move: .bad, calls: 1),
+                   Self.press("Got it", calls: 1)]
+        r.readbacks = [.notYet("not_recognized"), .reached("audio_joined")]
+        let o = r.run()
+        #expect(o.exit == 0)
+        #expect(r.pressed == ["Next", "Got it"])
+    }
+
+    @Test
+    func badAnswersCountTowardTheSixteenCalls() {
+        let r = Rig()
+        // bad, press, bad, press ... each one call: 16 calls end it before a 9th press could be reached.
+        r.turns = (1...20).flatMap { _ in [L.Turn(move: .bad, calls: 1), Self.press("Next", calls: 1)] }
+        let o = r.run(L.Limits(presses: 99, wall: 999, calls: 16))
+        #expect(o.exit == 16)
+        #expect(r.turnsTaken == 16)
+        #expect(r.pressed.count == 8)
+    }
+
+    @Test
+    func aStuckTurnEndsWithItsDetail() {
+        for detail in ["no_ax_controls", "ambiguous_target"] {
+            let r = Rig()
+            r.turns = [L.Turn(move: .stuck(detail), calls: 0)]
+            let o = r.run()
+            #expect(o.exit == 16, Comment(rawValue: detail))
+            #expect(o.reason == "generic_stuck", Comment(rawValue: detail))
+            #expect(o.detail == detail, Comment(rawValue: detail))
+            #expect(r.pressed.isEmpty, Comment(rawValue: detail))
+        }
+    }
+
+    @Test
+    func aTargetMissingOrDoubledAtPressTimeIsStuckNotRetried() {
+        let r = Rig()
+        r.ambiguous = true
+        r.turns = [Self.press("Got it"), Self.press("Got it")]
+        let o = r.run()
+        #expect(o.exit == 16)
+        #expect(o.detail == "ambiguous_target")
+        #expect(r.pressed.isEmpty)
+        #expect(r.turnsTaken == 1)
+        #expect(o.steps.last?.pressed == nil)
     }
 
     @Test

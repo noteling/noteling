@@ -34,7 +34,14 @@ enum EnsureGeneric {
         case needsText
         /// The model stopped, or said it was done; neither is success.
         case giveUp
+        /// The answer was not one of the allowed JSON shapes, or named no listed control: costs the call, presses nothing.
+        case bad
+        /// The turn itself can't go on (`no_ax_controls`, `ambiguous_target`): 16 with that detail, no model text.
+        case stuck(String)
     }
+
+    /// What the press hand did: pressed, the AXPress failed, or the control was missing or not unique at press time.
+    enum PressResult: Equatable { case pressed, failed, ambiguous }
 
     struct Turn: Equatable {
         var move: Move
@@ -55,6 +62,8 @@ enum EnsureGeneric {
         var exit: Int32
         var reason: String
         var steps: [Step]
+        /// Why it stopped, for 16 (`no_ax_controls`, `ambiguous_target`, `bad_answers`); nil otherwise.
+        var detail: String? = nil
         /// For stderr only.
         var saw: [String]
     }
@@ -67,7 +76,7 @@ enum EnsureGeneric {
         /// One look-and-choose turn, given the tool calls and the time left.
         var turn: (_ callsLeft: Int, _ deadline: Date) -> Turn
         /// Presses the chosen control in the bound Zoom copy; true when the AXPress went through.
-        var press: (IrreversibleGuard.ElementInfo) -> Bool
+        var press: (IrreversibleGuard.ElementInfo) -> PressResult
         var readback: () -> Readback
     }
 
@@ -133,7 +142,7 @@ enum EnsureGeneric {
             calls += turn.calls
             if let s = turn.saw, !s.isEmpty { saw.append(s) }
             switch turn.move {
-            case .giveUp:
+            case .giveUp, .bad, .stuck:
                 return end(.stuck, "generic_stuck")
             case .needsText:
                 return end(.needsText, "needs_text")
@@ -149,11 +158,46 @@ enum EnsureGeneric {
                     steps.append(Step(pressed: nil, readback: nil, owner: now))
                     return end(.needsPerson, "needs_person")
                 }
-                let pressed = hands.press(info)
+                let pressed = hands.press(info) == .pressed
                 let back = hands.readback()
                 steps.append(Step(pressed: pressed ? info.label : nil, readback: back.state, owner: now))
                 if case .reached = back { return end(.cleared, "generic_cleared") }
             }
         }
+    }
+
+    // MARK: the model turn (Quill event-c8ef4d31): one plain call, no tools; the model only names an index.
+
+    /// One pressable control as the model sees it, numbered from 1 in the prompt.
+    struct Control: Equatable {
+        var info: IrreversibleGuard.ElementInfo
+        var inSheet: Bool
+    }
+
+    /// One read of the bound copy's front window: its pressable controls and its static text (untrusted, model only).
+    struct Snapshot: Equatable {
+        var controls: [Control]
+        var text: String
+    }
+
+    enum Answer: Equatable { case press(Int), needsText, giveUp, bad }
+
+    static let textCap = 2048
+    static let controlCap = 40
+    static let labelCap = 80
+
+    /// The pressable controls and the static text of one strict-reader window. STUB.
+    static func snapshot(_ window: HeadlessEnsure.Window) -> Snapshot { Snapshot(controls: [], text: "") }
+
+    /// The one prompt: goal, numbered controls, capped window text marked as data, and the only allowed answers. STUB.
+    static func prompt(_ snap: Snapshot, goal: String) -> String { "" }
+
+    /// The model's answer: exactly one allowed JSON shape, with a 1-based index into `count` controls. STUB.
+    static func parse(_ raw: String?, count: Int) -> Answer { .giveUp }
+
+    /// The `Hands.turn` made from a fresh look and one model call. STUB.
+    static func modelTurn(goal: String, look: @escaping () -> Snapshot,
+                          ask: @escaping (_ prompt: String, _ deadline: Date) -> String?) -> (Int, Date) -> Turn {
+        { _, _ in Turn(move: .giveUp, calls: 1) }
     }
 }
