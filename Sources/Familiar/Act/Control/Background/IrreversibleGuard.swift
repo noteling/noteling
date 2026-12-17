@@ -206,7 +206,10 @@ enum IrreversibleGuard {
     /// Pure. classifyKey's forbidden combos first; then a Return that can send in a filled composer is forbidden with
     /// `composerReturnReason` (or `addressBarReturnReason`). `focused` is nil when no text field of the target has focus.
     static func classifyKey(_ combo: String, focused: ElementInfo?, inSheetOrDialog: Bool) -> Classification {
-        classifyKey(combo)   // fail-first stub
+        let plain = classifyKey(combo)
+        if case .forbidden = plain { return plain }
+        guard let f = focused, isComposer(f, inSheetOrDialog: inSheetOrDialog), isSendingReturn(combo), hasText(f.value) else { return plain }
+        return .forbidden(isAddressBar(f) ? addressBarReturnReason : composerReturnReason)
     }
 
     /// Pure. Text typed with posted key events: each "\n" / "\r" becomes a Return (`PidEvents.type`). Forbidden in a
@@ -214,7 +217,13 @@ enum IrreversibleGuard {
     /// own reason. An Accessibility insert posts no Return, so `ActionLadder` may still insert newlines into an
     /// AXTextArea that way (amendment 2).
     static func classifyTypedReturn(_ text: String, into el: ElementInfo, inSheetOrDialog: Bool) -> Classification {
-        classifyType(into: el)   // fail-first stub
+        let plain = classifyType(into: el)
+        if case .forbidden = plain { return plain }
+        let isReturn: (Character) -> Bool = { $0 == "\n" || $0 == "\r" || $0 == "\r\n" }
+        guard isComposer(el, inSheetOrDialog: inSheetOrDialog), let last = text.lastIndex(where: isReturn) else { return plain }
+        // Any Return with something typed before it (in the field or in this text) can send.
+        guard hasText(el.value) || text[..<last].contains(where: { !isReturn($0) }) else { return plain }
+        return .forbidden(isAddressBar(el) ? addressBarReturnReason : composerReturnReason)
     }
 
     /// The human said yes to one press (or a few) of one control, for a little while.

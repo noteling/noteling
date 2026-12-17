@@ -538,7 +538,16 @@ final class ActionLadder {
             onRefused?(TaskHandback.refusal(forbidden: why))
             return .text("Not done: \(why). Noteling never types there.", isError: true)
         }
-        let keysMaySend = false   // fail-first stub
+        // #333: posted keys turn "\n" into Return, which can send a filled composer. A text area takes the newlines
+        // through the Accessibility insert below instead (no key is posted); any other field refuses before typing.
+        var keysMaySend = false
+        if case .forbidden(let why) = IrreversibleGuard.classifyTypedReturn(text, into: info, inSheetOrDialog: focus.inSheetOrDialog) {
+            guard role == "AXTextArea" else {
+                onRefused?(TaskHandback.refusal(forbidden: why))
+                return .text(IrreversibleGuard.composerReturnMessage(why), isError: true)
+            }
+            keysMaySend = true
+        }
         ghost?.underline(rectCG: axFrame(field))
         let expecting = ActionVerifier.Expectation.valueContains(String(text.prefix(24)))
         var inputWasPosted = false
@@ -630,7 +639,14 @@ final class ActionLadder {
             onRefused?(TaskHandback.refusal(forbidden: why))
             return .text("Not done: \(why). Noteling never does that in the background.", isError: true)
         }
+        // #333: Return (or Cmd/Ctrl+Return) in a filled message box sends it; that goes through send_message, which
+        // asks. Refused in ask-first and smooth alike, before any key is posted.
         let focus = typingFocus().flatMap { $0.belongsToTarget ? $0 : nil }
+        if case .forbidden(let why) = IrreversibleGuard.classifyKey(combo, focused: focus?.info, inSheetOrDialog: focus?.inSheetOrDialog ?? false),
+           why == IrreversibleGuard.composerReturnReason || why == IrreversibleGuard.addressBarReturnReason {
+            onRefused?(TaskHandback.refusal(forbidden: why))
+            return .text(IrreversibleGuard.composerReturnMessage(why), isError: true)
+        }
         caption(hold == nil ? "Pressing \(combo)" : "Holding \(combo)")
         guard let (code, flags) = ComputerController.parseCombo(combo) else {
             if combo.count == 1 { return await type(combo, verdict: report) }
