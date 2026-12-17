@@ -198,6 +198,59 @@ struct HeadlessEnsureGenericTests {
         #expect(world.pressed == ["Got it"])
     }
 
+    // Quill event-a71fdd0d (b): one token per call, whatever the path. The generic loop spends ask.key before its first
+    // press; on cleared the strict rerun reuses that spend. So a stuck call that pressed can't be replayed.
+    @Test
+    func replayingTheTokenAfterAGenericPressIsRefusedWithZeroPresses() {
+        let (world, b) = T.joined(muted: false)
+        world.windows.append(Self.dialog(["Test Microphone", "Got it"]))   // pressing it changes nothing
+        T.mutes(world)
+        let model = Model(); model.answers = ["{\"press\": 2}", "{\"give_up\": true}"]
+        let (code, report, _) = Self.run(Self.hands(world, model), T.args("muted", baseline: b))
+        #expect(code == 16)
+        #expect(report.path == "generic")
+        #expect(world.pressed == ["Got it"])
+        #expect(world.spent == [T.key])
+        let again = Model(); again.answers = ["{\"press\": 2}"]
+        let (code2, report2, _) = Self.run(Self.hands(world, again), T.args("muted", baseline: b))
+        #expect(code2 == HeadlessClick.Exit.pageChanged.rawValue)
+        #expect(report2.reason == "token_used")
+        #expect(report2.path == "generic")
+        #expect(world.pressed == ["Got it"])
+    }
+
+    @Test
+    func aClearedCallSpendsOneTokenAndTheStrictPressReusesIt() {
+        let (world, b) = Self.preflightOver()
+        let model = Model(); model.answers = ["{\"press\": 2}"]
+        let (code, _, _) = Self.run(Self.hands(world, model), T.args("muted", baseline: b))
+        #expect(code == 0)
+        #expect(world.pressed == ["Got it", "Mute audio"])
+        #expect(world.spent == [T.key])
+    }
+
+    @Test
+    func aStuckCallThatPressedNothingLeavesTheTokenUnspent() {
+        let (world, b) = Self.preflightOver()
+        let model = Model(); model.answers = ["{\"give_up\": true}"]
+        let (code, _, _) = Self.run(Self.hands(world, model), T.args("muted", baseline: b))
+        #expect(code == 16)
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    // Quill event-a71fdd0d (c): only recover's loop refuses "join"; --ensure may join from a pre-join dialog.
+    @Test
+    func ensuresLoopMayStillPressJoinWithoutVideo() {
+        let (world, b) = T.joined(muted: false)
+        world.windows.append(Self.dialog(["Test Microphone", "Join without Video"]))
+        T.mutes(world)
+        world.onPress["Join without Video"] = { w in w.windows.removeAll { $0.id == 90 } }
+        let model = Model(); model.answers = ["{\"press\": 2}"]
+        let (code, _, _) = Self.run(Self.hands(world, model), T.args("muted", baseline: b))
+        #expect(code == 0)
+        #expect(world.pressed == ["Join without Video", "Mute audio"])
+    }
+
     // MARK: - recover (Quill scope r2: the same loop on its no-route dismiss paths; Leave stays on D1-D3)
 
     typealias R = HeadlessEnsureRecoverTests
@@ -278,5 +331,46 @@ struct HeadlessEnsureGenericTests {
         #expect(world.pressed.isEmpty)
         #expect(code == 16)
         #expect(report.detail == "no_ax_controls")
+    }
+
+    // Quill event-a71fdd0d (c): recover only exists to get out, so its loop never enters a meeting or audio: any label
+    // with "join" in it (any case) is 19 with nothing pressed and nothing spent.
+    @Test(arguments: ["Join without Video", "Join Audio", "Join with Computer Audio"])
+    func recoversLoopRefusesAnyJoin(_ label: String) {
+        let world = Self.recoverWorld(["Test Microphone", "Test Camera", label])
+        world.onPress[label] = { w in w.windows.removeAll { $0.id == 78 } }
+        let model = Model(); model.answers = ["{\"press\": 3}"]
+        let (code, report, _) = Self.run(Self.hands(world, model), R.recover)
+        #expect(code == 19)
+        #expect(report.reason == "never_do_refused")
+        #expect(report.path == "generic")
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    // Quill event-a71fdd0d (b), recover's side.
+    @Test
+    func recoverReplayedAfterAGenericPressIsRefusedWithZeroPresses() {
+        let world = Self.recoverWorld(["Test Microphone", "Test Camera", "Got it"])   // pressing it changes nothing
+        let model = Model(); model.answers = ["{\"press\": 3}", "{\"give_up\": true}"]
+        let (code, _, _) = Self.run(Self.hands(world, model), R.recover)
+        #expect(code == 16)
+        #expect(world.pressed == ["Got it"])
+        #expect(world.spent == [T.key])
+        let again = Model(); again.answers = ["{\"press\": 3}"]
+        let (code2, report2, _) = Self.run(Self.hands(world, again), R.recover)
+        #expect(code2 == HeadlessClick.Exit.pageChanged.rawValue)
+        #expect(report2.reason == "token_used")
+        #expect(world.pressed == ["Got it"])
+    }
+
+    @Test
+    func recoverClearedByTheLoopSpendsOneTokenForTheDismissAndTheLeave() {
+        let world = Self.recoverWorld(["Test Microphone", "Test Camera", "Got it"])
+        world.onPress["Got it"] = { w in w.windows.removeAll { $0.id == 78 } }
+        let model = Model(); model.answers = ["{\"press\": 3}"]
+        let (code, _, _) = Self.run(Self.hands(world, model), R.recover)
+        #expect(code == 0)
+        #expect(world.pressed == ["Got it", "Leave"])
+        #expect(world.spent == [T.key])
     }
 }
