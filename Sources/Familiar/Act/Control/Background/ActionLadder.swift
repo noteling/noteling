@@ -56,6 +56,11 @@ final class ActionLadder {
     var performPress: (AXUIElement) -> Void = { _ = AXUIElementPerformAction($0, kAXPressAction as CFString) }
     var refreshWindow: (inout TargetWindow) -> Bool = { $0.refresh() }
     var postMessageReturn: (pid_t) -> Void = { PidEvents.press(pid: $0, code: 36, flags: []) }
+    // do_steps seams (tests): a scripted verdict instead of reading the app, a scripted answer from the yield, and the
+    // one look at the end of a batch.
+    var verifyOverride: ((ActionVerifier.Expectation) async -> Verdict)?
+    var clearOverride: (() async -> Bool)?
+    var finalLook: (() async -> ToolResult)?
 
     init(target: TargetWindow, maxLongEdge: Int) {
         self.target = target
@@ -211,6 +216,19 @@ final class ActionLadder {
             for k in AX.children(el).reversed() { stack.append(k) }
         }
         return .text(lines.isEmpty ? "No element with text matching “\(query)”. Try a screenshot or zoom." : lines.joined(separator: "\n"))
+    }
+
+    /// Tests plant find results without an Accessibility tree.
+    func setHitsForTesting(_ planted: [Int: AXUIElement]) { hits = planted }
+
+    /// find_on_screen with several queries (1-6) under one id space. Not implemented yet (fail-first).
+    func find(queries: [String]) -> ToolResult {
+        .text("find_on_screen with queries is not implemented yet.", isError: true)
+    }
+
+    /// do_steps: 1-6 press/type/key steps by #id. Not implemented yet (fail-first).
+    func doSteps(_ steps: [[String: Any]]) async -> ToolResult {
+        .text("do_steps is not implemented yet.", isError: true)
     }
 
     func clickElement(id: Int) async -> ToolResult {
