@@ -7,7 +7,8 @@ import ApplicationServices
 enum HeadlessRead {
     /// 0 read or found (for `--find`: at least one hit in the read, on screen or not; see `Found.visible`), 1 not found, 2 a usage mistake, 3 no browser window with a page (or, for a native `--app`, no window of it), 4 Accessibility not granted,
     /// 5 read only in part (the page still loading, or the walk stopped at its budget).
-    enum Exit: Int32 { case ok = 0, notFound = 1, usage = 2, noWindow = 3, noPermission = 4, partial = 5 }
+    /// `ambiguous` (12, as `--ensure`'s): more than one copy of the `--app` is running and no `--pid` named one (#281).
+    enum Exit: Int32 { case ok = 0, notFound = 1, usage = 2, noWindow = 3, noPermission = 4, partial = 5, ambiguous = 12 }
 
     /// The counts `--read-page` has always printed, as fields.
     struct Counts: Codable, Equatable {
@@ -81,6 +82,53 @@ enum HeadlessRead {
         /// already on, so the page was read once with no time to build).
         var bundle: String?
         var heldNow: Bool?
+        /// With `--app`: the pid of the copy this call bound to (#281), so a caller can check it is its own copy.
+        var pid: Int32?
+        /// "app_ambiguous" (exit 12) only: the pids of the copies a person could use, ascending; pass one as `--pid`.
+        var pids: [Int32]?
+    }
+
+    // MARK: - Which copy of the `--app` (#281)
+
+    /// `--pid N`: N, nil when absent, or the usage report refusing it. It needs `--app` (it picks one copy of that app).
+    enum PidArgument { case pid(pid_t?), refused(Report) }
+
+    static func pidArgument(_ args: [String], app: String?) -> PidArgument {
+        let given = value(after: "--pid", in: args)
+        guard case .some(let text) = given else { return .pid(nil) }
+        func usage(_ message: String) -> PidArgument { .refused(Report(ok: false, exit: Exit.usage.rawValue, error: message)) }
+        guard let text else { return usage("A flag is missing its value.") }
+        guard let pid = pid_t(text), pid > 0 else { return usage("--pid takes a process id: a whole number above 0.") }
+        guard app != nil else { return usage("--pid goes with --app: it names one running copy of that app.") }
+        return .pid(pid)
+    }
+
+    /// The copy a headless command reads: the browser nearest the front with no `--app`; with one, the copy `--pid`
+    /// names or the only one a person could use. Two or more and no `--pid` is refused (exit 12, "app_ambiguous", with
+    /// their pids), never guessed; a `--pid` that isn't such a copy is refused (exit 2, "pid_mismatch").
+    /// `pid`: the one `pick` settled on, reported as is (with no listing, the copy's own).
+    enum Bound { case copy(NSRunningApplication?, pid: pid_t?), refused(Report) }
+
+    static func bind(app: String?, pid: pid_t?, browser: Browser) -> Bound {
+        guard let app else { return .copy(browser.app(nil), pid: nil) }
+        guard let candidates = browser.candidates else {
+            let copy = browser.app(app)
+            return .copy(copy, pid: copy?.processIdentifier)
+        }
+        switch RunningApp.pick(candidates(app), pid: pid) {
+        case .none: return .copy(nil, pid: nil)
+        case .one(let pid):
+            let copy = browser.copy(pid)
+            return .copy(copy, pid: copy == nil ? nil : pid)
+        case .ambiguous(let pids):
+            return .refused(Report(ok: false, exit: Exit.ambiguous.rawValue,
+                                   error: "More than one copy of \(app) is running and one may be the person's own; I won't guess. Give --pid with one of pids.",
+                                   reason: "app_ambiguous", pids: pids))
+        case .pidMismatch:
+            return .refused(Report(ok: false, exit: Exit.usage.rawValue,
+                                   error: "--pid \(pid ?? 0) isn't a running copy of \(app) a person could use (another app's, gone, or background-only).",
+                                   reason: "pid_mismatch"))
+        }
     }
 
     /// The browser a call found and held, when it found one.
@@ -195,10 +243,21 @@ enum HeadlessRead {
             say(json(Report(ok: false, exit: Exit.usage.rawValue, error: "A flag is missing its value.")))
             return Exit.usage.rawValue
         }
+        let pid: pid_t?
+        switch pidArgument(args, app: app ?? nil) {
+        case .refused(let report): say(json(report)); return report.exit
+        case .pid(let given): pid = given
+        }
         let native = isNative(app ?? nil) ? app ?? nil : nil
         let trusted = browser.trusted()
-        var page: PageSnapshot?, seen: Seen?
-        if trusted, let running = browser.app(app ?? nil) {
+        var page: PageSnapshot?, seen: Seen?, bound: NSRunningApplication?, boundPid: pid_t?
+        if trusted {
+            switch bind(app: app ?? nil, pid: pid, browser: browser) {
+            case .refused(let report): say(json(report)); return report.exit
+            case .copy(let copy, let pid): bound = copy; boundPid = pid
+            }
+        }
+        if let running = bound {
             if native != nil {
                 page = browser.readWindow(running)
             } else {
@@ -207,8 +266,9 @@ enum HeadlessRead {
                 seen = Seen(bundle: running.bundleIdentifier, heldNow: held.fresh)
             }
         }
-        let report = report(page, trusted: trusted, full: args.contains("--full"), contains: contains ?? nil,
+        var report = report(page, trusted: trusted, full: args.contains("--full"), contains: contains ?? nil,
                             find: find ?? nil, role: role ?? nil, seen: seen, native: native)
+        if app != nil { report.pid = boundPid }
         say(json(report))
         return report.exit
     }

@@ -87,4 +87,38 @@ struct RunningAppTests {
             #expect(usesIt, "\(file)")
         }
     }
+
+    // MARK: - #281: headless --app picks no copy by itself when there is more than one
+
+    @Test func twoCopiesAndNoPidAreAmbiguousWithTheirPidsInOrder() {
+        #expect(RunningApp.pick([C(pid: 900, policy: .regular), Self.person], pid: nil) == .ambiguous([501, 900]))
+        #expect(RunningApp.pick([Self.helper, Self.person, Self.headless], pid: nil) == .ambiguous([501, 640]))
+    }
+
+    @Test func oneCopyIsPickedAsBefore() {
+        #expect(RunningApp.pick([Self.person], pid: nil) == .one(501))
+        #expect(RunningApp.pick([Self.headless, Self.person], pid: nil) == .one(501))
+    }
+
+    @Test func noCopyAPersonCouldUseIsNone() {
+        #expect(RunningApp.pick([], pid: nil) == .none)
+        #expect(RunningApp.pick([Self.headless], pid: nil) == .none)
+    }
+
+    @Test func aPidPicksThatCopyAmongSeveral() {
+        #expect(RunningApp.pick([Self.person, C(pid: 900, policy: .regular)], pid: 900) == .one(900))
+        #expect(RunningApp.pick([Self.person, Self.helper], pid: 640) == .one(640))
+        #expect(RunningApp.pick([Self.person], pid: 501) == .one(501))
+    }
+
+    @Test func aPidOfAnotherAppOrABackgroundOnlyCopyIsAMismatch() {
+        #expect(RunningApp.pick([Self.person], pid: 4242) == .pidMismatch)
+        #expect(RunningApp.pick([], pid: 501) == .pidMismatch)
+        #expect(RunningApp.pick([Self.person, Self.headless], pid: 777) == .pidMismatch)
+    }
+
+    /// In-app hints and chat keep choosing the front copy (#176): #281 changes headless commands only.
+    @Test func chooseStillTakesTheFrontCopy() {
+        #expect(RunningApp.choose([Self.person, C(pid: 900, policy: .regular)], frontWindowOwners: { [900] }) == 900)
+    }
 }

@@ -286,6 +286,12 @@ Unlike exit 10, do not retry the same fire. Nothing retries automatically. Re-re
 - The guard sees each control's subrole: a window's own close, minimise, zoom and full-screen buttons are refused (exit 7 `guard_forbidden`), as are menu items.
 - A native button named only by text inside it (no title or description) is refused at the press with exit 6 `control_changed`, never pressed.
 
+**Which copy of the app (`--pid N`, #281; seam change).** `--find`, `--read-page --json`, `--click`, `--click-at` and `--type` with `--app` never choose between copies themselves. One of them may be the person's own, and a program must not send input there by guessing.
+- With two or more running copies of the `--app` that a person could use (background-only copies don't count) and no `--pid`, the call is refused with exit 12 `reason: "app_ambiguous"`, the same meaning as `--ensure`'s: more than one copy, no guess. Nothing is read. The refusal carries `pids`, the candidates in ascending order, so the caller can retry with one of them.
+- `--pid N` binds to that copy. N must be a running process with the `--app` bundle id that isn't background-only. Otherwise the call is refused with exit 2 `reason: "pid_mismatch"`. `--pid` without `--app` is a usage error (exit 2), and so is an N that isn't a whole number above 0.
+- Every `--app` result carries `pid`, the process it bound to, so a caller can check that it drove its own copy. Without `--app`, the browser nearest the front is read as before and no `pid` is given.
+- With exactly one copy, nothing changes except the added `pid`. In `--session`, each line resolves on its own. In-app hints and chat still use the copy that owns the frontmost window.
+
 **Press at a point (`--click-at X,Y`, #283).** For a control a program sees in a window capture but can't name, such as an icon-only button:
 ```
 build/Noteling.app/Contents/MacOS/Noteling --click-at X,Y [--app BUNDLE] [--window X,Y,W,H] --json --token T --prepare

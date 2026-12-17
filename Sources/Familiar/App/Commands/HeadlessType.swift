@@ -209,20 +209,34 @@ extension HeadlessClick {
     static func runType(_ args: [String], hands: Hands = .live, print say: (String) -> Void = { print($0) }) -> Int32 {
         let browser = hands.browser
         defer { browser.settle() }
-        func out(_ report: Report) -> Int32 { say(json(report)); return report.exit }
+        var bound: pid_t?
+        func out(_ report: Report) -> Int32 {
+            var report = report
+            if report.pid == nil { report.pid = bound }
+            say(json(report)); return report.exit
+        }
         let ask: Ask
         switch askType(args) {
         case .failure(let usage): return out(Report(ok: false, exit: HeadlessRead.Exit.usage.rawValue, error: usage.message))
         case .success(let a): ask = a
         }
         let app = HeadlessRead.value(after: "--app", in: args) ?? nil
+        let pid: pid_t?
+        switch HeadlessRead.pidArgument(args, app: app) {
+        case .refused(let r): return out(refusal(r))
+        case .pid(let given): pid = given
+        }
         let native = HeadlessRead.isNative(app)
         guard browser.trusted() else {
             return out(Report(ok: false, exit: HeadlessRead.Exit.noPermission.rawValue,
                               error: "Accessibility permission isn't granted to the app running this."))
         }
         let page: PageSnapshot?
-        let running = browser.app(app)
+        let running: NSRunningApplication?
+        switch HeadlessRead.bind(app: app, pid: pid, browser: browser) {
+        case .refused(let r): return out(refusal(r))
+        case .copy(let copy, let pid): running = copy; if app != nil { bound = pid }
+        }
         if let running { page = native ? browser.readWindow(running) : ReadPageCommand.read(running, with: browser) } else { page = nil }
         guard let running, let page else {
             if native {
