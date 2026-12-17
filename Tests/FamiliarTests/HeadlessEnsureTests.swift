@@ -455,6 +455,25 @@ struct HeadlessEnsureTests {
         #expect(after.0 == 0 && after.1.ok && after.1.reason == nil)
     }
 
+    @Test func muteOnABoundWindowThatLostItsMarksIsNotRecognizedToo() {
+        let (world, baseline) = Self.joined(muted: false)
+        _ = Self.run(world, Self.args("unmuted", baseline: baseline))
+        world.windows = [Self.home, Self.window(77, ["Participants", "Chat"])]
+        let (code, report, _) = Self.run(world, Self.args("muted", baseline: baseline))
+        #expect(code == HeadlessRead.Exit.noWindow.rawValue && report.reason == "not_recognized" && report.seen != nil)
+        #expect(world.pressed.isEmpty)
+    }
+
+    @Test func aBoundWindowWithoutMarksBesideAnotherMeetingIsStillWindowGone() {
+        // Another meeting window is there: that is no recognizer miss on ours, so it stays the binding refusal (11).
+        let (world, baseline) = Self.joined(muted: false)
+        _ = Self.run(world, Self.args("unmuted", baseline: baseline))
+        world.windows = [Self.home, Self.window(77, ["Participants", "Chat"]), Self.meeting(78, muted: false)]
+        let (code, report, _) = Self.run(world, Self.args("left", baseline: baseline))
+        #expect(code == HeadlessEnsure.Exit.bindingLost.rawValue && report.reason == "window_gone")
+        #expect(world.pressed.isEmpty)
+    }
+
     // MARK: - Output
 
     @Test func noWindowWordsLeave() {

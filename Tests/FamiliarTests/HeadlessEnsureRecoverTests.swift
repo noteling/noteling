@@ -82,6 +82,7 @@ struct HeadlessEnsureRecoverTests {
         let (code, report, _) = T.run(world, Self.recover)
         #expect(code == HeadlessRead.Exit.noWindow.rawValue && report.ok == false && report.reason == "no_meeting")
         #expect(report.pressed == false && report.state_after == nil && report.state_before == nil)
+        #expect(report.seen?.copies == 1 && report.seen?.windows == 1 && report.seen?.marks_visible == 0)
         #expect(world.pressed.isEmpty && world.spent.isEmpty)
     }
 
