@@ -76,6 +76,12 @@ struct HeadlessEnsureTileAudioTests {
         #expect(HeadlessEnsure.labelMatches("Leave (⌘W)", [HeadlessEnsure.Zoom.leave]))
     }
 
+    /// The meeting marks take the same shortcut suffix: a window whose only marks carry one is still a meeting window.
+    @Test func suffixedMarksAloneMakeAMeetingWindow() {
+        #expect(HeadlessEnsure.isMeeting(T.window(77, ["Mute my audio (⇧⌘A)", "Leave (⌘W)"])))
+        #expect(!HeadlessEnsure.isMeeting(T.window(78, ["Mute my audio options", "Leave the lobby"])))
+    }
+
     // MARK: - F2: the one tile, read-only
 
     @Test(arguments: [false, true])
@@ -130,6 +136,46 @@ struct HeadlessEnsureTileAudioTests {
         let (code, report, _) = T.run(world, T.args("muted", baseline: base.baseline))
         #expect(code == HeadlessEnsure.Exit.ambiguous.rawValue && report.reason == "controls_hidden")
         #expect(report.state_before == "unmuted")
+        #expect(world.pressed.isEmpty)
+    }
+
+    /// A hidden mic control still wins over a tile: the tile is read only when no control exists at all.
+    @Test func aHiddenMicControlWinsOverTheTile() {
+        var w = T.window(77, ["Leave"])
+        w.elements.append(HeadlessReadTests.element("AXButton", "Unmute my audio", CGRect(x: 0, y: 0, width: 9, height: 9), visible: false))
+        w.tiles = [Self.unmutedTile]
+        #expect(HeadlessEnsure.audio(w) == .muted)
+    }
+
+    /// The unrecognized bound window is read from its tile only while it is the same window (identity) and only for
+    /// the audio reads, with no pre-join dialog up; anything else keeps the generic path.
+    @Test func aChangedWindowIsNotReadFromItsTile() {
+        let (world, b) = Self.boundThenHidden([Self.unmutedTile])
+        world.windows = world.windows.map { w in
+            guard w.id == 77 else { return w }
+            var c = w; c.subrole = "AXDialog"; return c
+        }
+        let model = G.Model()
+        let (_, report, _) = G.run(G.hands(world, model), T.args("audio_joined", baseline: b, key: String(repeating: "ef", count: 32)))
+        #expect(!report.ok)
+        #expect(world.pressed.isEmpty)
+    }
+
+    @Test func aPreflightDialogStopsTheTileRead() {
+        let (world, b) = Self.boundThenHidden([Self.unmutedTile])
+        world.windows.append(G.dialog(["Test Microphone", "Got it"]))
+        let model = G.Model()
+        let (_, report, _) = G.run(G.hands(world, model), T.args("audio_joined", baseline: b, key: String(repeating: "ef", count: 32)))
+        #expect(!report.ok)
+        #expect(world.pressed.isEmpty)
+    }
+
+    @Test func aMuteAskOnAnUnrecognizedWindowIsNotAnsweredFromTheTile() {
+        let (world, b) = Self.boundThenHidden([Self.mutedTile], muted: true)
+        let model = G.Model()
+        let (_, report, _) = G.run(G.hands(world, model), T.args("muted", baseline: b, key: String(repeating: "ef", count: 32)))
+        #expect(!report.ok)
+        #expect(report.path == "generic")
         #expect(world.pressed.isEmpty)
     }
 
