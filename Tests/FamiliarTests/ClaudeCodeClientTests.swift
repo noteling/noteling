@@ -790,3 +790,67 @@ extension ClaudeCodeClientTests {
         #expect(Self.isError(results, "screenshot") == false)
     }
 }
+
+/// #319: the CLI path keeps Noteling's own step cap. Claude Code's --max-turns did not stop a turn that made 81 calls
+/// against a cap of 40, so Noteling counts the calls itself and ends the turn at the cap.
+extension ClaudeCodeClientTests {
+    @Test
+    func testACLIThatKeepsCallingToolsIsStoppedAtTheCap() async throws {
+        let fixture = try FakeClaude(script: #"""
+        config_file = Path(args[args.index("--mcp-config") + 1])
+        server = json.loads(config_file.read_text())["mcpServers"]["noteling"]
+        bridge_env = os.environ.copy()
+        bridge_env.update(server.get("env", {}))
+        bridge = subprocess.Popen([server["command"], *server.get("args", [])], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=bridge_env)
+        def rpc(identifier, method, params):
+            bridge.stdin.write(json.dumps({"jsonrpc": "2.0", "id": identifier, "method": method, "params": params}) + "\n")
+            bridge.stdin.flush()
+            line = bridge.stdout.readline()
+            if not line:
+                raise RuntimeError("MCP bridge closed: " + bridge.stderr.read())
+            return json.loads(line)
+        try:
+            rpc(1, "initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                   "clientInfo": {"name": "test-cli", "version": "1"}})
+            for n in range(5):
+                rpc(2 + n, "tools/call", {"name": "probe", "arguments": {"n": n}})
+        finally:
+            bridge.stdin.close()
+            bridge.wait(timeout=10)
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 6,
+                          "result": "Done after five probes.", "usage": {}}))
+        """#)
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        client.maxToolRounds = 2
+        let lines = LockedLines()
+        client.logger = { lines.append($0) }
+        let ran = LockedLines()
+        var messages: [[String: Any]] = [["role": "user", "content": "Probe until done."]]
+        let definitions: [[String: Any]] = [
+            ["name": "probe", "description": "Probe once.", "input_schema": ["type": "object", "properties": ["n": ["type": "integer"]]]],
+        ]
+        do {
+            let reply = try await client.converse(system: "Test", tools: definitions, messages: &messages,
+                                                  executor: { name, input, _ in
+                ran.append("\(name) \(input["n"] as? Int ?? -1)")
+                return .text("OK")
+            }, onStatus: { _ in })
+            Issue.record("A turn over the cap must not end as an answer: \(reply.text)")
+        } catch let cut as ConversationCut {
+            #expect(cut.ended.kind == .toolLimit)
+            #expect(cut.ended.calls == 2)
+            #expect(cut.ended.cap == 2)
+            #expect(cut.message.contains("2 steps"))
+        }
+        #expect(ran.all == ["probe 0", "probe 1"])
+        // The steps that ran stay in the history, each use with its result, so the turn can be kept going.
+        let blocks = messages.compactMap { $0["content"] as? [[String: Any]] }.flatMap { $0 }
+        #expect(blocks.filter { $0["type"] as? String == "tool_use" }.count == 2)
+        #expect(blocks.filter { $0["type"] as? String == "tool_result" }.count == 2)
+        #expect(lines.all == [TurnEnd(kind: .toolLimit, calls: 2, cap: 2).line])
+        try fixture.assertWorkingDirectoryRemoved()
+        try await fixture.assertProcessTerminated()
+    }
+}
