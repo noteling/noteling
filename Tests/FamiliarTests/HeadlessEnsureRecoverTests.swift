@@ -129,13 +129,158 @@ struct HeadlessEnsureRecoverTests {
         #expect(world.pressed.isEmpty)
     }
 
-    @Test func aHiddenLeaveIsRefusedAsControlsHidden() {
+    @Test func aHiddenLeaveIsPressedByRecovery() {
+        // Quill D1: AXPress on a Leave that is present but hidden posts no input; recovery Leave only.
         let world = T.World()
         _ = Self.baseline(world)
         world.windows.append(HeadlessEnsureRecognitionTests.hiddenToolbar(muted: true))
         Self.leaves(world)
         let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == 0 && report.ok && report.pressed == true && report.state_after == "left")
+        #expect(world.pressed == ["Leave"] && world.spent == [T.key])
+    }
+
+    @Test func aHiddenMuteIsStillNeverPressed() {
+        // D1 is for recovery Leave only: muted/unmuted on a hidden toolbar still refuse as controls_hidden.
+        let world = T.World()
+        let b = Self.baseline(world)
+        world.windows.append(HeadlessEnsureRecognitionTests.hiddenToolbar(muted: false))
+        let (code, report, _) = T.run(world, T.args("muted", baseline: b))
         #expect(code == HeadlessEnsure.Exit.ambiguous.rawValue && report.reason == "controls_hidden")
+        #expect(world.pressed.isEmpty)
+    }
+
+    // MARK: D2: an unbound baseline's candidate only while nobody has touched the Mac since that baseline
+
+    @Test func anUnboundCandidateIsRefusedWhenSomeoneUsedTheMacSinceTheBaseline() {
+        let world = T.World()
+        _ = Self.baseline(world)
+        world.windows.append(T.meeting(muted: true))
+        world.clock = world.clock.addingTimeInterval(400)
+        world.idle = 100                                    // touched 100 s ago, after the baseline 400 s ago
+        Self.leaves(world)
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == HeadlessClick.Exit.userActive.rawValue && report.reason == "user_active" && report.ok == false)
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    @Test func anUnboundCandidatePassesWhenTheMacHasBeenIdleSinceTheBaseline() {
+        let world = T.World()
+        _ = Self.baseline(world)
+        world.windows.append(T.meeting(muted: true))
+        world.clock = world.clock.addingTimeInterval(400)
+        world.idle = 500                                    // nobody has touched it since before the baseline
+        Self.leaves(world)
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == 0 && report.ok && world.pressed == ["Leave"])
+    }
+
+    @Test func anUnreadableIdleTimeRefusesAnUnboundCandidate() {
+        let world = T.World()
+        _ = Self.baseline(world)
+        world.windows.append(T.meeting(muted: true))
+        world.clock = world.clock.addingTimeInterval(400)
+        world.idle = nil
+        Self.leaves(world)
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == HeadlessClick.Exit.userActive.rawValue && report.reason == "user_active")
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    @Test func aBoundCandidateSkipsTheIdleCheck() {
+        let (world, b) = T.joined(muted: false)
+        #expect(T.run(world, ["--ensure", "audio", "--profile", "zoom", "--json", "--baseline", b]).0 == 0)
+        world.idle = 0
+        Self.leaves(world)
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == 0 && report.ok && world.pressed == ["Leave"])
+    }
+
+    // MARK: D3: the window's own close button, last, then only an exact "Leave meeting" or the sheet's Cancel
+
+    /// A joined meeting whose toolbar is out of the tree (no Leave at all), with a close button.
+    static func noLeave(fullScreen: Bool = false) -> HeadlessEnsure.Window {
+        var w = T.window(77, ["Unmute audio"])
+        w.elements[0].visible = false
+        w.closable = true
+        w.fullScreen = fullScreen
+        return w
+    }
+
+    static func sheet(_ world: T.World, _ labels: [String]) {
+        world.onPress["close"] = { w in
+            w.windows = w.windows.map { $0.id == 77 ? { var n = $0; n.elements += labels.map { T.control($0) }; return n }($0) : $0 }
+        }
+    }
+
+    @Test func theCloseButtonThenLeaveMeetingLeaves() {
+        let world = T.World()
+        _ = Self.baseline(world)
+        world.windows.append(Self.noLeave())
+        Self.sheet(world, ["Leave meeting", "End meeting for all", "Cancel"])
+        world.onPress["Leave meeting"] = { w in w.windows.removeAll { $0.id == 77 } }
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == 0 && report.ok && report.state_after == "left")
+        #expect(world.pressed == ["close", "Leave meeting"] && world.spent == [T.key])
+    }
+
+    @Test func theCloseButtonThatClosesTheMeetingLeaves() {
+        let world = T.World()
+        _ = Self.baseline(world)
+        world.windows.append(Self.noLeave())
+        world.onPress["close"] = { w in w.windows.removeAll { $0.id == 77 } }
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == 0 && report.ok && world.pressed == ["close"])
+    }
+
+    @Test func theCloseButtonIsNeverPressedInFullScreen() {
+        let world = T.World()
+        _ = Self.baseline(world)
+        world.windows.append(Self.noLeave(fullScreen: true))
+        world.onPress["close"] = { w in w.windows.removeAll { $0.id == 77 } }
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == HeadlessRead.Exit.notFound.rawValue && report.reason == "full_screen" && report.ok == false)
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    @Test(arguments: [["End meeting for all", "Cancel"], ["Assign and leave", "Cancel"], ["End", "Cancel"]])
+    func aSheetWithoutLeaveMeetingIsCancelledAndDenied(labels: [String]) {
+        let world = T.World()
+        _ = Self.baseline(world)
+        world.windows.append(Self.noLeave())
+        Self.sheet(world, labels)
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == HeadlessClick.Exit.guardRefused.rawValue && report.reason == "denied" && report.ok == false)
+        #expect(world.pressed == ["close", "Cancel"])
+    }
+
+    @Test func aSheetWithNeitherLeaveMeetingNorCancelIsDeniedWithNothingMorePressed() {
+        let world = T.World()
+        _ = Self.baseline(world)
+        world.windows.append(Self.noLeave())
+        Self.sheet(world, ["End meeting for all"])
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == HeadlessClick.Exit.guardRefused.rawValue && report.reason == "denied")
+        #expect(world.pressed == ["close"])
+    }
+
+    @Test func aConfirmInAWindowOfItsOwnIsFoundToo() {
+        let world = T.World()
+        _ = Self.baseline(world)
+        world.windows.append(Self.noLeave())
+        world.onPress["close"] = { w in w.windows.append(T.window(90, ["Leave meeting", "Cancel"])) }
+        world.onPress["Leave meeting"] = { w in w.windows.removeAll { $0.id == 77 || $0.id == 90 } }
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == 0 && report.ok && world.pressed == ["close", "Leave meeting"])
+    }
+
+    @Test func noCloseButtonAndNoLeaveIsNoControl() {
+        let world = T.World()
+        _ = Self.baseline(world)
+        var w = Self.noLeave(); w.closable = false
+        world.windows.append(w)
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == HeadlessRead.Exit.notFound.rawValue && report.reason == "no_control")
         #expect(world.pressed.isEmpty && world.spent.isEmpty)
     }
 

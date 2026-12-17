@@ -72,6 +72,10 @@ enum HeadlessEnsure {
         var elements: [PageElement]
         /// The read of this window ran out of budget before the whole window was read.
         var truncated = false
+        /// The window is in full screen, or that couldn't be read: `recover` never presses its close button then.
+        var fullScreen = false
+        /// The window has its own title-bar close button (AXCloseButton) that takes AXPress.
+        var closable = false
     }
 
     /// What a refusal that found no meeting window saw, in counts only: never a label, title or id.
@@ -119,6 +123,10 @@ enum HeadlessEnsure {
         var store: URL
         var now: () -> Date
         var wait: (TimeInterval) -> Void
+        /// Seconds since a person last touched this Mac (IOHIDSystem's HIDIdleTime); nil when it can't be read.
+        var idle: () -> TimeInterval? = { nil }
+        /// That window's own title-bar close button's AXPress; nil when it has none.
+        var close: (Copy, UInt32) -> (() -> Bool)? = { _, _ in nil }
 
         static let live = Hands(
             trusted: { Permissions.accessibilityGranted },
