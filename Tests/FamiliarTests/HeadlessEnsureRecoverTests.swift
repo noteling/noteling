@@ -251,6 +251,7 @@ struct HeadlessEnsureRecoverTests {
         Self.sheet(world, labels)
         let (code, report, _) = T.run(world, Self.recover)
         #expect(code == HeadlessClick.Exit.guardRefused.rawValue && report.reason == "denied" && report.ok == false)
+        #expect(report.pressed == true)
         #expect(world.pressed == ["close", "Cancel"])
     }
 
@@ -260,7 +261,7 @@ struct HeadlessEnsureRecoverTests {
         world.windows.append(Self.noLeave())
         Self.sheet(world, ["End meeting for all"])
         let (code, report, _) = T.run(world, Self.recover)
-        #expect(code == HeadlessClick.Exit.guardRefused.rawValue && report.reason == "denied")
+        #expect(code == HeadlessClick.Exit.guardRefused.rawValue && report.reason == "denied" && report.pressed == true)
         #expect(world.pressed == ["close"])
     }
 
