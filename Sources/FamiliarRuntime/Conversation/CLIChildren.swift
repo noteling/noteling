@@ -8,17 +8,20 @@ import Foundation
 /// launchd, so every signal here goes to the whole group when that is safe: the child leads its own group, and it is
 /// not ours.
 package enum CLIChildren {
-    /// Signals `pid`'s whole group when `pid` leads a group other than `ownGroup`; otherwise `pid` alone.
-    /// True when the group was signalled.
+    /// True when `pid` leads `group` and that group isn't `ownGroup`: only then may a signal go to the whole group.
+    package static func leadsOwnGroup(_ pid: pid_t, group: pid_t, ownGroup: pid_t = getpgrp()) -> Bool {
+        pid > 0 && group == pid && group != ownGroup
+    }
+
+    /// Signals `pid`'s `group`, as recorded when it started, when `pid` leads it and it isn't `ownGroup`; otherwise
+    /// `pid` alone. True when the group was signalled.
     @discardableResult
-    package static func signal(_ pid: pid_t, _ sig: Int32,
+    package static func signal(_ pid: pid_t, _ sig: Int32, group: pid_t,
                                ownGroup: pid_t = getpgrp(),
-                               groupOf: (pid_t) -> pid_t = { getpgid($0) },
                                killGroup: (pid_t, Int32) -> Int32 = { killpg($0, $1) },
                                killOne: (pid_t, Int32) -> Int32 = { kill($0, $1) }) -> Bool {
         guard pid > 0 else { return false }
-        let group = groupOf(pid)
-        if group == pid && group != ownGroup {
+        if leadsOwnGroup(pid, group: group, ownGroup: ownGroup) {
             _ = killGroup(group, sig)
             return true
         }
@@ -26,38 +29,78 @@ package enum CLIChildren {
         return false
     }
 
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var live: [ObjectIdentifier: Process] = [:]
-
-    /// A Claude Code process from its start until it is known to be over.
-    package static func add(_ process: Process) {
-        lock.lock(); defer { lock.unlock() }
-        live[ObjectIdentifier(process)] = process
+    /// Signals `process` by the group recorded for it at launch; one never recorded is signalled alone.
+    package static func signal(_ process: Process, _ sig: Int32, in registry: CLIChildRegistry = .shared) {
+        let pid = process.processIdentifier
+        signal(pid, sig, group: registry.group(of: process) ?? -1)
     }
 
-    package static func remove(_ process: Process) {
-        lock.lock(); defer { lock.unlock() }
-        live[ObjectIdentifier(process)] = nil
+    /// True while `process` runs, or its recorded group (when it led one of its own) still has members.
+    package static func isAlive(_ process: Process, in registry: CLIChildRegistry = .shared) -> Bool {
+        if process.isRunning { return true }
+        guard let group = registry.group(of: process),
+              leadsOwnGroup(process.processIdentifier, group: group) else { return false }
+        return killpg(group, 0) == 0
     }
 
-    package static func isTracked(_ process: Process) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return live[ObjectIdentifier(process)] != nil
+    package static func add(_ process: Process) { CLIChildRegistry.shared.add(process) }
+    package static func remove(_ process: Process) { CLIChildRegistry.shared.remove(process) }
+    package static func isTracked(_ process: Process) -> Bool { CLIChildRegistry.shared.isTracked(process) }
+    package static func stopAll() { CLIChildRegistry.shared.stopAll() }
+}
+
+/// The Claude Code processes started by this app, each with the process group it had at launch, from their start until
+/// they are known to be over. Thread-safe; the app's quit stops whatever is still in it.
+package final class CLIChildRegistry: @unchecked Sendable {
+    package static let shared = CLIChildRegistry()
+
+    private struct Entry { let process: Process; let pid: pid_t; let group: pid_t }
+    private let lock = NSLock()
+    private var live: [ObjectIdentifier: Entry] = [:]
+
+    package init() {}
+
+    /// Records `process`, just started, with its group (looked up now unless given): the quit never looks it up again.
+    package func add(_ process: Process, group: pid_t? = nil) {
+        let pid = process.processIdentifier
+        let entry = Entry(process: process, pid: pid, group: group ?? getpgid(pid))
+        lock.withLock { live[ObjectIdentifier(process)] = entry }
     }
 
-    /// For the app's quit, which exits right after `applicationWillTerminate` and never runs a turn's own stop:
-    /// every live child's group gets SIGTERM, and whatever is still running after `grace` gets SIGKILL. Synchronous.
-    package static func stopAll(grace: TimeInterval = 0.5) {
-        lock.lock()
-        let processes = Array(live.values)
-        lock.unlock()
-        let running = processes.filter(\.isRunning)
-        guard !running.isEmpty else { return }
-        for process in running { signal(process.processIdentifier, SIGTERM) }
+    package func remove(_ process: Process) {
+        lock.withLock { live[ObjectIdentifier(process)] = nil }
+    }
+
+    package func isTracked(_ process: Process) -> Bool {
+        lock.withLock { live[ObjectIdentifier(process)] != nil }
+    }
+
+    package func group(of process: Process) -> pid_t? {
+        lock.withLock { live[ObjectIdentifier(process)]?.group }
+    }
+
+    /// For the app's quit, which exits right after `applicationWillTerminate` and never runs a turn's own stop.
+    /// Synchronous. Each child still running, or whose own group still has members, gets SIGTERM; the quit waits until
+    /// they are all gone or `grace` has passed, then sends SIGKILL to whatever is left. A group goes only when the child
+    /// led it at launch and it isn't ours; otherwise the child alone. Nothing live: returns at once.
+    package func stopAll(grace: TimeInterval = 0.5, ownGroup: pid_t = getpgrp(),
+                         groupAlive: (pid_t) -> Bool = { killpg($0, 0) == 0 },
+                         killGroup: (pid_t, Int32) -> Int32 = { killpg($0, $1) },
+                         killOne: (pid_t, Int32) -> Int32 = { kill($0, $1) }) {
+        let entries = lock.withLock { Array(live.values) }
+        guard !entries.isEmpty else { return }
+        defer { lock.withLock { for entry in entries { live[ObjectIdentifier(entry.process)] = nil } } }
+        func grouped(_ entry: Entry) -> Bool { CLIChildren.leadsOwnGroup(entry.pid, group: entry.group, ownGroup: ownGroup) }
+        func alive(_ entry: Entry) -> Bool { entry.process.isRunning || (grouped(entry) && groupAlive(entry.group)) }
+        func send(_ entry: Entry, _ sig: Int32) {
+            CLIChildren.signal(entry.pid, sig, group: entry.group, ownGroup: ownGroup, killGroup: killGroup, killOne: killOne)
+        }
+        let targets = entries.filter(alive)
+        guard !targets.isEmpty else { return }
+        for entry in targets { send(entry, SIGTERM) }
         let deadline = Date().addingTimeInterval(grace)
-        while running.contains(where: \.isRunning) && Date() < deadline { usleep(20_000) }
-        for process in running where process.isRunning { signal(process.processIdentifier, SIGKILL) }
-        for process in processes { remove(process) }
+        while targets.contains(where: alive) && Date() < deadline { usleep(20_000) }
+        for entry in targets where alive(entry) { send(entry, SIGKILL) }
     }
 }
 
@@ -113,19 +156,5 @@ package enum CLIWorkspaceSweep {
             if over, (try? FileManager.default.removeItem(at: entry)) != nil { removed.append(entry.lastPathComponent) }
         }
         return removed
-    }
-}
-
-/// Fail-first stub (#320 r2): today's registry behind an instance API; the recorded group and injected signals are
-/// ignored.
-package final class CLIChildRegistry: @unchecked Sendable {
-    package init() {}
-    package func add(_ process: Process, group: pid_t? = nil) { CLIChildren.add(process) }
-    package func isTracked(_ process: Process) -> Bool { CLIChildren.isTracked(process) }
-    package func stopAll(grace: TimeInterval = 0.5, ownGroup: pid_t = getpgrp(),
-                         groupAlive: (pid_t) -> Bool = { killpg($0, 0) == 0 },
-                         killGroup: (pid_t, Int32) -> Int32 = { killpg($0, $1) },
-                         killOne: (pid_t, Int32) -> Int32 = { kill($0, $1) }) {
-        CLIChildren.stopAll(grace: grace)
     }
 }

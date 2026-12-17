@@ -368,12 +368,13 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
         return "Claude Code could not complete the request. Check your connection and run claude auth status in Terminal, then try again."
     }
 
-    /// #320: by group (CLIChildren.signal), so a SIGKILL doesn't leave Claude Code's tool helpers running.
+    /// #320: by the group recorded at launch (CLIChildren.signal), so a SIGKILL doesn't leave Claude Code's tool helpers
+    /// running, even when Claude Code itself has already exited.
     private static func stop(_ process: Process) {
-        guard process.isRunning else { CLIChildren.remove(process); return }
-        CLIChildren.signal(process.processIdentifier, SIGTERM)
+        guard CLIChildren.isAlive(process) else { CLIChildren.remove(process); return }
+        CLIChildren.signal(process, SIGTERM)
         DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
-            if process.isRunning { CLIChildren.signal(process.processIdentifier, SIGKILL) }
+            if CLIChildren.isAlive(process) { CLIChildren.signal(process, SIGKILL) }
             CLIChildren.remove(process)
         }
     }

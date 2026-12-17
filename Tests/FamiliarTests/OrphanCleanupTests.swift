@@ -14,7 +14,7 @@ struct OrphanCleanupTests {
 
     private func send(pid: pid_t, group: pid_t, own: pid_t) -> (Bool, Calls) {
         let calls = Calls()
-        let grouped = CLIChildren.signal(pid, SIGKILL, ownGroup: own, groupOf: { _ in group },
+        let grouped = CLIChildren.signal(pid, SIGKILL, group: group, ownGroup: own,
                                          killGroup: { calls.group.append(($0, $1)); return 0 },
                                          killOne: { calls.one.append(($0, $1)); return 0 })
         return (grouped, calls)
