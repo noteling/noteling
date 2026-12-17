@@ -129,6 +129,29 @@ struct HeadlessEnsureRecoverTests {
         #expect(world.pressed.isEmpty)
     }
 
+    @Test func aHiddenLeaveIsRefusedAsControlsHidden() {
+        let world = T.World()
+        _ = Self.baseline(world)
+        world.windows.append(HeadlessEnsureRecognitionTests.hiddenToolbar(muted: true))
+        Self.leaves(world)
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == HeadlessEnsure.Exit.ambiguous.rawValue && report.reason == "controls_hidden")
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    @Test func aCopyThatWasRunningButNotAtTheBaselineGivesNoCandidate() {
+        // A Zoom copy started before the baseline that the baseline didn't see is no copy Noteling vouches for.
+        let world = T.World()
+        _ = Self.baseline(world)
+        world.copies.append(HeadlessEnsure.Copy(pid: 502, started: 500))
+        world.alive.insert(502)
+        world.windows.append(T.meeting(77, pid: 502, muted: true))
+        Self.leaves(world)
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == HeadlessRead.Exit.noWindow.rawValue && report.reason == "no_candidate")
+        #expect(world.pressed.isEmpty)
+    }
+
     @Test func recoverNeedsAFreshTokenAndPrintsNone() {
         let world = T.World()
         _ = Self.baseline(world)
