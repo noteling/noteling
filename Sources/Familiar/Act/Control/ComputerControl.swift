@@ -150,6 +150,28 @@ final class ComputerController {
 
     // Native event dispatch is replaceable for isolated controller transition tests.
     var dispatchEvent: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
+    /// #354: the system-wide keyboard focus read before each key on the mouse loan; replaceable in tests.
+    var readForegroundFocus: () -> IrreversibleGuard.ForegroundFocus = ComputerController.systemFocus
+
+    static func systemFocus() -> IrreversibleGuard.ForegroundFocus {
+        var value: CFTypeRef?
+        let err = AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &value)
+        if err == .noValue { return .none }
+        guard err == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return .unreadable }
+        let el = value as! AXUIElement
+        return .field(ActionLadder.elementInfo(el), inSheetOrDialog: ActionLadder.inSheetOrDialog(el))
+    }
+
+    /// #354: on the mouse loan, the refusal for a key, held key or typed text; nil when it may be posted (or no loan).
+    private func loanRefusal(_ name: String, _ text: String) -> ToolResult? {
+        guard grantActive else { return nil }
+        let focus = readForegroundFocus()
+        let why = name == "type" ? IrreversibleGuard.foregroundTypeRefusal(text, focus: focus)
+                                 : IrreversibleGuard.foregroundKeyRefusal(text, focus: focus)
+        guard let why else { return nil }
+        noteRefusal(TaskHandback.refusal(forbidden: why))
+        return .text(IrreversibleGuard.foregroundRefusalMessage(why), isError: true)
+    }
 
     init() {}
 

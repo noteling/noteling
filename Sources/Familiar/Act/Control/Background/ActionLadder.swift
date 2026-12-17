@@ -875,7 +875,9 @@ final class ActionLadder {
         return words.lowercased()
     }
 
-    func axInfo(_ el: AXUIElement) -> IrreversibleGuard.ElementInfo {
+    func axInfo(_ el: AXUIElement) -> IrreversibleGuard.ElementInfo { Self.elementInfo(el) }
+
+    static func elementInfo(_ el: AXUIElement) -> IrreversibleGuard.ElementInfo {
         var info = IrreversibleGuard.ElementInfo()
         info.role = AX.string(el, kAXRoleAttribute)
         info.subrole = AX.string(el, kAXSubroleAttribute)
@@ -889,7 +891,9 @@ final class ActionLadder {
     }
 
     /// A sheet, or a window whose subrole says dialog: Return there answers the dialog, not a message box.
-    private func isInSheetOrDialog(_ el: AXUIElement) -> Bool {
+    private func isInSheetOrDialog(_ el: AXUIElement) -> Bool { Self.inSheetOrDialog(el) }
+
+    static func inSheetOrDialog(_ el: AXUIElement) -> Bool {
         guard let w = AX.element(el, kAXWindowAttribute) else { return false }
         if AX.string(w, kAXRoleAttribute) == "AXSheet" { return true }
         return ["AXDialog", "AXSystemDialog"].contains(AX.string(w, kAXSubroleAttribute) ?? "")

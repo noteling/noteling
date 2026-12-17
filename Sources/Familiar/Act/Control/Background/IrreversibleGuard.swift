@@ -226,6 +226,46 @@ enum IrreversibleGuard {
         return .forbidden(isAddressBar(el) ? addressBarReturnReason : composerReturnReason)
     }
 
+    // MARK: Keys while the human lends the mouse (#354)
+
+    /// What has keyboard focus system-wide when a key is posted on the mouse loan. `unreadable` is an Accessibility
+    /// error other than "no focused element": the guard can't see the field, so it is treated as a filled message box.
+    enum ForegroundFocus: Equatable { case none, unreadable, field(ElementInfo, inSheetOrDialog: Bool) }
+
+    /// The field assumed when focus can't be read: a text field whose value is unknown, so a Return that can send is refused.
+    static let unreadableFocus = ElementInfo(role: "AXTextField")
+
+    private static func resolved(_ focus: ForegroundFocus) -> (ElementInfo, Bool)? {
+        switch focus {
+        case .none: return nil
+        case .unreadable: return (unreadableFocus, false)
+        case .field(let el, let inSheet): return (el, inSheet)
+        }
+    }
+
+    /// Pure. Why a key or held key is refused on the mouse loan, or nil when it may be posted: the forbidden combos,
+    /// then a Return that can send in a filled (or unreadable) message box, as in the background lane.
+    static func foregroundKeyRefusal(_ combo: String, focus: ForegroundFocus) -> String? {
+        let f = resolved(focus)
+        guard case .forbidden(let why) = classifyKey(combo, focused: f?.0, inSheetOrDialog: f?.1 ?? false) else { return nil }
+        return why
+    }
+
+    /// Pure. Why typed text is refused on the mouse loan, or nil. Posted keys turn each newline into Return, so a
+    /// newline that can send a filled composer is refused, and so is any typing into a password field.
+    static func foregroundTypeRefusal(_ text: String, focus: ForegroundFocus) -> String? {
+        guard let (el, inSheet) = resolved(focus),
+              case .forbidden(let why) = classifyTypedReturn(text, into: el, inSheetOrDialog: inSheet) else { return nil }
+        return why
+    }
+
+    /// What the model reads after a refusal on the mouse loan.
+    static func foregroundRefusalMessage(_ why: String) -> String {
+        why == composerReturnReason || why == addressBarReturnReason
+            ? composerReturnMessage(why)
+            : "Not done: \(why). Noteling never does that on its own, even with the mouse."
+    }
+
     /// The human said yes to one press (or a few) of one control, for a little while.
     struct Confirmation: Equatable { var label: String; var expires: Date; var usesLeft: Int }
 
