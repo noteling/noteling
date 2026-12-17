@@ -30,7 +30,7 @@ enum HeadlessSession {
     enum Next { case line(String), eof, timeout }
 
     /// A session ended by a bound or a signal. No other exit uses it (HeadlessRead 0-5, HeadlessClick 6-10,
-    /// HeadlessEnsure 11-14).
+    /// HeadlessEnsure 11-14 and 20, EnsureGeneric 16-19).
     static let boundExit: Int32 = 15
 
     /// Lines taken so far, for a signal's timing line (the signal ends the process from the main queue).

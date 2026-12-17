@@ -23,12 +23,13 @@ import IOKit
 ///
 /// The meeting number, when given, comes on stdin, is compared as digits only, and never appears in the report, a
 /// token or a log. Exits: HeadlessRead's 0-5 and HeadlessClick's 6-8, plus 11 binding_lost, 12 ambiguous,
-/// 13 unknown_outcome (pressed, no positive readback by the deadline; never success), 14 number_mismatch.
+/// 13 unknown_outcome (pressed, no positive readback by the deadline; never success), 14 number_mismatch,
+/// 20 ensure_busy (another acting call holds the act lock; nothing was read, pressed, spent or bound).
 ///
 /// UNVERIFIED: every Zoom label below, the meeting-window marks, the "Meeting ID" text and the "left" signal are
 /// assumptions until a consented live probe. No release says this works on Zoom before one.
 enum HeadlessEnsure {
-    enum Exit: Int32 { case bindingLost = 11, ambiguous = 12, unknownOutcome = 13, numberMismatch = 14 }
+    enum Exit: Int32 { case bindingLost = 11, ambiguous = 12, unknownOutcome = 13, numberMismatch = 14, busy = 20 }
 
     /// How long after a baseline the first call may still bind a new meeting window.
     static let baselineFresh: TimeInterval = 180
@@ -166,6 +167,8 @@ enum HeadlessEnsure {
         var wait: (TimeInterval) -> Void
         /// Seconds since a person last touched this Mac (IOHIDSystem's HIDIdleTime); nil when it can't be read.
         var idle: () -> TimeInterval? = { nil }
+        /// This call already holds the act lock: only the strict rerun after a cleared loop, inside the same call.
+        var actLockHeld = false
         /// How many meeting helper processes this copy has running; nil when that can't be read.
         var helpers: (Copy) -> Int? = { _ in nil }
         /// That window's own title-bar close button's AXPress; nil when it has none.
@@ -345,6 +348,7 @@ enum HeadlessEnsure {
     static func strictAfterLoop(_ hands: Hands, spent: Bool, key: String) -> Hands {
         var strict = hands
         strict.generic = nil
+        strict.actLockHeld = true   // the outer call keeps holding the act lock through the rerun
         guard spent else { return strict }
         var reused = false
         strict.spend = { k in
@@ -434,6 +438,9 @@ enum HeadlessEnsure {
 
     // MARK: - Running
 
+    /// Whether this call may press anything: every state but `baseline` and the read-only `audio`.
+    static func acts(_ ask: Ask) -> Bool { ask.recover || (!ask.baseline && ask.state != .audio) }
+
     static func run(_ args: [String], hands: Hands = .live, stdin: () -> String? = { readLine(strippingNewline: true) },
                     print say: (String) -> Void = { print($0) }) -> Int32 {
         var report = Report(ok: false, exit: 0)
@@ -457,6 +464,18 @@ enum HeadlessEnsure {
         }
         let secret = hands.secret()
         guard HeadlessClick.isToken(secret) else { return fail(HeadlessRead.Exit.usage.rawValue, "no_key", error: "Noteling's ensure key can't be read.") }
+        // Single flight (Quill event-fec43d4c): a call that may act holds the act lock from before its first look until
+        // it returns, readback included. A held lock refuses at once: no wait, no look, no press, no binding change.
+        var actLock: Int32 = -1
+        defer { if actLock >= 0 { close(actLock) } }
+        if acts(ask) && !hands.actLockHeld {
+            switch EnsureActLock.take(EnsureActLock.file(for: hands.store)) {
+            case .held(let fd): actLock = fd
+            case .busy: return fail(Exit.busy.rawValue, "ensure_busy")
+            case .unavailable:
+                return fail(HeadlessRead.Exit.usage.rawValue, "no_store", error: "Noteling's ensure lock file can't be opened.")
+            }
+        }
         let copies = hands.copies()
 
         if ask.baseline {
@@ -991,6 +1010,26 @@ enum EnsureKey {
         if link(tmp.path, file.path) != 0 { try? fm.removeItem(at: tmp); return hex(at: file) }
         try? fm.removeItem(at: tmp)
         return s
+    }
+}
+
+/// The single-flight act lock beside the binding file (`<file>.act-lock`): an exclusive flock taken without waiting.
+/// It is never unlocked by hand; closing the descriptor, or the process dying, frees it.
+enum EnsureActLock {
+    enum Taken: Equatable { case held(Int32), busy, unavailable }
+
+    static func file(for store: URL) -> URL { store.appendingPathExtension("act-lock") }
+
+    static func take(_ file: URL) -> Taken {
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fd = open(file.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return .unavailable }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            let busy = errno == EWOULDBLOCK
+            close(fd)
+            return busy ? .busy : .unavailable
+        }
+        return .held(fd)
     }
 }
 
