@@ -264,7 +264,7 @@ struct HeadlessEnsureGenericTests {
         let (code, report, _) = Self.run(h, R.recover)
         #expect(model.asked == 0)
         #expect(world.pressed.isEmpty)
-        #expect(code == 16 || code == 0, "\(code) \(report.reason ?? "")")
-        if code == 16 { #expect(report.detail == "no_ax_controls") }
+        #expect(code == 16)
+        #expect(report.detail == "no_ax_controls")
     }
 }

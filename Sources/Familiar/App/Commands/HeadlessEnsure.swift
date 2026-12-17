@@ -304,6 +304,36 @@ enum HeadlessEnsure {
         String(HeadlessClick.mac(secret, ["ensure-ident", w.role, w.subrole ?? "", w.identifier ?? ""].joined(separator: "\u{1F}")).prefix(16))
     }
 
+    /// #298 generic path: EnsureGeneric's loop over one Zoom copy with `--ensure`'s own hands. `pick` chooses the window
+    /// shown to the model from the copy's windows (nil: no controls, no call); `readback` is the strict reread.
+    static func genericLoop(_ g: Generic, copy: Copy, hands: Hands, started: Date, goal: String,
+                            pick: @escaping ([Window]) -> Window?,
+                            readback: @escaping ([Window]) -> EnsureGeneric.Readback) -> EnsureGeneric.Outcome {
+        var target: UInt32?
+        let loop = EnsureGeneric.Hands(
+            now: hands.now,
+            userActive: {
+                // A person touched the Mac since this call began; an unreadable idle counts as a person.
+                guard let idle = hands.idle() else { return true }
+                return idle <= hands.now().timeIntervalSince(started)
+            },
+            frontOwner: g.frontOwner,
+            turn: EnsureGeneric.modelTurn(goal: goal, look: {
+                let w = pick(hands.windows(copy))
+                target = w?.id
+                return w.map(EnsureGeneric.snapshot) ?? EnsureGeneric.Snapshot(controls: [], text: "")
+            }, ask: g.ask),
+            press: { info in
+                // Exact re-find by label in the window that was sent (hands.press refuses none, two or disabled).
+                let el = PageElement(kind: PageWalk.kinds[info.role ?? ""] ?? "button", role: info.role ?? "",
+                                     label: info.label, visible: true, enabled: true, document: 0)
+                guard let id = target, let press = hands.press(copy, id, el) else { return .ambiguous }
+                return press() ? .pressed : .failed
+            },
+            readback: { readback(hands.windows(copy)) })
+        return EnsureGeneric.run(bound: EnsureGeneric.Owner(pid: copy.pid, bundle: g.bundle(copy)), limits: g.limits, hands: loop)
+    }
+
     /// What the generic loop's model is told the call is for.
     static func genericGoal(_ s: State) -> String {
         switch s {
@@ -442,36 +472,13 @@ enum HeadlessEnsure {
         func generic() -> Int32? {
             guard let g = hands.generic, ask.state != .audio else { return nil }
             let known = parseBaseline(token, secret: secret)?.ids ?? []
-            var target: UInt32?
-            let zoomOwner = EnsureGeneric.Owner(pid: copy.pid, bundle: g.bundle(copy))
-            let loop = EnsureGeneric.Hands(
-                now: hands.now,
-                userActive: {
-                    // A person touched the Mac since this call began; an unreadable idle counts as a person.
-                    guard let idle = hands.idle() else { return true }
-                    return idle <= hands.now().timeIntervalSince(started)
-                },
-                frontOwner: g.frontOwner,
-                turn: EnsureGeneric.modelTurn(goal: genericGoal(ask.state), look: {
-                    // The blocker: a pre-join dialog, else a window that is neither a meeting nor there at the baseline.
-                    let ws = hands.windows(copy)
-                    let w = ws.first(where: isPreflight) ?? ws.first(where: { !isMeeting($0) && !known.contains($0.id) }) ?? ws.first
-                    target = w?.id
-                    return w.map(EnsureGeneric.snapshot) ?? EnsureGeneric.Snapshot(controls: [], text: "")
-                }, ask: g.ask),
-                press: { info in
-                    // Exact re-find by label in the window that was sent (hands.press refuses none, two or disabled).
-                    let el = PageElement(kind: PageWalk.kinds[info.role ?? ""] ?? "button", role: info.role ?? "",
-                                         label: info.label, visible: true, enabled: true, document: 0)
-                    guard let id = target, let press = hands.press(copy, id, el) else { return .ambiguous }
-                    return press() ? .pressed : .failed
-                },
-                readback: {
-                    let now = hands.windows(copy)
-                    if now.contains(where: isPreflight) { return .notYet("preflight") }
-                    return now.contains(where: isMeeting) ? .reached("recognized") : .notYet("not_recognized")
-                })
-            let o = EnsureGeneric.run(bound: zoomOwner, limits: g.limits, hands: loop)
+            let o = genericLoop(g, copy: copy, hands: hands, started: started, goal: genericGoal(ask.state),
+                                // The blocker: a pre-join dialog, else a window neither a meeting nor there at the baseline.
+                                pick: { ws in ws.first(where: isPreflight) ?? ws.first(where: { !isMeeting($0) && !known.contains($0.id) }) ?? ws.first },
+                                readback: { ws in
+                                    if ws.contains(where: isPreflight) { return .notYet("preflight") }
+                                    return ws.contains(where: isMeeting) ? .reached("recognized") : .notYet("not_recognized")
+                                })
             guard o.exit == EnsureGeneric.Exit.cleared.rawValue else {
                 report.path = "generic"; report.steps = o.steps; report.detail = o.detail
                 return fail(o.exit, o.reason)
@@ -791,6 +798,25 @@ enum HeadlessEnsure {
             return .press(nil)
         }
 
+        // #298 generic path: a dialog with no single exact Close/Cancel is cleared by the look-and-act loop, shown only
+        // that dialog; then recover runs once more from the top without the loop (Leave stays on D1-D3).
+        func generic(_ dialog: Window) -> Report? {
+            guard let g = hands.generic else { return nil }
+            let o = genericLoop(g, copy: copy, hands: hands, started: started,
+                                goal: "close this Zoom dialog, so the program can leave the meeting under it",
+                                pick: { ws in ws.first { $0.id == dialog.id && isPreflight($0) } },
+                                readback: { ws in ws.contains(where: isPreflight) ? .notYet("preflight") : .reached("dialog_gone") })
+            guard o.exit == EnsureGeneric.Exit.cleared.rawValue else {
+                report.path = "generic"; report.steps = o.steps; report.detail = o.detail
+                return fail(o.exit, o.reason, nil)
+            }
+            var strict = hands
+            strict.generic = nil
+            var again = recover(ask, copies: strict.copies(), secret: secret, hands: strict)
+            again.path = "generic"; again.steps = o.steps
+            return again
+        }
+
         var spent = false
         var target = found.first
         if let dialog = dialogs.first {
@@ -798,9 +824,9 @@ enum HeadlessEnsure {
             // readback that it's gone, and only then the Leave route. A known meeting's route is checked before the
             // dialog is touched, so a refusal there spends and presses nothing.
             let dismiss = dismissers(dialog.window)
-            guard !dismiss.isEmpty else { return fail(HeadlessRead.Exit.notFound.rawValue, "no_dismiss", nil) }
+            guard !dismiss.isEmpty else { return generic(dialog.window) ?? fail(HeadlessRead.Exit.notFound.rawValue, "no_dismiss", nil) }
             guard dismiss.count == 1, let control = dismiss.first else {
-                return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "not_unique", nil)
+                return generic(dialog.window) ?? fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "not_unique", nil)
             }
             guard control.enabled else { return fail(HeadlessClick.Exit.notUniqueOrNotExact.rawValue, "disabled", nil) }
             if let only = target, case .refused(let refusal) = route(only.window) { return refusal }
