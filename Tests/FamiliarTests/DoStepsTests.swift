@@ -321,11 +321,11 @@ struct DoStepsTests {
     @Test
     func aMultiQueryFindLogsQueryHitAndEmptyCountsOnly() {
         let f = Fixture(ids: 0)
-        plantFind(f, ["Full Name": 2, "Email": 1, "Postcode": 0])
+        plantFind(f, ["Full Name": 3, "Email": 1, "Postcode": 0])   // 4 hits over 3 queries: hits counts ids, not queries
 
         _ = f.ladder.find(queries: ["Full Name", "Email", "Postcode"])
 
-        #expect(f.logged == ["bg: find q=3 hits=3 empty=1"])
+        #expect(f.logged == ["bg: find q=3 hits=4 empty=1"])
         #expect(!f.logged.joined().contains("Name") && !f.logged.joined().contains("Email") && !f.logged.joined().contains("#"))
     }
 
