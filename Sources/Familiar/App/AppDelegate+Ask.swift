@@ -114,16 +114,21 @@ extension AppDelegate {
 
     @objc func openChat() {
         origami.cancel()
+        panel.endControlHoldForUser()   // #363: asked for, so shown now even during background control
         if !panel.isVisible { showBubble() }
         shell.expanded = true
         MainThreadDiagnostics.shared.mark(.chatPanelShown, itemCount: assistant.transcript.count)
     }
 
-    @objc func menuHideBubble() { if panel.isVisible || origami.isFlying { hideBubbleWithHint() } }
+    @objc func menuHideBubble() {
+        if panel.hold.isHeld { panel.orderOut(nil); return }   // #363: already out; keep it hidden after control
+        if panel.isVisible || origami.isFlying { hideBubbleWithHint() }
+    }
 
     /// Always available: bring the bubble back, or if it is already on screen, bring it to the front and hop.
     @objc func menuShowBubble() {
         origami.cancel()
+        panel.endControlHoldForUser()   // #363: asked for, so shown now even during background control
         if panel.isVisible {
             panel.orderFrontRegardless()
             hop()

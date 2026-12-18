@@ -62,7 +62,8 @@ extension AppDelegate {
             self.jobsWindow?.setHiddenForForegroundGrant(entering)
             if entering {
                 self.bubbleWasVisibleBeforeControl = self.panel.isVisible
-                self.panel.orderOut(nil)
+                // #363: held out already; an orderOut here would read as the person hiding it
+                if !self.panel.hold.isHeld { self.panel.orderOut(nil) }
             } else {
                 if self.bubbleWasVisibleBeforeControl { self.panel.orderFrontRegardless() }
             }

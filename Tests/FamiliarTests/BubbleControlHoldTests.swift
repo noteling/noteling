@@ -49,6 +49,38 @@ struct BubbleControlHoldTests {
         #expect(first && !second && back)
     }
 
+    @Test func theUserEndingTheHoldKeepsItEndedUntilControlEnds() {
+        var h = BubbleHold()
+        _ = h.begin(visible: true)
+        let ended = h.endForUser()
+        let reheld = h.begin(visible: true)
+        let now = h.requestShow()
+        #expect(ended && !h.isHeld && h.endedByUser)
+        #expect(!reheld && !h.isHeld, "no hold again within the same run")
+        #expect(now, "a reply shows at once once the person has the bubble")
+        let back = h.end()
+        #expect(!back && !h.endedByUser, "control's end shows nothing more and clears the mark")
+        let nextRun = h.begin(visible: true)
+        #expect(nextRun && h.isHeld, "the next run holds again")
+    }
+
+    @Test func aHideDuringTheHoldSticks() {
+        var h = BubbleHold()
+        _ = h.begin(visible: true)
+        h.requestHide()
+        let back = h.end()
+        #expect(!back)
+    }
+
+    @Test func aHideAfterAShowRequestStillSticks() {
+        var h = BubbleHold()
+        _ = h.begin(visible: false)
+        _ = h.requestShow()
+        h.requestHide()
+        let back = h.end()
+        #expect(!back)
+    }
+
     // MARK: the panel
 
     @MainActor private func offscreenPanel(visible: Bool) -> BubblePanel {
@@ -87,6 +119,28 @@ struct BubbleControlHoldTests {
         let p = offscreenPanel(visible: false)
         defer { p.orderOut(nil) }
         p.holdForControl()
+        p.releaseControlHold()
+        #expect(!p.isVisible)
+    }
+
+    @MainActor @Test func menuShowDuringTheHoldShowsItNowAndTheHoldStaysEnded() {
+        let p = offscreenPanel(visible: true)
+        defer { p.orderOut(nil) }
+        p.holdForControl()
+        #expect(!p.isVisible)
+        p.endControlHoldForUser()        // what menu Show and Chat do first
+        p.orderFrontRegardless()         // then they show it the usual way
+        #expect(p.isVisible && !p.hold.isHeld)
+        p.holdForControl()               // a second begin in the same run
+        #expect(p.isVisible && !p.hold.isHeld, "the hold does not come back within the run")
+    }
+
+    @MainActor @Test func aHideDuringTheHoldStaysHiddenAfterRelease() {
+        let p = offscreenPanel(visible: true)
+        defer { p.orderOut(nil) }
+        p.holdForControl()
+        p.orderFrontRegardless()   // a reply arrives
+        p.orderOut(nil)            // then the person hides it
         p.releaseControlHold()
         #expect(!p.isVisible)
     }
@@ -159,6 +213,22 @@ struct BubbleControlHoldTests {
             c.end()
             #expect(p.isVisible, "\(reason)")
         }
+    }
+
+    /// Menu Show mid-run: the bubble stays up through the rest of the run and its end; the next run holds again.
+    @MainActor @Test func aUserEndedHoldStaysEndedUntilControlEndsThenTheNextRunHolds() {
+        let p = offscreenPanel(visible: true)
+        defer { p.orderOut(nil) }
+        let c = backgroundSession(p)
+        p.endControlHoldForUser()
+        p.orderFrontRegardless()
+        c.holdBubble?(true)        // nothing re-holds it within the run
+        #expect(p.isVisible)
+        c.end()
+        #expect(p.isVisible && !p.hold.endedByUser)
+        p.holdForControl()         // the next run
+        #expect(!p.isVisible && p.hold.isHeld)
+        p.releaseControlHold()
     }
 
     /// A reply asked for during the hold comes back at the end, once; a later end changes nothing.
