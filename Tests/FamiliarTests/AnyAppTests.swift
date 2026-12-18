@@ -185,6 +185,21 @@ struct AnyAppTests {
         #expect(trace == [m, e, m+"=true", e+"=true", "wait=0.5", "read", e+"=false", m+"=false", "report"])
     }
 
+    @Test func warmAXWaitsWhenOnlyOneFlagIsOff() {
+        let manual = "AXManualAccessibility", enhanced = "AXEnhancedUserInterface"
+        for off in [manual, enhanced] {
+            var trace = [String]()
+            let flags = NativeFlags(get: { $0 != off }, set: { name, value in
+                trace.append("\(name)=\(value)")
+                return true
+            })
+            let (_, status) = flags.read(wait: { trace.append("wait=\($0)") },
+                                         window: { trace.append("read"); return nil })
+            #expect(trace == [off+"=true", "wait=0.5", "read", off+"=false"])
+            #expect(status == (off == manual ? ["restored", "already_on"] : ["already_on", "restored"]))
+        }
+    }
+
     @Test func warmAXLeavesUnknownAndAlreadyOnAlone() {
         var writes = 0
         let flags = NativeFlags(get: { $0 == "AXManualAccessibility" ? nil : true },
