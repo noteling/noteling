@@ -278,21 +278,18 @@ struct HintsTests {
             return .init(marks: notes.map { .init(note: $0, frame: frame) })
         }
         hints.retryDelays = [0.05, 0.05, 0.05]
+        let byHand = LooksByHand(hints)
         hints.arrive(scene(), notes: [note("a")])
         await hints.settle()
         #expect(hints.marks.isEmpty)   // the first look alone shows nothing
         // Looked at again after each move, once more to see it stayed, then left alone: the looks are three.
-        await looks(hints, until: { reads >= 4 })
-        try? await Task.sleep(for: .milliseconds(150))
-        await hints.settle()
+        await byHand.run(until: { false })
         #expect(hints.marks.first?.frame == frames[2])
         #expect(reads == 4)
         // A touch of the page (a click, a key, the wheel, another element with the focus) starts the looks over.
         hints.touch()
         hints.read()
-        await looks(hints, until: { reads >= 6 })
-        try? await Task.sleep(for: .milliseconds(150))
-        await hints.settle()
+        await byHand.run(until: { false })
         #expect(hints.marks.first?.frame == frames[0])
         #expect(reads == 6)
     }
