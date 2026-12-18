@@ -18,7 +18,7 @@ final class ComputerController {
     ]
     static let doStepsDefinition: [String: Any] = [
         "name": "do_steps",
-        "description": "Background lane: run 1 to 6 steps in a row on controls from the latest find_on_screen result, then get one screenshot. Each step is {\"press\": id}, {\"type\": text, \"into\": id} (focus that field, then type) or {\"key\": combo}. Every step is verified like click_element and typing; the batch stops at the first step that isn't verified and says which steps did not run. A control that needs the user's approval is not pressed here: press it alone with click_element.",
+        "description": "Background lane: run 1 to 6 steps in a row on controls from the latest find_on_screen result, then get one screenshot. Each step is {\"press\": id}, {\"type\": text, \"into\": id} (focus that field, then type) or {\"key\": combo}. Every step is verified like click_element and typing; the batch stops at the first step that isn't verified and says which steps did not run. A control that needs the user's approval is handled as in click_element, and the batch stops if the user declines. A key that changes nothing is noted and the batch goes on.",
         "input_schema": ["type": "object", "properties": [
             "steps": ["type": "array", "minItems": 1, "maxItems": 6, "items": ["type": "object", "properties": [
                 "press": ["type": "integer", "description": "#id to press"],
@@ -232,6 +232,21 @@ final class ComputerController {
             guard let self, let backgroundSession else { return true }
             return !self.active || self.stopped || self.ladder !== backgroundSession
         }
+        wireApproval(backgroundSession)
+    }
+
+    /// The one approval path for a guarded press, single step or do_steps: asking first off presses without asking,
+    /// on asks in the task screen.
+    private func wireApproval(_ l: ActionLadder) {
+        l.requestApproval = { [weak self, weak l] label in
+            guard let self, let l, self.active, !self.stopped, self.ladder === l else { return .cancelled }
+            if !self.asksFirst {
+                self.caption("Pressing “\(label)”")
+                Log.info("control: pressed guarded “\(label)” without asking (smooth)")
+                return .approved
+            }
+            return await self.actionApproval.request(label: label, on: self.peek)
+        }
     }
 
     // MARK: session
@@ -289,15 +304,7 @@ final class ComputerController {
         l.pressRefusal = pressRefusal
         l.onRefused = { [weak self] line in self?.noteRefusal(line) }
         l.asksFirst = asksFirst
-        l.requestApproval = { [weak self, weak l] label in
-            guard let self, let l, self.active, !self.stopped, self.ladder === l else { return .cancelled }
-            if !self.asksFirst {
-                self.caption("Pressing “\(label)”")
-                Log.info("control: pressed guarded “\(label)” without asking (smooth)")
-                return .approved
-            }
-            return await self.actionApproval.request(label: label, on: self.peek)
-        }
+        wireApproval(l)
         if ghostEnabled {
             let g = GhostCursorPanel(hideFromScreenShare: hideFromScreenShare)
             g.attach(targetFrameCG: target.frameCG)
