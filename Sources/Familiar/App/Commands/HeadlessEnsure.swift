@@ -1417,19 +1417,47 @@ enum LiveZoom {
     /// Zoom's meeting helper processes (names from #298 r6/r7, unverified).
     static let helperNames: Set<String> = ["aomhost", "CptHost"]
 
-    /// How many helper processes this copy has as its direct children; nil when they can't be listed.
+    /// How many helper processes this copy has as its direct children; nil when they can't be listed, or when a
+    /// child that is still there can't be named (#371: it might be a helper, so the count is unreadable, not lower).
     static func helpers(_ copy: HeadlessEnsure.Copy) -> Int? {
         guard alive(copy) else { return nil }
         var pids = [pid_t](repeating: 0, count: 1024)
         let bytes = proc_listpids(UInt32(PROC_PPID_ONLY), UInt32(copy.pid), &pids, Int32(pids.count * MemoryLayout<pid_t>.stride))
         guard bytes >= 0 else { return nil }
         let n = min(Int(bytes) / MemoryLayout<pid_t>.stride, pids.count)
-        return pids.prefix(n).filter { pid in
-            guard pid > 0 else { return false }
-            var name = [CChar](repeating: 0, count: 256)
-            guard proc_name(pid, &name, UInt32(name.count)) > 0 else { return false }
-            return helperNames.contains(String(cString: name))
-        }.count
+        return countHelpers(Array(pids.prefix(n)), read: readChild)
+    }
+
+    /// What reading one child's name gave: its name, gone (it exited after the listing), or there but unnamed.
+    enum ChildRead: Equatable { case named(String), gone, unreadable }
+
+    /// The helpers among these children. A child gone since the listing is skipped; one still there whose name
+    /// couldn't be read makes the whole count nil (#371, Quill 12-18 ruling 1).
+    static func countHelpers(_ pids: [pid_t], read: (pid_t) -> ChildRead) -> Int? {
+        var count = 0
+        for pid in pids where pid > 0 {
+            switch read(pid) {
+            case .named(let name): if helperNames.contains(name) { count += 1 }
+            case .gone: continue
+            case .unreadable: return nil
+            }
+        }
+        return count
+    }
+
+    /// The name read's outcome from `proc_name` (nil when it failed) and, after a failure, `kill(pid, 0)` and its
+    /// errno: only ESRCH (no such process) is gone; the process still there (0) or not ours to signal (EPERM), or any
+    /// other error, is unreadable.
+    static func classify(name: String?, kill result: Int32, errno code: Int32) -> ChildRead {
+        if let name { return .named(name) }
+        return result != 0 && code == ESRCH ? .gone : .unreadable
+    }
+
+    private static func readChild(_ pid: pid_t) -> ChildRead {
+        var name = [CChar](repeating: 0, count: 256)
+        if proc_name(pid, &name, UInt32(name.count)) > 0 { return classify(name: String(cString: name), kill: 0, errno: 0) }
+        let result = kill(pid, 0)
+        return classify(name: nil, kill: result, errno: result == 0 ? 0 : errno)
     }
 
     private static func axWindows(_ pid: pid_t) -> [AXUIElement] {
