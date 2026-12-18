@@ -30,11 +30,37 @@ final class BubblePanel: NSPanel {
 
     private(set) var hold = BubbleHold()
 
-    /// Seam only (fail-first): main's behaviour, the bubble stays as it is.
-    func holdForControl() {}
+    /// Background control began: order the bubble out and keep it out until `releaseControlHold`.
+    func holdForControl() {
+        guard !hold.isHeld else { return }
+        let wasVisible = isVisible
+        if hold.begin(visible: wasVisible) { super.orderOut(nil) }
+        Log.info("bubble: held out for background control (was \(wasVisible ? "on screen" : "off screen"))")
+    }
 
-    /// Seam only (fail-first): main's behaviour.
-    func releaseControlHold() {}
+    /// Background control ended, on any path: bring the bubble back if it was on screen before or something asked for
+    /// it meanwhile. It comes back without taking the keyboard from what the person is doing.
+    func releaseControlHold() {
+        guard hold.isHeld else { return }
+        let show = hold.end()
+        if show { super.orderFrontRegardless() }
+        Log.info("bubble: control hold released (\(show ? "shown" : "stays hidden"))")
+    }
+
+    override func orderFrontRegardless() {
+        guard hold.requestShow() else { Log.info("bubble: show kept for after background control"); return }
+        super.orderFrontRegardless()
+    }
+
+    override func orderFront(_ sender: Any?) {
+        guard hold.requestShow() else { Log.info("bubble: show kept for after background control"); return }
+        super.orderFront(sender)
+    }
+
+    override func makeKeyAndOrderFront(_ sender: Any?) {
+        guard hold.requestShow() else { Log.info("bubble: show kept for after background control"); return }
+        super.makeKeyAndOrderFront(sender)
+    }
 
     /// Resize keeping the top-left corner where it is (used by the corner grip).
     func resizeKeepingTopLeft(to size: NSSize) {

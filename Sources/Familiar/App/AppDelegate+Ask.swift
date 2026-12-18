@@ -73,6 +73,7 @@ extension AppDelegate {
 
     func setupPanel() {
         panel = BubblePanel(hideFromScreenShare: config.hideFromScreenShare)
+        control.bubble = panel   // #363: held off screen while the background lane works
         let host = NSHostingView(rootView: BubbleView(state: assistant, shell: shell, onOrigami: { [weak self] in self?.takeOrigamiFlight() }))
         host.frame = NSRect(origin: .zero, size: BubblePanel.collapsedSize)
         panel.contentView = host

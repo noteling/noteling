@@ -325,6 +325,7 @@ final class ComputerController {
             l.preciseClicks = true
             Task { _ = await SkyLightClick.shared.prepare(flagOn: true) }
         }
+        bubble?.holdForControl()
         onBegin?()
         Log.info("control: began background on \(target.appName) “\(target.title.prefix(60))” \(Int(target.frameCG.width))x\(Int(target.frameCG.height))pt \(target.toolkit.rawValue)\(target.sharedWithHuman ? " shared-with-human" : "")")
     }
@@ -437,6 +438,7 @@ final class ComputerController {
         actionApproval.cancel()
         let wasActive = active
         active = false
+        bubble?.releaseControlHold()
         awake?.end(); awake = nil
         grantRevoked = false; pendingGrantNotice = nil
         if let t = ladder?.target, SkyLightClick.shared.recordOutstanding { SkyLightClick.shared.abortRecord(target: t) }
