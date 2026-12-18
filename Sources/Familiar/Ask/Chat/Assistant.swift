@@ -599,7 +599,7 @@ final class Assistant: ObservableObject {
                 status = "Reading the page…"
                 let read = await readHeldPage(bundle)
                 guard generation == captureGeneration else { finishRequest(); return }
-                if let read, !(read.elements.isEmpty && read.sheet == nil) {
+                if let read, Self.usable(read) {
                     page = Self.pageSection(read)
                     let text = read.text()
                     held?.keep(pageText: text)
@@ -683,7 +683,7 @@ final class Assistant: ObservableObject {
     var treeWait: TimeInterval = 3
     var treeRetry: TimeInterval = 0.25
     /// The page for a typed question, with its browser held for this read only (#326 B). A browser just told someone
-    /// listens may have no tree yet: read again every `treeRetry` until the page has one or `treeWait` is up. A hold
+    /// listens may have no tree yet: read again every `treeRetry` until the read is `usable` or `treeWait` is up. A hold
     /// that gave nothing (not a browser that needs it, or already on) reads once, as before, and lets nothing go.
     func readHeldPage(_ bundle: String) async -> PageSnapshot? {
         let held = browserHold.hold(bundle)
@@ -692,13 +692,20 @@ final class Assistant: ObservableObject {
         let start = Date()
         var page = await readPage(bundle)
         var reads = 1
-        while page?.elements.isEmpty != false, Date().timeIntervalSince(start) + treeRetry <= wait {
+        while !Self.usable(page), Date().timeIntervalSince(start) + treeRetry <= wait {
             try? await Task.sleep(nanoseconds: UInt64(treeRetry * 1_000_000_000))
             page = await readPage(bundle)
             reads += 1
         }
         if held != nil { Log.info("ask: page read on a held browser (\(reads) reads, \(Int(Date().timeIntervalSince(start) * 1_000)) ms)") }
         return page
+    }
+
+    /// A read a typed question can use: something on the page, or a sheet over it (#388). The held read's retry stops on
+    /// the same rule, so a sheet-only page isn't waited on.
+    static func usable(_ page: PageSnapshot?) -> Bool {
+        guard let page else { return false }
+        return !(page.elements.isEmpty && page.sheet == nil)
     }
 
     /// How the page in front is read for a typed question; tests replace it so they never read a real window.
