@@ -317,6 +317,7 @@ extension AppDelegate {
         hints.hasPageNotes = { [weak self] in self?.registry.hasPageNotes ?? false }
         wand.browserHold = .browsers
         assistant.browserHold = .browsers   // a typed question's page read holds it too, hints on or off (#326 B)
+        control.browserHold = .browsers     // and a background task in a browser holds it until the task ends
         hints.suppressed = { [weak self] in (self?.wand.isActive ?? false) || (self?.wand.isShowingNotes ?? false) }
         hints.onPlaced = { [weak self] placed, of in self?.notesUsage.record("hints", counts: ["placed": placed, "of": of]) }
         hints.onShown = { [weak self] shown in self?.assistant.hintsShown = shown }
@@ -397,5 +398,6 @@ extension BrowserHold {
     static let browsers = BrowserHold(
         name: "browsers",
         hold: { bundleID in RunningApp.named(bundleID).flatMap { BrowserAccessibility.hold($0) ? $0.processIdentifier : nil } },
-        release: { BrowserAccessibility.release($0) })
+        release: { BrowserAccessibility.release($0) },
+        holdPID: { pid in NSRunningApplication(processIdentifier: pid).flatMap { BrowserAccessibility.hold($0) ? pid : nil } })
 }

@@ -333,6 +333,7 @@ final class ComputerController {
             peek.onRaise = { [weak self] in self?.raiseTarget() }
             startPeekTimer()
         }
+        if PageReader.treeWhenListened.contains(target.bundleID) { taskBrowser = browserHold.holdPID(target.pid) }
         if target.toolkit == .chromium || target.toolkit == .electron { startWarmUp(l) }
         if preciseClicks {
             // The rung is the ladder's to use; the readiness check is warmed here and repeated at the first click if
@@ -487,6 +488,7 @@ final class ComputerController {
         ghost?.hide(); ghost = nil
         if let w = warmUp { w.target.restoreAccessibility(w.state) }
         warmUp = nil
+        if let pid = taskBrowser { taskBrowser = nil; browserHold.release(pid) }   // after the restore: the book decides off
         if let peek, lane == .background, ladder != nil { peek.phase = stopped ? .stopped : .done }
         ladder = nil
         notice.clear()
