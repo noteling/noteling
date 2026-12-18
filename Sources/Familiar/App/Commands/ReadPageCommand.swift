@@ -21,15 +21,16 @@ enum ReadPageCommand {
         /// Takes back every hold at once: nothing is left running to do it later.
         var settle: () -> Void
         var wait: (TimeInterval) -> Void
-        /// Reads a native app's focused window (an `--app` that isn't a browser).
+        /// Reads a native app's focused window (an `--app` that isn't a browser). Nothing is held for it.
         var readWindow: (NSRunningApplication) -> PageSnapshot? = { PageReader.readWindow($0) }
+        var nativeFlags: (NSRunningApplication) -> NativeFlags = { _ in
+            NativeFlags(get: { _ in nil }, set: { _, _ in false })
+        }
         /// Headless `--app` (#281): every process with the bundle id, for `RunningApp.pick`. Nil (a stand-in that lists
         /// nothing) leaves the copy to `app`, as before #281; the live browser always lists.
         var candidates: ((_ bundle: String) -> [RunningApp.Candidate])? = nil
         /// The running copy with this pid, once `pick` has settled on it.
         var copy: (pid_t) -> NSRunningApplication? = { NSRunningApplication(processIdentifier: $0) }
-        /// A native window read can still need a Chromium tree without being a browser page.
-        var needsWindowHold: (NSRunningApplication) -> Bool = { _ in false }
         /// The timing lines' clock and where they go (Timing): a test hands in its own.
         var now: () -> TimeInterval = Timing.now
         var note: (String) -> Void = Timing.line
@@ -50,8 +51,8 @@ enum ReadPageCommand {
             read: { PageReader.read($0) },
             settle: { Timing.line("settle"); onMain { BrowserAccessibility.settle() } },
             wait: { Thread.sleep(forTimeInterval: $0) },
-            candidates: RunningApp.candidates,
-            needsWindowHold: BrowserAccessibility.needs)
+            nativeFlags: NativeFlags.live,
+            candidates: RunningApp.candidates)
     }
 
     /// The site, as the counts name it: never the host itself.

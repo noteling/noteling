@@ -1,27 +1,6 @@
 import AppKit
 import ApplicationServices
 
-/// Some Chromium shells rename the framework as well as the app. Look one level deep, requiring
-/// both a Chromium helper and its resource pack in the same framework. Crash reporting alone
-/// is not evidence of a Chromium UI. This is a toolkit hint, never an app identity check.
-enum ChromiumFramework {
-    static func present(in bundleURL: URL?) -> Bool {
-        guard let bundleURL, bundleURL.isFileURL else { return false }
-        let root = bundleURL.appendingPathComponent("Contents/Frameworks")
-        let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return false }
-        return entries.contains { framework in
-            guard framework.pathExtension == "framework" else { return false }
-            func file(_ path: String) -> Bool {
-                var directory: ObjCBool = false
-                return fm.fileExists(atPath: framework.appendingPathComponent(path).path, isDirectory: &directory)
-                    && !directory.boolValue
-            }
-            return file("Helpers/browser_crashpad_handler") && file("Resources/chrome_100_percent.pak")
-        }
-    }
-}
-
 /// Chromium browsers and Firefox build a page's Accessibility tree only once an assistive app says one is listening,
 /// the way VoiceOver does: by setting AXEnhancedUserInterface on the browser. Without it a page reads as an empty group,
 /// so a control on it can be neither recorded, shown nor hinted. Noteling says so only while it needs the page's
@@ -34,12 +13,7 @@ enum BrowserAccessibility {
     private static let book = BrowserHolds(flag: .accessibility, offDelay: offDelay)
 
     nonisolated static func needs(_ app: NSRunningApplication) -> Bool {
-        needs(bundleID: app.bundleIdentifier, bundleURL: app.bundleURL)
-    }
-
-    nonisolated static func needs(bundleID: String?, bundleURL: URL?) -> Bool {
-        (bundleID.map { PageReader.treeWhenListened.contains($0) } ?? false)
-            || ChromiumFramework.present(in: bundleURL)
+        app.bundleIdentifier.map { PageReader.treeWhenListened.contains($0) } ?? false
     }
 
     /// Turns the page trees on for `app` if it is a browser that needs it; true when this call holds it (release it later).

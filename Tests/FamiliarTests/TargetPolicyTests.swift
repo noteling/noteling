@@ -81,31 +81,3 @@ struct TargetPolicyTests {
         #expect(TargetWindow.toolkit(bundleID: "", bundleURL: nil) == .unknown)
     }
 }
-
-extension TargetPolicyTests {
-    @Test func renamedChromiumFramework() throws {
-        let fm = FileManager.default
-        let app = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".app")
-        defer { try? fm.removeItem(at: app) }
-        let frameworks = app.appendingPathComponent("Contents/Frameworks")
-        let framework = frameworks.appendingPathComponent("Island.framework")
-        let handler = framework.appendingPathComponent("Helpers/browser_crashpad_handler")
-        let pack = framework.appendingPathComponent("Resources/chrome_100_percent.pak")
-        func marker(_ url: URL) throws {
-            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data().write(to: url)
-        }
-        func check(_ expected: Bool) {
-            #expect(TargetWindow.toolkit(bundleID: "org.example.island", bundleURL: app) == (expected ? .chromium : .appKit))
-            #expect(BrowserAccessibility.needs(bundleID: "org.example.island", bundleURL: app) == expected)
-        }
-        try marker(handler)
-        check(false)
-        try marker(frameworks.appendingPathComponent("Else.framework/Resources/chrome_100_percent.pak"))
-        check(false)
-        try marker(pack)
-        check(true)
-        try fm.removeItem(at: handler)
-        check(false)
-    }
-}

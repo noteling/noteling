@@ -200,7 +200,6 @@ struct TargetWindow {
            FileManager.default.fileExists(atPath: u.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path) {
             return .electron
         }
-        if ChromiumFramework.present(in: bundleURL) { return .chromium }
         return bundleID.isEmpty && bundleURL == nil ? .unknown : .appKit
     }
 
