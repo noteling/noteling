@@ -316,6 +316,7 @@ extension AppDelegate {
         hints.windowWatch = .windows   // marks go as the browser window moves, back once it holds still
         hints.hasPageNotes = { [weak self] in self?.registry.hasPageNotes ?? false }
         wand.browserHold = .browsers
+        assistant.browserHold = .browsers   // a typed question's page read holds it too, hints on or off (#326 B)
         hints.suppressed = { [weak self] in (self?.wand.isActive ?? false) || (self?.wand.isShowingNotes ?? false) }
         hints.onPlaced = { [weak self] placed, of in self?.notesUsage.record("hints", counts: ["placed": placed, "of": of]) }
         hints.onShown = { [weak self] shown in self?.assistant.hintsShown = shown }
