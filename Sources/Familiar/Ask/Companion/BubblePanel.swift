@@ -26,6 +26,16 @@ final class BubblePanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    // MARK: held off screen during background control (#363)
+
+    private(set) var hold = BubbleHold()
+
+    /// Seam only (fail-first): main's behaviour, the bubble stays as it is.
+    func holdForControl() {}
+
+    /// Seam only (fail-first): main's behaviour.
+    func releaseControlHold() {}
+
     /// Resize keeping the top-left corner where it is (used by the corner grip).
     func resizeKeepingTopLeft(to size: NSSize) {
         var f = frame

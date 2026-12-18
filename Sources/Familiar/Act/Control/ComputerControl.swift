@@ -84,6 +84,9 @@ final class ComputerController {
     /// Presentation adopts the request only when it attempts work, independently of native resource setup.
     var onBackgroundTaskBegin: (() -> Void)?
     var onEnd: (() -> Void)?
+    /// #363: the bubble, held off screen for the whole background run and released in `end` on every path. Set once by
+    /// the app; nil headless.
+    weak var bubble: BubblePanel?
     /// The background lane borrows the real mouse for a moment: true when entering the grant, false when leaving.
     var onGrant: ((Bool) -> Void)?
     /// Pack-declared irreversible controls and warning stickers for the current scene (set by the app per turn).
