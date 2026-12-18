@@ -99,7 +99,11 @@ mouse, and it uses the company's own notes and scripts for the tool you are in.
    `Prompt.background(smooth:)`). The person clicking in the target window or switching to its app no longer ends the
    job: `ConflictMonitor` yields, pausing actions until they have left it alone for 2.5 s and marking the view stale,
    and an action waits up to 30 s for a pause instead of failing after 5. Never done either way: password fields, ⌘Q /
-   ⌘W, window controls. With the setting on, Background Send / Submit / Delete / Pay button presses pause for a
+   ⌘W, window controls. While the person lends the mouse (`ask_for_the_mouse`), the same rules hold for real events:
+   keys and typing check the focused field (#354), and each click, drag start or mouse-down first reads what it would
+   press at that point (`IrreversibleGuard.foregroundClickRefusal`, #357). Window controls, menus and a point
+   Accessibility can't read are refused; Send / Delete / Pay and the like are refused with the setting on (the loan has
+   no approval screen) and go ahead with it off. Without a loan, full-screen control is unchanged. With the setting on, Background Send / Submit / Delete / Pay button presses pause for a
    one-action approval on the task screen; a changed window or control invalidates that approval. A pack can list more
    controls to confirm under `irreversible:` in its SKILL.md. `find_on_screen` gives it labelled controls via Accessibility;
    in the background it presses them by id with `click_element`.

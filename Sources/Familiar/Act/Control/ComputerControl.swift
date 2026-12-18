@@ -153,6 +153,35 @@ final class ComputerController {
     var dispatchEvent: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
     /// #354: the system-wide keyboard focus read before each key on the mouse loan; replaceable in tests.
     var readForegroundFocus: () -> IrreversibleGuard.ForegroundFocus = ComputerController.systemFocus
+    /// #357: what a click at a point (CG coordinates) would press, read just before each click on the mouse loan;
+    /// replaceable in tests.
+    var readPointPress: (CGPoint) -> IrreversibleGuard.PointPress = ComputerController.systemPointPress
+
+    /// The topmost element at the point, system-wide (what the click would meet), then the first pressable element up
+    /// from it, as `LiveHit` climbs. Each AX call waits at most 0.5 s.
+    static func systemPointPress(_ p: CGPoint) -> IrreversibleGuard.PointPress {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.5)
+        var found: AXUIElement?
+        let err = AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &found)
+        if err == .noValue { return .nothing }
+        guard err == .success, let hit = found else { return .unreadable }
+        AXUIElementSetMessagingTimeout(hit, 0.5)
+        var el = hit
+        for _ in 0..<LivePress.climb {
+            if LivePress.actions(el).contains(kAXPressAction) {
+                let info = ActionLadder.elementInfo(el)
+                let hitInfo = ActionLadder.elementInfo(hit)
+                let inner = !CFEqual(el, hit) && ["AXStaticText", "AXImage"].contains(hitInfo.role ?? "") ? hitInfo : nil
+                // As the background lane's press check: a sheet (not any dialog) makes its default button ask.
+                let inSheet = AX.element(el, kAXWindowAttribute).flatMap { AX.string($0, kAXRoleAttribute) } == "AXSheet"
+                return .control(info, inSheet: inSheet, inner: inner)
+            }
+            guard let parent = AX.element(el, kAXParentAttribute) else { break }
+            el = parent
+        }
+        return .nothing
+    }
 
     static func systemFocus() -> IrreversibleGuard.ForegroundFocus {
         var value: CFTypeRef?
@@ -170,6 +199,17 @@ final class ComputerController {
         let why = name == "type" ? IrreversibleGuard.foregroundTypeRefusal(text, focus: focus)
                                  : IrreversibleGuard.foregroundKeyRefusal(text, focus: focus)
         guard let why else { return nil }
+        noteRefusal(TaskHandback.refusal(forbidden: why))
+        return .text(IrreversibleGuard.foregroundRefusalMessage(why), isError: true)
+    }
+
+    /// #357: on the mouse loan, the refusal for a click at this point (CG coordinates); nil when it may be posted (or no loan).
+    private func clickRefusal(at p: CGPoint) -> ToolResult? {
+        guard grantActive else { return nil }
+        guard let why = IrreversibleGuard.foregroundClickRefusal(readPointPress(p), asksFirst: asksFirst,
+                                                                declared: ladder?.declaredIrreversible ?? declaredIrreversible,
+                                                                warningNoteLabels: ladder?.warningNoteLabels ?? warningNoteLabels)
+        else { return nil }
         noteRefusal(TaskHandback.refusal(forbidden: why))
         return .text(IrreversibleGuard.foregroundRefusalMessage(why), isError: true)
     }
@@ -700,6 +740,7 @@ final class ComputerController {
             caption("\(name.replacingOccurrences(of: "_", with: " ").capitalized) at \(x), \(y)")
             await glide(to: p)
             if interrupted { return .text("Stopped.", isError: true) }
+            if let refused = clickRefusal(at: p) { return refused }   // read where it lands, just before the button
             let flags = Self.flags(input["text"] as? String)
             switch name {
             case "right_click": click(p, button: .right, down: .rightMouseDown, up: .rightMouseUp, count: 1, flags: flags)
@@ -720,6 +761,7 @@ final class ComputerController {
             caption("Dragging")
             await glide(to: a)
             if interrupted { return .text("Stopped.", isError: true) }
+            if let refused = clickRefusal(at: a) { return refused }
             post(mouse(.leftMouseDown, a, .left, flags: Self.flags(input["text"] as? String)))
             await sleep(0.08)
             await glide(to: b, dragging: true)
@@ -728,6 +770,7 @@ final class ComputerController {
             return interrupted ? .text("Stopped.", isError: true) : .text("OK")
         case "left_mouse_down":
             guard let p = currentCG() else { return .text("No cursor.", isError: true) }
+            if let refused = clickRefusal(at: p) { return refused }
             post(mouse(.leftMouseDown, p, .left)); return .text("OK")
         case "left_mouse_up":
             guard let p = currentCG() else { return .text("No cursor.", isError: true) }
