@@ -282,4 +282,14 @@ struct HeadlessEnsureLeftReadbackTests {
         let (code, report, _) = T.run(world, Self.recover)
         Self.notLeft(code, report)
     }
+
+    @Test func theBoundWindowStillThereIsNotLeftEvenWithTheHelpersGone() {
+        // (b) on its own: marks lost, no confirm anywhere, helpers read 0, but the bound window id is still there.
+        let (world, baseline) = T.joined(muted: false)
+        world.helpers = 2
+        world.onPress["Leave"] = { w in w.windows = w.windows.map { $0.id == 77 ? Self.unmarked() : $0 }; w.helpers = 0 }
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        Self.notLeft(code, report)
+        Self.notTombstoned(world, baseline)
+    }
 }
