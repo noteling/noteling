@@ -96,6 +96,69 @@ struct HeadlessEnsureAnyLayerTests {
         #expect(world.pressed == ["Close"])
     }
 
+    // MARK: - Each read on the path sees any layer (one fixture per read)
+
+    @Test func aSecondMeetingOffLayerZeroBetweenBindAndPressStopsThePress() {
+        // The continuity read just before the press sees it too: binding_lost, nothing pressed.
+        let (world, baseline) = T.joined(muted: false)
+        T.mutes(world)
+        _ = T.run(world, T.args("unmuted", baseline: baseline))   // bind first
+        var reads = 0
+        var hands = world.hands()
+        let windows = hands.anyLayer!
+        hands.anyLayer = { copy in
+            reads += 1
+            if reads > 1 { world.panels = [Self.offLayer(T.meeting(88, muted: false), layer: 101)] }
+            return windows(copy)
+        }
+        let (code, report, _) = HeadlessEnsureGenericTests.run(hands, T.args("muted", baseline: baseline))
+        #expect(code == HeadlessEnsure.Exit.bindingLost.rawValue && report.reason == "binding_lost")
+        #expect(world.pressed.isEmpty)
+    }
+
+    @Test func theGenericLookSeesADialogOffLayerZeroAndClearsIt() {
+        let (world, b) = T.joined(muted: false)
+        T.mutes(world)
+        world.panels = [Self.offLayer(HeadlessEnsureGenericTests.dialog(["Test Microphone", "Got it"]))]
+        world.onPress["Got it"] = { w in w.panels = [] }
+        let model = HeadlessEnsureGenericTests.Model(); model.answers = ["{\"press\": 2}"]
+        let (code, report, _) = HeadlessEnsureGenericTests.run(HeadlessEnsureGenericTests.hands(world, model), T.args("muted", baseline: b))
+        #expect(code == 0 && report.ok && report.path == "generic" && report.state_after == "muted")
+        #expect(world.pressed == ["Got it", "Mute audio"])
+    }
+
+    @Test func anUnknownWindowAfterTheGenericPressIsNotCleared() {
+        // The dialog stops matching instead of going: the strict reread is not reached, Mute never pressed.
+        let (world, b) = HeadlessEnsureGenericTests.preflightOver()
+        world.onPress["Got it"] = { w in w.windows.removeAll { $0.id == 90 }; w.unknown = 1 }
+        let model = HeadlessEnsureGenericTests.Model(); model.answers = ["{\"press\": 2}"]
+        let (code, report, _) = HeadlessEnsureGenericTests.run(HeadlessEnsureGenericTests.hands(world, model), T.args("muted", baseline: b))
+        #expect(code != 0 && !report.ok)
+        #expect(!world.pressed.contains("Mute audio"))
+    }
+
+    @Test func recoverFindsAMeetingOffLayerZeroUnderADialogOffLayerZero() {
+        let world = T.World()
+        world.helpersFollowMeetings = true
+        _ = R.baseline(world)
+        world.panels = [Self.offLayer(T.meeting(muted: true), layer: 101), Self.offLayer(P.dialog())]
+        world.onPress["Close"] = { w in w.panels.removeAll { $0.id == 78 } }
+        world.onPress["Leave"] = { w in if !w.panels.contains(where: { $0.id == 78 }) { w.panels.removeAll { $0.id == 77 } } }
+        let (code, report, _) = T.run(world, R.recover)
+        #expect(code == 0 && report.ok && report.state_after == "left")
+        #expect(world.pressed == ["Close", "Leave"])
+    }
+
+    @Test func recoversNoMeetingCountsWindowsOffLayerZero() {
+        let world = T.World()
+        _ = R.baseline(world)
+        world.panels = [Self.offLayer(T.window(85, ["Settings"]))]
+        let layerZero = world.windows.count
+        let (code, report, _) = T.run(world, R.recover)
+        #expect(code == HeadlessRead.Exit.noWindow.rawValue && report.reason == "no_meeting")
+        #expect(report.seen?.windows == layerZero + 1)
+    }
+
     // MARK: - The live matcher: layer 0 first (every window main found, found the same), else any layer
 
     typealias CG = LiveZoom.CGWin
