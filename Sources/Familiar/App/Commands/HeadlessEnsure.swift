@@ -21,6 +21,9 @@ import IOKit
 /// exit 11: Zoom may give the meeting window a new id on full screen or a view switch (unverified), which then fails
 /// safe as binding_lost. A confirmed `left` marks the record left, and any later call with that B is exit 11.
 ///
+/// Once the bound window is resolved, every report names it by numbers only: `pid`, `pid_started` (ms, as the
+/// binding stores it) and `window_id`, on success and on any refusal after that point, never before it.
+///
 /// The meeting number, when given, comes on stdin, is compared as digits only, and never appears in the report, a
 /// token or a log. Exits: HeadlessRead's 0-5 and HeadlessClick's 6-8, plus 11 binding_lost, 12 ambiguous,
 /// 13 unknown_outcome (pressed, no positive readback by the deadline; never success), 14 number_mismatch,
@@ -746,7 +749,11 @@ enum HeadlessEnsure {
         case .alreadyLeft?:
             report.ok = true; report.pressed = false; report.state_before = "left"; report.state_after = "left"
             return out()
-        case .window(let w)?: bound = w
+        case .window(let w)?:
+            bound = w
+            // From here on every report names the bound window, in numbers only (Quill 12-18, bind_speech proof). Here
+            // the copy's pid and start time equal the binding's: the bind lock just checked them, or wrote them.
+            report.pid = copy.pid; report.pid_started = Int64(ms(copy.started)); report.window_id = w.id
         }
         // The dialog over the bound meeting: nothing is read or pressed through it (`recover` dismisses it).
         if wins.contains(where: isPreflight) {
