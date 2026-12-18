@@ -23,6 +23,8 @@ import IOKit
 ///
 /// Once the bound window is resolved, every report names it by numbers only: `pid`, `pid_started` (ms, as the
 /// binding stores it) and `window_id`, on success and on any refusal after that point, never before it.
+/// Two `ok: true` reports also come without them: the F2 joined read on `audio` (the bound window lost its toolbar
+/// labels) and the already-left `left`. Absent fields therefore don't mean a refusal.
 ///
 /// The meeting number, when given, comes on stdin, is compared as digits only, and never appears in the report, a
 /// token or a log. Exits: HeadlessRead's 0-5 and HeadlessClick's 6-8, plus 11 binding_lost, 12 ambiguous,
