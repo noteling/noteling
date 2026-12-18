@@ -674,6 +674,14 @@ final class Assistant: ObservableObject {
     lazy var sceneNow: () -> ScreenContext? = { [unowned self] in self.watcher.sample() ?? self.watcher.current }
     /// What is in front for a typed question; tests replace it.
     lazy var askScene: () -> ScreenContext? = { [unowned self] in self.watcher.current ?? self.watcher.sample() }
+    /// Tells a browser someone listens while a typed question reads its page (#326 B): Chromium browsers and Firefox
+    /// build a page's tree only then. The app wires the live one; the default holds nothing, so tests never touch a
+    /// real browser.
+    var browserHold = BrowserHold.none
+    /// How long a typed question's read waits for a browser it has just held to build the page's tree, and how often
+    /// it reads again meanwhile; the pen's numbers (Chrome took about 2 s on an untouched page, 12-01).
+    var treeWait: TimeInterval = 3
+    var treeRetry: TimeInterval = 0.25
     /// How the page in front is read for a typed question; tests replace it so they never read a real window.
     var readPage: (_ bundleID: String) async -> PageSnapshot? = { bundle in
         await Task.detached(priority: .userInitiated) { PageReader.read(bundleID: bundle) }.value
