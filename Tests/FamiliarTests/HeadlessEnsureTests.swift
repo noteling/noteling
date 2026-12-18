@@ -56,6 +56,8 @@ struct HeadlessEnsureTests {
         var helpers: Int? = nil
         /// The copy's windows off layer 0 (#367: Zoom's Leave confirm popover in r7 f4), which `windows` never lists.
         var panels: [HeadlessEnsure.Window] = []
+        /// #367: the copy's AX windows the `left` scan couldn't match to exactly one window-server window or read.
+        var unknown = 0
         /// #367: the helper count follows the copy's meeting windows (2 while one shows, 0 once none does), as Zoom's
         /// aomhost/CptHost go with the meeting; overrides `helpers`. For tests whose subject isn't the helper gate.
         var helpersFollowMeetings = false
@@ -102,7 +104,9 @@ struct HeadlessEnsureTests {
                         return true
                     }
                 },
-                panels: { copy in self.panels.filter { $0.pid == copy.pid } },
+                scan: { copy in
+                    HeadlessEnsure.LeftScan(windows: (self.windows + self.panels).filter { $0.pid == copy.pid }, unknown: self.unknown)
+                },
                 profile: profile)
         }
     }

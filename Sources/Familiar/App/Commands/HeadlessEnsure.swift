@@ -134,10 +134,14 @@ enum HeadlessEnsure {
 
         mutating func pressed(_ ok: Bool) { confirmTried = true; confirmed = ok }
 
-        /// One poll: true only when (a), (b) and (c) all hold.
-        mutating func left(_ all: [Window], now: Date, independentClear: Bool) -> Bool {
+        /// One poll: true only when (a), (b) and (c) all hold. Any window of the copy that couldn't be matched to exactly
+        /// one window-server window, or couldn't be read, counts as unknown and keeps (b) from holding (Quill 12-18
+        /// ruling 2): it may be the meeting or its confirm.
+        mutating func left(_ scan: LeftScan, now: Date, independentClear: Bool) -> Bool {
+            let all = scan.windows
             if !confirms(all).isEmpty { confirmSeen = true }
-            let windowsClear = !all.contains { $0.id == boundID } && !all.contains(where: isMeeting) && !all.contains(where: isPreflight)
+            let windowsClear = scan.unknown == 0
+                && !all.contains { $0.id == boundID } && !all.contains(where: isMeeting) && !all.contains(where: isPreflight)
             guard windowsClear else { clearSince = nil; return false }
             guard let since = clearSince else { clearSince = now; return false }
             guard now.timeIntervalSince(since) >= Self.clearSpan else { return false }
@@ -153,8 +157,24 @@ enum HeadlessEnsure {
         }
     }
 
-    /// All the copy's windows a `left` readback looks at: the window list and the windows off layer 0 (#367).
-    static func leftWindows(_ hands: Hands, _ copy: Copy) -> [Window] { hands.windows(copy) + hands.panels(copy) }
+    /// What a `left` readback sees of one copy (#367, Quill 12-18 ruling 2): its windows matched to a window-server
+    /// window on any layer, and how many of its AX windows couldn't be matched to exactly one or couldn't be read.
+    struct LeftScan: Equatable {
+        var windows: [Window]
+        var unknown: Int
+    }
+
+    /// The copy's `left` scan: the hands' own when they have one (live: every layer, one pass), else the window list
+    /// with nothing unknown.
+    static func leftScan(_ hands: Hands, _ copy: Copy) -> LeftScan {
+        hands.scan?(copy) ?? LeftScan(windows: hands.windows(copy), unknown: 0)
+    }
+
+    /// Numbers only for the report: the scan's window layers (sorted) and its unknown count (Quill 12-18 ruling 3).
+    static func note(_ scan: LeftScan, in report: inout Report) {
+        report.window_layers = scan.windows.map(\.layer).sorted()
+        report.unknown_windows = scan.unknown
+    }
 
     struct Copy: Equatable { var pid: Int32; var started: Double }
 
@@ -178,6 +198,8 @@ enum HeadlessEnsure {
         /// The labels of the window's video tiles (AXTabGroup), read only to tell muted from unmuted when the toolbar is
         /// hidden (#335 r6 f3 F2). Never shown, logged or reported: they hold participants' names.
         var tiles: [String] = []
+        /// The window-server layer of the window this one matched (0 for an ordinary window; #367).
+        var layer = 0
     }
 
     /// What a refusal that found no meeting window saw, in counts only: never a label, title or id.
@@ -228,6 +250,10 @@ enum HeadlessEnsure {
         var pid: Int32?
         var pid_started: Int64?
         var window_id: UInt32?
+        /// Only from a `left` readback (#367): the layers of the copy's windows at its last poll, sorted, and how many of
+        /// its AX windows matched no single window-server window or couldn't be read. Numbers only: no title or id.
+        var window_layers: [Int]?
+        var unknown_windows: Int?
     }
 
     /// #298 generic path hands (Quill event-c8ef4d31): nil runs the strict path only, as every test that doesn't set it.
@@ -274,9 +300,10 @@ enum HeadlessEnsure {
         /// That window's own title-bar close button's AXPress; nil when it has none.
         var close: (Copy, UInt32) -> (() -> Bool)? = { _, _ in nil }
         var generic: Generic? = nil
-        /// #367: the copy's windows that `windows` leaves out because they aren't on layer 0 (a popover or panel; r7
-        /// f4's Leave confirm, inferred). Read only by the `left` readback, so no other state changes.
-        var panels: (Copy) -> [Window] = { _ in [] }
+        /// #367: the `left` readback's view of the copy: its windows on every layer (r7 f4's Leave confirm popover was
+        /// off layer 0, inferred) plus the count it couldn't match or read. nil: the window list with nothing unknown.
+        /// Read only by the `left` readback, so no other path changes.
+        var scan: ((Copy) -> LeftScan)? = nil
         /// The app profile in use (`--profile zoom`).
         var profile: Profile = .zoom
 
@@ -295,7 +322,7 @@ enum HeadlessEnsure {
             helpers: { LiveZoom.helpers($0) },
             close: { LiveZoom.close($0, $1) },
             generic: .live,
-            panels: { LiveZoom.panels($0) })
+            scan: { LiveZoom.scan($0) })
     }
 
     // MARK: - Pure pieces
@@ -826,10 +853,12 @@ enum HeadlessEnsure {
         case .alreadyLeft(let wid)?:
             // #367: nothing pressed, so (a) holds only while no confirm shows; (b) and (c) as after a press.
             report.pressed = false
-            var leaving = LeftReadback(boundID: wid, before: Set(leftWindows(hands, copy).map(\.id)))
+            var leaving = LeftReadback(boundID: wid, before: Set(leftScan(hands, copy).windows.map(\.id)))
             while true {
                 guard hands.alive(copy) else { return fail(Exit.unknownOutcome.rawValue, "app_gone") }
-                if leaving.left(leftWindows(hands, copy), now: hands.now(), independentClear: independentClear(hands, copy)) {
+                let scan = leftScan(hands, copy)
+                note(scan, in: &report)
+                if leaving.left(scan, now: hands.now(), independentClear: independentClear(hands, copy)) {
                     _ = EnsureBindings.locked(hands.store) { () -> Bool in
                         guard case .records(var records) = EnsureBindings.read(hands.store, secret: secret) else { return false }
                         records[slot]?.left = true
@@ -915,7 +944,7 @@ enum HeadlessEnsure {
             return ask.micOnly ? micOnlyRefused("deadline_before_press") : fail(Exit.unknownOutcome.rawValue, "deadline")
         }
         var leaving = LeftReadback(boundID: bound.id,
-                                   before: ask.state == .left ? Set(leftWindows(hands, copy).map(\.id)) : [])
+                                   before: ask.state == .left ? Set(leftScan(hands, copy).windows.map(\.id)) : [])
         guard let press = hands.press(copy, bound.id, control), press() else {
             return fail(HeadlessClick.Exit.pageChanged.rawValue, "control_changed")
         }
@@ -937,9 +966,10 @@ enum HeadlessEnsure {
                 }
             case .left:
                 guard hands.alive(copy) else { return fail(Exit.unknownOutcome.rawValue, "app_gone") }
-                let all = leftWindows(hands, copy)
+                let scan = leftScan(hands, copy), all = scan.windows
+                note(scan, in: &report)
                 // #367: left only when (a), (b) and (c) hold (LeftReadback); one clear poll or marks lost is not left.
-                if leaving.left(all, now: hands.now(), independentClear: independentClear(hands, copy)) {
+                if leaving.left(scan, now: hands.now(), independentClear: independentClear(hands, copy)) {
                     // Left: B's record stays as a tombstone, so B can never bind or reach another meeting.
                     _ = EnsureBindings.locked(hands.store) { () -> Bool in
                         guard case .records(var records) = EnsureBindings.read(hands.store, secret: secret) else { return false }
@@ -1160,7 +1190,7 @@ enum HeadlessEnsure {
             return fail(Exit.bindingLost.rawValue, "binding_lost", nil)
         }
         guard hands.now() < end else { return fail(Exit.unknownOutcome.rawValue, "deadline", nil) }
-        let nowAll = now + hands.panels(copy)
+        let nowAll = leftScan(hands, copy).windows
         let before = Set(nowAll.map(\.id))
         var leaving = LeftReadback(boundID: bound.id, before: before)
         let cancelsBefore = nowAll.reduce(0) { $0 + controls($1, "cancel").count }
@@ -1172,9 +1202,10 @@ enum HeadlessEnsure {
         while hands.now() < end {
             hands.wait(min(0.1, end.timeIntervalSince(hands.now())))
             guard hands.alive(copy) else { return fail(Exit.unknownOutcome.rawValue, "app_gone", nil) }
-            let wins = leftWindows(hands, copy)
+            let scan = leftScan(hands, copy), wins = scan.windows
+            note(scan, in: &report)
             // #367: left only when (a), (b) and (c) hold (LeftReadback), as on the bound path.
-            if leaving.left(wins, now: hands.now(), independentClear: independentClear(hands, copy)) {
+            if leaving.left(scan, now: hands.now(), independentClear: independentClear(hands, copy)) {
                 _ = EnsureBindings.locked(hands.store) { () -> Bool in
                     guard case .records(var records) = EnsureBindings.read(hands.store, secret: secret) else { return false }
                     for slot in only.slots { records[slot]?.left = true }
@@ -1381,17 +1412,33 @@ enum LiveZoom {
         return list
     }
 
-    /// The copy's window-server windows on layer 0 (`layer0`), else those on any other layer (#367: a popover or panel).
-    private static func cgWindows(_ pid: pid_t, layer0: Bool = true) -> [(id: UInt32, bounds: CGRect)] {
+    /// One window-server window of a copy: its id, frame and layer.
+    struct CGWin: Equatable { var id: UInt32; var bounds: CGRect; var layer: Int }
+
+    /// The copy's window-server windows on every layer (#367: a popover or panel is off layer 0).
+    private static func cgAll(_ pid: pid_t) -> [CGWin] {
         let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
         return list.compactMap { w in
             guard (w[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
-                  ((w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0 == 0) == layer0,
                   let id = (w[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
                   let dict = w[kCGWindowBounds as String] as? NSDictionary,
                   let bounds = CGRect(dictionaryRepresentation: dict) else { return nil }
-            return (id, bounds)
+            return CGWin(id: id, bounds: bounds, layer: (w[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0)
         }
+    }
+
+    /// The copy's window-server windows on layer 0: the only ones every path but the `left` scan matches.
+    private static func cgWindows(_ pid: pid_t) -> [(id: UInt32, bounds: CGRect)] {
+        cgAll(pid).filter { $0.layer == 0 }.map { ($0.id, $0.bounds) }
+    }
+
+    /// #367 (Quill 12-18 ruling 2): the one window-server window on any layer with this frame (within 2 points, the
+    /// unique-frame rule of `windowID`); nil when none or more than one fits, which the `left` scan counts as unknown.
+    static func match(_ frame: CGRect?, in cg: [CGWin]) -> CGWin? {
+        guard let frame else { return nil }
+        let fits = cg.filter { abs($0.bounds.minX - frame.minX) <= 2 && abs($0.bounds.minY - frame.minY) <= 2
+            && abs($0.bounds.width - frame.width) <= 2 && abs($0.bounds.height - frame.height) <= 2 }
+        return fits.count == 1 ? fits[0] : nil
     }
 
     /// #298 generic path: the owner of what is in front (EnsureGeneric.frontOwner), from the on-screen window list,
@@ -1417,37 +1464,59 @@ enum LiveZoom {
 
     static func windows(_ copy: HeadlessEnsure.Copy) -> [HeadlessEnsure.Window] { read(copy, cgWindows(copy.pid)) }
 
-    /// #367: the copy's AX windows whose window-server window is off layer 0. r7 f4's Leave confirm (a 248x121 popover)
-    /// matched no layer-0 window, so `windows` never returned it (inferred: its layer wasn't read). Only the `left`
-    /// readback reads these.
-    static func panels(_ copy: HeadlessEnsure.Copy) -> [HeadlessEnsure.Window] { read(copy, cgWindows(copy.pid, layer0: false)) }
+    /// #367: the `left` readback's scan, in one pass: every AX window of the copy matched to exactly one window-server
+    /// window on any layer (its layer recorded), and the count that matched none or several, or couldn't be read (an
+    /// unreadable window list counts as one). r7 f4's Leave confirm (a 248x121 popover) matched no layer-0 window, so
+    /// `windows` never returned it (inferred: its layer wasn't read).
+    static func scan(_ copy: HeadlessEnsure.Copy) -> HeadlessEnsure.LeftScan {
+        let axApp = AXUIElementCreateApplication(copy.pid)
+        AXUIElementSetMessagingTimeout(axApp, 0.5)
+        var v: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &v)
+        guard status == .success || status == .noValue else { return HeadlessEnsure.LeftScan(windows: [], unknown: 1) }
+        let ax = (v as? [AXUIElement]) ?? []
+        let cg = cgAll(copy.pid)
+        var windows: [HeadlessEnsure.Window] = [], unknown = 0
+        for window in ax {
+            guard let hit = match(AXPageNode(element: window).frame, in: cg),
+                  var w = readOne(copy, window, hit.id) else { unknown += 1; continue }
+            w.layer = hit.layer
+            windows.append(w)
+        }
+        return HeadlessEnsure.LeftScan(windows: windows, unknown: unknown)
+    }
 
-    /// The AX window with this window-server id: on layer 0 first, else on another layer (a panel).
+    /// The AX window with this window-server id: matched on layer 0 first, else on any layer as the `left` scan
+    /// matches (a popover or panel, #367).
     private static func axWindow(_ pid: pid_t, _ windowID: UInt32) -> AXUIElement? {
         let ax = axWindows(pid)
-        for cg in [cgWindows(pid), cgWindows(pid, layer0: false)] {
-            if let w = ax.first(where: { self.windowID(AXPageNode(element: $0).frame, in: cg) == windowID }) { return w }
-        }
-        return nil
+        let cg0 = cgWindows(pid)
+        if let w = ax.first(where: { self.windowID(AXPageNode(element: $0).frame, in: cg0) == windowID }) { return w }
+        let all = cgAll(pid)
+        return ax.first { match(AXPageNode(element: $0).frame, in: all)?.id == windowID }
     }
 
     private static func read(_ copy: HeadlessEnsure.Copy, _ cg: [(id: UInt32, bounds: CGRect)]) -> [HeadlessEnsure.Window] {
         axWindows(copy.pid).compactMap { window in
-            let node = AXPageNode(element: window)
-            guard let id = windowID(node.frame, in: cg) else { return nil }
-            let held = PageWalk.whileStill(frame: { node.frame }) { viewport in
-                PageWalk.readWindow(window: node, viewport: viewport, budget: PageWalk.Budget())
-            }
-            guard let result = held.result else { return nil }
-            return HeadlessEnsure.Window(id: id, pid: copy.pid, role: AX.string(window, kAXRoleAttribute) ?? "",
-                                         subrole: AX.string(window, kAXSubroleAttribute),
-                                         identifier: AX.string(window, kAXIdentifierAttribute), elements: result.elements,
-                                         truncated: result.truncated, fullScreen: fullScreen(window),
-                                         closable: closeButton(window) != nil,
-                                         defaultIndex: defaultIndex(AX.element(window, kAXDefaultButtonAttribute).flatMap { AXPageNode(element: $0).frame },
-                                                                    in: result.elements),
-                                         tiles: HeadlessEnsure.tileLabels(node))
+            windowID(AXPageNode(element: window).frame, in: cg).flatMap { readOne(copy, window, $0) }
         }
+    }
+
+    /// One AX window read as a `Window` with this window-server id; nil when the read didn't hold still.
+    private static func readOne(_ copy: HeadlessEnsure.Copy, _ window: AXUIElement, _ id: UInt32) -> HeadlessEnsure.Window? {
+        let node = AXPageNode(element: window)
+        let held = PageWalk.whileStill(frame: { node.frame }) { viewport in
+            PageWalk.readWindow(window: node, viewport: viewport, budget: PageWalk.Budget())
+        }
+        guard let result = held.result else { return nil }
+        return HeadlessEnsure.Window(id: id, pid: copy.pid, role: AX.string(window, kAXRoleAttribute) ?? "",
+                                     subrole: AX.string(window, kAXSubroleAttribute),
+                                     identifier: AX.string(window, kAXIdentifierAttribute), elements: result.elements,
+                                     truncated: result.truncated, fullScreen: fullScreen(window),
+                                     closable: closeButton(window) != nil,
+                                     defaultIndex: defaultIndex(AX.element(window, kAXDefaultButtonAttribute).flatMap { AXPageNode(element: $0).frame },
+                                                                in: result.elements),
+                                     tiles: HeadlessEnsure.tileLabels(node))
     }
 
     /// Which read element is the window's default button: the one button whose frame is the AXDefaultButton's (within 2

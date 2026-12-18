@@ -10,7 +10,7 @@ import Testing
 /// Quill's rule (12-18, event-1ca27e8c / event-457b369e): exit 0 `left` needs (a) the confirm resolved (pressed once,
 /// or it never appeared and the meeting is gone), (b) the bound window id gone and no meeting window on 2 consecutive
 /// polls at least 300 ms apart, (c) the profile's independent clear (Zoom: no meeting helper of that copy). Anything
-/// else is exit 3 no_left_signal, with no tombstone.
+/// else is no_left_signal (exit 13, `Exit.unknownOutcome`; Quill wrote "exit 3"), with no tombstone.
 @Suite @MainActor
 struct HeadlessEnsureLeftReadbackTests {
     typealias T = HeadlessEnsureTests
@@ -143,9 +143,11 @@ struct HeadlessEnsureLeftReadbackTests {
     // MARK: - The confirm in a window of its own off layer 0 (the f4 popover), and the rule's success path
 
     /// The confirm popover: a small untitled window of its own holding only the exact confirm.
+    /// Its layer here (101) is a stand-in: f4's popover matched no layer-0 window, but its real layer wasn't read.
     static func popover(_ id: UInt32 = 81, _ labels: [String] = ["Leave meeting"]) -> HeadlessEnsure.Window {
         var w = T.window(id, labels)
         w.subrole = "AXUnknown"
+        w.layer = 101
         return w
     }
 
@@ -291,5 +293,93 @@ struct HeadlessEnsureLeftReadbackTests {
         let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
         Self.notLeft(code, report)
         Self.notTombstoned(world, baseline)
+    }
+
+    // MARK: - Drops made visible (Quill 12-18 ruling 2-4): any layer, unknown windows block left
+
+    @Test func aConfirmStillUpOnANonZeroLayerIsNotLeft() {
+        // Fail-first: the bound window goes and the helpers read 0, but the confirm (disabled, never pressable) stays
+        // up in its own window off layer 0. main 89ee469 never saw that window and printed exit 0 left.
+        let (world, baseline) = T.joined(muted: false)
+        world.helpers = 0
+        world.onPress["Leave"] = { w in
+            w.windows.removeAll { $0.id == 77 }
+            var confirm = Self.popover(81, [])
+            confirm.elements = [T.control("Leave meeting", enabled: false)]
+            w.panels = [confirm]
+        }
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        Self.notLeft(code, report)
+        #expect(world.pressed == ["Leave"])
+        #expect(report.window_layers?.contains(101) == true)
+        Self.notTombstoned(world, baseline)
+    }
+
+    @Test func anAXWindowWithNoWindowServerMatchIsNotLeft() {
+        // Fail-first: the bound window goes and the helpers read 0, but one AX window of the copy matches no single
+        // window-server window (or can't be read). It may be the meeting or its confirm: never left, never pressed.
+        let (world, baseline) = T.joined(muted: false)
+        world.helpers = 0
+        world.onPress["Leave"] = { w in w.windows.removeAll { $0.id == 77 }; w.unknown = 1 }
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        Self.notLeft(code, report)
+        #expect(world.pressed == ["Leave"])
+        #expect(report.unknown_windows == 1)
+        Self.notTombstoned(world, baseline)
+    }
+
+    @Test func recoverWithAnUnknownWindowIsNotLeft() {
+        let (world, b) = T.joined(muted: false)
+        #expect(T.run(world, ["--ensure", "audio", "--profile", "zoom", "--json", "--baseline", b]).0 == 0)
+        Self.f4(world)
+        world.onPress["Leave meeting"] = { w in w.windows.removeAll { $0.id == 77 }; w.panels = []; w.helpers = 0; w.unknown = 1 }
+        let (code, report, _) = T.run(world, Self.recover)
+        Self.notLeft(code, report)
+        #expect(report.unknown_windows == 1)
+    }
+
+    @Test func theAlreadyLeftRouteWithAnUnknownWindowIsNotLeft() {
+        let (world, baseline) = T.joined(muted: false)
+        #expect(T.run(world, ["--ensure", "audio", "--profile", "zoom", "--json", "--baseline", baseline]).0 == 0)
+        world.windows.removeAll { $0.id == 77 }
+        world.helpers = 0
+        world.unknown = 1
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        Self.notLeft(code, report)
+        #expect(world.pressed.isEmpty)
+    }
+
+    @Test func aLeftReportCarriesTheLayersAndUnknownCountOnly() {
+        let (world, baseline) = T.joined(muted: false)
+        Self.f4(world)
+        let (code, report, json) = T.run(world, T.args("left", baseline: baseline))
+        #expect(code == 0 && report.unknown_windows == 0 && report.window_layers != nil)
+        #expect(json.contains("\"unknown_windows\"") && json.contains("\"window_layers\""))
+        #expect(!json.contains("Leave meeting") && !json.contains("Participants"))
+        // Not a left call: no layers or unknown count.
+        let (_, muted, _) = T.run(world, T.args("muted", baseline: baseline))
+        #expect(muted.window_layers == nil && muted.unknown_windows == nil)
+    }
+
+    // MARK: - The live matcher: one window-server window on any layer, the unique-frame rule kept
+
+    typealias CG = LiveZoom.CGWin
+    static let popoverFrame = CGRect(x: 600, y: 400, width: 248, height: 121)
+
+    @Test func aFrameOffLayerZeroMatchesWithItsLayer() {
+        let cg = [CG(id: 10, bounds: CGRect(x: 0, y: 0, width: 1200, height: 800), layer: 0),
+                  CG(id: 81, bounds: Self.popoverFrame, layer: 101)]
+        #expect(LiveZoom.match(Self.popoverFrame.offsetBy(dx: 1, dy: -1), in: cg) == cg[1])
+    }
+
+    @Test func aFrameTwoWindowsFitAcrossLayersIsNoMatch() {
+        let cg = [CG(id: 80, bounds: Self.popoverFrame, layer: 0), CG(id: 81, bounds: Self.popoverFrame, layer: 101)]
+        #expect(LiveZoom.match(Self.popoverFrame, in: cg) == nil)
+    }
+
+    @Test func noFrameOrNoFitIsNoMatch() {
+        let cg = [CG(id: 81, bounds: Self.popoverFrame, layer: 101)]
+        #expect(LiveZoom.match(nil, in: cg) == nil)
+        #expect(LiveZoom.match(Self.popoverFrame.offsetBy(dx: 5, dy: 0), in: cg) == nil)
     }
 }
