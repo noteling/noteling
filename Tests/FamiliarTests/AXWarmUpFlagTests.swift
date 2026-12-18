@@ -79,6 +79,11 @@ struct AXWarmUpFlagTests {
         #expect(b.values[Self.enhanced] == true)
     }
 
+    @Test func theReadStateOfEachFlagIsLogged() {
+        #expect(TargetWindow.warmUpReadLine(manual: false, enhanced: nil) == "target: warm-up flags manual=off enhanced=unknown")
+        #expect(TargetWindow.warmUpReadLine(manual: nil, enhanced: true) == "target: warm-up flags manual=unknown enhanced=on")
+    }
+
     @Test func anEmptyWarmUpRestoresNothing() {
         let app = FakeApp(manual: nil, enhanced: nil)
         unwind(TargetWindow.AXWarmUp(), app)

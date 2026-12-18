@@ -344,6 +344,7 @@ struct TargetWindow {
     /// an unreadable one is never written: another assistive tool may own it, and we have no safe value to restore.
     static func setWarmUpFlags(get: (String) -> Bool?, set: (String, Bool) -> AXError) -> AXWarmUp {
         let original = warmUpAttrs.map(get)
+        Log.info(warmUpReadLine(manual: original[0], enhanced: original[1]))
         var w = AXWarmUp()
         for (attr, was) in zip(warmUpAttrs, original) where was == false {
             // A failed set can be a timed-out reply that still lands, so it is recorded and unwound too.
@@ -352,6 +353,12 @@ struct TargetWindow {
             if warmUpSetFailed(r) { Log.info("target: set \(attr) failed \(r.rawValue)") }
         }
         return w
+    }
+
+    /// What the warm-up read, for the debug log: what Chromium/Electron really return decides the rule for unknown.
+    static func warmUpReadLine(manual: Bool?, enhanced: Bool?) -> String {
+        func state(_ b: Bool?) -> String { b.map { $0 ? "on" : "off" } ?? "unknown" }
+        return "target: warm-up flags manual=\(state(manual)) enhanced=\(state(enhanced))"
     }
 
     /// Pure core of the restore writes: turns off only what the warm-up tried to turn on, in reverse order.
