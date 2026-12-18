@@ -159,6 +159,60 @@ struct HeadlessEnsureAnyLayerTests {
         #expect(report.seen?.windows == layerZero + 1)
     }
 
+    // MARK: - Meeting-shaped or attached (Quill r1, event-a9c10548)
+
+    @Test func aSecondMeetingShapedWindowOffLayerZeroIsTwoMeetings() {
+        // Fixture (b): a marked AXStandardWindow on another layer is a meeting of its own: exit 12, nothing pressed.
+        let (world, baseline) = T.joined(muted: false)
+        T.mutes(world)
+        world.panels = [Self.offLayer(T.meeting(88, muted: false), layer: 101)]
+        let (code, report, _) = T.run(world, T.args("muted", baseline: baseline))
+        #expect(code == HeadlessEnsure.Exit.ambiguous.rawValue && report.reason == "two_meetings")
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    @Test func aMarkedWindowWithNoReadableSubroleIsTwoMeetings() {
+        // Fixture (c): can't tell its shape, so it counts as a meeting: exit 12.
+        for subrole in [nil, ""] as [String?] {
+            let (world, baseline) = T.joined(muted: false)
+            T.mutes(world)
+            var w = Self.offLayer(T.meeting(88, muted: false), layer: 3)
+            w.subrole = subrole
+            world.panels = [w]
+            let (code, report, _) = T.run(world, T.args("muted", baseline: baseline))
+            #expect(code == HeadlessEnsure.Exit.ambiguous.rawValue && report.reason == "two_meetings", "\(String(describing: subrole))")
+            #expect(world.pressed.isEmpty)
+        }
+    }
+
+    @Test func anAttachedMarkedPopoverDuringMuteDoesNotBlockThePress() {
+        // Fixture (e): the press goes to the bound window; 0 only on the bound window's own readback.
+        for readsBack in [true, false] {
+            let (world, baseline) = T.joined(muted: false)
+            var pop = Self.offLayer(T.window(81, ["Leave meeting"]), layer: 101)
+            pop.subrole = "AXUnknown"
+            world.panels = [pop]
+            if readsBack { T.mutes(world) }
+            let (code, report, _) = T.run(world, T.args("muted", baseline: baseline))
+            #expect(world.pressed == ["Mute audio"])
+            if readsBack { #expect(code == 0 && report.ok && report.state_after == "muted") }
+            else { #expect(code == HeadlessEnsure.Exit.unknownOutcome.rawValue && report.reason == "no_readback") }
+        }
+    }
+
+    @Test func anAttachedDialogWithAMarkIsNeverARecoverCandidate() {
+        // recover presses only in a meeting-shaped window: a marked AXDialog alone is no candidate, nothing pressed.
+        let world = T.World()
+        _ = R.baseline(world)
+        var d = Self.offLayer(T.window(83, ["Leave", "Mute audio"]), layer: 3)
+        d.subrole = "AXDialog"
+        world.panels = [d]
+        world.clock = world.clock.addingTimeInterval(5)
+        let (code, report, _) = T.run(world, R.recover)
+        #expect(code != 0 && !report.ok)
+        #expect(world.pressed.isEmpty)
+    }
+
     // MARK: - The live matcher: layer 0 first (every window main found, found the same), else any layer
 
     typealias CG = LiveZoom.CGWin

@@ -402,6 +402,15 @@ enum HeadlessEnsure {
     /// A window holding a meeting mark, shown or hidden: a hidden toolbar doesn't make a meeting window anything else.
     static func isMeeting(_ w: Window) -> Bool { w.elements.contains(where: isMark) }
 
+    /// #368 (Quill r1, event-a9c10548): a marked window is a meeting of its own only when meeting-shaped: a standard
+    /// window, or one whose subrole couldn't be read (we can't tell, so exit 12 stays). Any other marked window of the
+    /// copy (r7 f4's confirm popover, a dialog, a sheet, a panel) is attached to the bound meeting: never a second
+    /// meeting, never a continuity break, never pressed through a meeting route; `left` still waits for it to go
+    /// (`LeftReadback` counts every marked window).
+    static func isMeetingWindow(_ w: Window) -> Bool {
+        isMeeting(w) && (w.subrole == nil || w.subrole?.isEmpty == true || w.subrole == "AXStandardWindow")
+    }
+
     /// The audio-join prompt in a window of its own: a visible, enabled prompt control and no meeting mark.
     static func isPrompt(_ w: Window) -> Bool {
         !isMeeting(w) && w.elements.contains { $0.kind != "text" && $0.visible && $0.enabled
@@ -746,7 +755,7 @@ enum HeadlessEnsure {
                                 },
                                 readback: { ws in
                                     if ws.contains(where: isPreflight) { return .notYet("preflight") }
-                                    return ws.contains(where: isMeeting) ? .reached("recognized") : .notYet("not_recognized")
+                                    return ws.contains(where: isMeetingWindow) ? .reached("recognized") : .notYet("not_recognized")
                                 })
             guard o.exit == EnsureGeneric.Exit.cleared.rawValue else {
                 report.path = "generic"; report.steps = o.steps; report.detail = o.detail; report.blocker = o.blocker
@@ -764,7 +773,7 @@ enum HeadlessEnsure {
         // Bind: which meeting window this call is about, from Noteling's record for B, under the file's lock so two
         // calls can't both make the first bind.
         var wins = allWindows(hands, copy)
-        var meetings = wins.filter(isMeeting)
+        var meetings = wins.filter(isMeetingWindow)
         seeing = { seen(copies: copies.count, wins, helpers: helpers(copies, hands)) }
         enum Bound { case window(Window), failed(Int32, String), alreadyLeft(UInt32), unrecognized(Window?), none }
         let slot = EnsureBindings.slot(token, secret: secret)
@@ -808,6 +817,7 @@ enum HeadlessEnsure {
             guard pid == copy.pid, record.started == ms(copy.started), hands.alive(copy) else {
                 return .failed(Exit.bindingLost.rawValue, "pid_changed")
             }
+            // The bound window by its own marks: a change of its shape is the identity check's window_changed below.
             guard let w = wins.first(where: { $0.id == wid }), isMeeting(w) else {
                 // #298 r7: the bound window is still there but shows no mark the recognizer knows. That is no readback
                 // of anything, least of all of left (left = the bound window gone, Quill 12-16): keep the binding.
@@ -949,7 +959,7 @@ enum HeadlessEnsure {
         func continuous() -> Window? {
             guard hands.alive(copy), hands.copies() == [copy] else { return nil }
             wins = allWindows(hands, copy)
-            meetings = wins.filter(isMeeting)
+            meetings = wins.filter(isMeetingWindow)
             guard meetings.count == 1, let w = meetings.first, w.id == bound.id,
                   identity(w, secret: secret) == identity(bound, secret: secret) else { return nil }
             return w
@@ -1035,7 +1045,7 @@ enum HeadlessEnsure {
                         for w in wins where isPreflight(w) && r.ids?.contains(w.id) != true { add(copy, w, slot, since: nil) }
                         continue
                     }
-                    for w in wins where w.id == wid && isMeeting(w) && identity(w, secret: secret) == r.identity { add(copy, w, slot, since: nil) }
+                    for w in wins where w.id == wid && isMeetingWindow(w) && identity(w, secret: secret) == r.identity { add(copy, w, slot, since: nil) }
                 }
                 continue
             }
@@ -1044,7 +1054,7 @@ enum HeadlessEnsure {
             for (copy, wins) in windows {
                 let atBaseline = r.copies?.contains("\(copy.pid)_\(ms(copy.started))") == true
                 guard atBaseline || copy.started * 1000 > Double(r.at) else { continue }
-                for w in wins where (preflight ? isPreflight(w) : isMeeting(w)) && !ids.contains(w.id) { add(copy, w, slot, since: age) }
+                for w in wins where (preflight ? isPreflight(w) : isMeetingWindow(w)) && !ids.contains(w.id) { add(copy, w, slot, since: age) }
             }
         }
         return found
@@ -1089,7 +1099,7 @@ enum HeadlessEnsure {
         if let m = found.first, let d = dialogs.first, m.copy != d.copy { return fail(Exit.ambiguous.rawValue, "two_meetings", nil) }
         let copy = (found.first ?? dialogs[0]).copy
         if let only = found.first {
-            let others = windows.first { $0.0 == copy }?.1.filter { isMeeting($0) && $0.id != only.window.id } ?? []
+            let others = windows.first { $0.0 == copy }?.1.filter { isMeetingWindow($0) && $0.id != only.window.id } ?? []
             guard others.isEmpty else { return fail(Exit.ambiguous.rawValue, "two_meetings", nil) }
         }
         // Quill D2: a window only an unbound baseline vouches for is a guess about whose meeting it is; make none once a
@@ -1176,9 +1186,9 @@ enum HeadlessEnsure {
             guard gone else { return fail(Exit.unknownOutcome.rawValue, "preflight_stayed", nil) }
             // Which meeting is under it, by the same records; none is no_meeting, never left.
             let after = allWindows(hands, copy)
-            guard after.contains(where: isMeeting) else { return noMeeting() }
+            guard after.contains(where: isMeetingWindow) else { return noMeeting() }
             let again = candidates(records, windows: [(copy, after)], now: started, secret: secret)
-            guard again.count == 1, after.filter(isMeeting).count == 1, let only = again.first,
+            guard again.count == 1, after.filter(isMeetingWindow).count == 1, let only = again.first,
                   target.map({ $0.window.id == only.window.id }) ?? true else {
                 return fail(Exit.ambiguous.rawValue, "two_meetings", nil)
             }
@@ -1202,7 +1212,7 @@ enum HeadlessEnsure {
         // Continuity just before the press: the same copy, the same window, still the only meeting on it, no dialog.
         guard hands.alive(copy), hands.copies().contains(copy) else { return fail(Exit.bindingLost.rawValue, "binding_lost", nil) }
         let now = allWindows(hands, copy)
-        guard now.filter(isMeeting).map(\.id) == [bound.id], !now.contains(where: isPreflight),
+        guard now.filter(isMeetingWindow).map(\.id) == [bound.id], !now.contains(where: isPreflight),
               let w = now.first(where: { $0.id == bound.id }),
               identity(w, secret: secret) == identity(bound, secret: secret),
               byClose ? (present(w, Zoom.leave).isEmpty && w.closable && !w.fullScreen) : present(w, Zoom.leave).count == 1 else {
