@@ -376,7 +376,7 @@ final class ComputerController {
         return !CFEqual(focused, t.axWindow)
     }
 
-    private func targetEvent(_ ev: TargetEvent) {
+    func targetEvent(_ ev: TargetEvent) {
         guard active, lane == .background else { return }
         switch ev {
         case .destroyed, .appTerminated:

@@ -27,7 +27,7 @@ final class ActionLadder {
     var onRefused: ((String) -> Void)?
     /// Off: a guarded press is done without its approval, through borrowed input too (`ComputerController.asksFirst`).
     var asksFirst = true
-    var viewportDirty = false                    // the human scrolled or resized since the model last looked
+    var viewportDirty = false                    // the window changed (scroll, resize, title, new sheet, human input) since the model last looked
     private(set) var lastRaw: RawCapture?
     private var shotFrameSize: CGSize?
     private var captureGeneration: UInt64 = 0
@@ -837,7 +837,7 @@ final class ActionLadder {
 
     private func staleViewport() -> ToolResult? {
         guard viewportDirty else { return nil }
-        return .text("Not done: the window changed since your last screenshot (the user scrolled or resized it). Take a new screenshot before clicking by coordinates.")
+        return .text("Not done: the window changed since your last screenshot. Take a new screenshot before clicking by coordinates.")
     }
 
     private func cgPoint(_ coord: Any?) -> CGPoint? {
