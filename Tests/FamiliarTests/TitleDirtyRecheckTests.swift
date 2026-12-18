@@ -35,6 +35,9 @@ struct TitleDirtyRecheckTests {
         var captures = 0
         var logged: [String] = []
         var duringCapture: (() -> Void)?
+        /// Where the next captures say the window is, and at what scale.
+        var origin = CGPoint.zero
+        var scale: CGFloat = 1
 
         init() {
             let element = AXUIElementCreateApplication(-23458)
@@ -50,7 +53,8 @@ struct TitleDirtyRecheckTests {
                 self.captures += 1
                 self.duringCapture?()
                 guard !self.shots.isEmpty, let img = self.shots.removeFirst() else { return nil }
-                return RawCapture(image: img, screen: screen, pixelsPerPoint: 1, frame: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+                return RawCapture(image: img, screen: screen, pixelsPerPoint: self.scale,
+                                  frame: CGRect(origin: self.origin, size: CGSize(width: CGFloat(img.width) / self.scale, height: CGFloat(img.height) / self.scale)))
             }
             ladder.recheckLog = { [unowned self] in self.logged.append($0) }
         }
@@ -143,10 +147,23 @@ struct TitleDirtyRecheckTests {
         let f = Fixture()
         await f.look()
         f.control.targetEvent(.titleChanged("x"))
-        f.ladder.markDirty(.input)
+        f.control.personTouchedTarget()
         #expect(await f.click().contains(Self.refusal))
         #expect(f.captures == 1)
         #expect(f.logged == ["stale view: refused input,title"])
+    }
+
+    @Test func aWindowThatMovedOrChangedScaleRefuses() async {
+        for change in ["moved", "scale"] {
+            let f = Fixture()
+            await f.look()
+            f.control.targetEvent(.titleChanged("x"))
+            if change == "moved" { f.origin = CGPoint(x: 40, y: 0); f.shots = [Self.image()] }
+            else { f.scale = 2; f.shots = [Self.image(1280, 960)] }
+            // Moved: the same pixels, yet the point is no longer where the model saw it. Refused either way.
+            #expect(await f.click().contains(Self.refusal), "\(change)")
+            #expect(f.logged == ["stale view: title re-check size_changed"], "\(change)")
+        }
     }
 
     @Test func noScreenshotYetRefusesWithNoCapture() async {

@@ -56,9 +56,10 @@ enum TitleRecheck {
         let square = CGRect(x: Int(centerPx.x.rounded(.down)) - halfSidePx, y: Int(centerPx.y.rounded(.down)) - halfSidePx,
                             width: 2 * halfSidePx, height: 2 * halfSidePx).intersection(full).integral
         guard !square.isNull, square.width >= 1, square.height >= 1,
-              let a = rgba(before, square), let b = rgba(after, square) else { return .regionChanged }
+              let a = rgba(before, square), let b = rgba(after, square), a.count == b.count, !a.isEmpty else { return .regionChanged }
         var changed = 0
-        let pixels = Int(square.width) * Int(square.height)
+        // Counted from what was read, so a square past the edge can never index outside it.
+        let pixels = a.count / 4
         for i in 0..<pixels {
             let o = i * 4
             if abs(Int(a[o]) - Int(b[o])) > channelDelta || abs(Int(a[o + 1]) - Int(b[o + 1])) > channelDelta

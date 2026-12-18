@@ -356,7 +356,7 @@ final class ComputerController {
                                 recordOutstanding: { SkyLightClick.shared.recordOutstanding },
                                 expectingActivation: { [weak self] in self?.expectingActivation ?? false },
                                 onStop: { [weak self] r in self?.stop(reason: r) },
-                                onDirty: { [weak self] in self?.ladder?.markDirty(.input) },
+                                onDirty: { [weak self] in self?.personTouchedTarget() },
                                 // The view is marked stale (onDirty), so the next action by position asks for a
                                 // fresh look; a notice here would come back as an error and end the model's batch.
                                 onYield: { [weak self] _ in self?.caption("You're in \(target.appName) — I'll carry on when you pause") },
@@ -375,6 +375,9 @@ final class ComputerController {
         guard let focused = AX.element(t.axApp, kAXFocusedWindowAttribute) else { return false }
         return !CFEqual(focused, t.axWindow)
     }
+
+    /// The person's own input in the target window (ConflictMonitor): the view is stale for a reason no re-look clears.
+    func personTouchedTarget() { ladder?.markDirty(.input) }
 
     func targetEvent(_ ev: TargetEvent) {
         guard active, lane == .background else { return }
