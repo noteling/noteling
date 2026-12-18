@@ -257,6 +257,21 @@ struct HeadlessEnsureLeftReadbackTests {
         #expect(world.clock.timeIntervalSince(start) >= HeadlessEnsure.LeftReadback.clearSpan)
     }
 
+    @Test func twoClearPollsUnder300msApartAreNotLeft() {
+        // Clear on the polls 100 ms apart, then the meeting window is back: (b) needs the clear to span 300 ms.
+        let (world, baseline) = T.joined(muted: false)
+        world.helpers = 2
+        world.onPress["Leave"] = { w in w.windows.removeAll { $0.id == 77 }; w.helpers = 0 }
+        var waits = 0
+        world.onWait = { w in
+            waits += 1
+            if waits == 3 { w.windows.append(Self.unmarked()) }
+        }
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        Self.notLeft(code, report)
+        Self.notTombstoned(world, baseline)
+    }
+
     @Test func theAlreadyLeftRouteIsLeftOnceTheHelpersAreGone() {
         let (world, baseline) = T.joined(muted: false)
         #expect(T.run(world, ["--ensure", "audio", "--profile", "zoom", "--json", "--baseline", baseline]).0 == 0)
