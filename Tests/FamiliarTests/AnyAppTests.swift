@@ -159,6 +159,67 @@ struct AnyAppTests {
 
     // MARK: - --find / --read-page --json for a native --app
 
+    @Test func warmAXRequiresANativeTarget() {
+        for extra in [[], ["--app", "com.google.Chrome"]] {
+            let (code, _, told) = runRead(["--find", "7", "--warm-ax"] + extra, windows: [])
+            #expect(code == 2 && told.holds == 0 && told.reads == 0)
+        }
+    }
+
+    @Test func warmAXRestoresBothEvenWhenWindowMissing() {
+        var trace = [String]()
+        var browser = HeadlessReadTests.browser(HeadlessReadTests.Told(), pages: [nil])
+        browser.nativeFlags = { _ in
+            NativeFlags(get: { trace.append($0); return false },
+                        set: { trace.append("\($0)=\($1)"); return true })
+        }
+        browser.wait = { trace.append("wait=\($0)") }
+        browser.readWindow = { _ in trace.append("read"); return nil }
+        let args = ["--find", "7", "--app", Self.bundle]
+        _ = HeadlessRead.run(args, browser: browser) { _ in }
+        #expect(trace == ["read"])
+        trace.removeAll()
+        let code = HeadlessRead.run(args + ["--warm-ax"], browser: browser) { _ in trace.append("report") }
+        let m = "AXManualAccessibility", e = "AXEnhancedUserInterface"
+        #expect(code == 3)
+        #expect(trace == [m, e, m+"=true", e+"=true", "wait=0.5", "read", e+"=false", m+"=false", "report"])
+    }
+
+    @Test func warmAXWaitsWhenOnlyOneFlagIsOff() {
+        let manual = "AXManualAccessibility", enhanced = "AXEnhancedUserInterface"
+        for off in [manual, enhanced] {
+            var trace = [String]()
+            let flags = NativeFlags(get: { $0 != off }, set: { name, value in
+                trace.append("\(name)=\(value)")
+                return true
+            })
+            let (_, status) = flags.read(wait: { trace.append("wait=\($0)") },
+                                         window: { trace.append("read"); return nil })
+            #expect(trace == [off+"=true", "wait=0.5", "read", off+"=false"])
+            #expect(status == (off == manual ? ["restored", "already_on"] : ["already_on", "restored"]))
+        }
+    }
+
+    @Test func warmAXLeavesUnknownAndAlreadyOnAlone() {
+        var writes = 0
+        let flags = NativeFlags(get: { $0 == "AXManualAccessibility" ? nil : true },
+                                set: { _, _ in writes += 1; return true })
+        let (_, status) = flags.read(wait: { _ in writes += 1 }, window: { nil })
+        #expect(writes == 0)
+        #expect(status == ["unknown", "already_on"])
+    }
+
+    @Test func warmAXReportsFailedSetAndFailedRestore() {
+        var calls = [Bool]()
+        let flags = NativeFlags(get: { _ in false }, set: { key, value in
+            calls.append(value)
+            return key == "AXManualAccessibility" && value
+        })
+        let (_, status) = flags.read(wait: { _ in }, window: { nil })
+        #expect(calls == [true, true, false, false])
+        #expect(status == ["restore_failed", "set_and_restore_failed"])
+    }
+
     func runRead(_ args: [String], app: Bool = true, windows: [PageSnapshot?]) -> (Int32, HeadlessRead.Report, HeadlessReadTests.Told) {
         let told = HeadlessReadTests.Told()
         var out: [String] = []

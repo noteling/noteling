@@ -82,6 +82,8 @@ enum HeadlessRead {
         /// already on, so the page was read once with no time to build).
         var bundle: String?
         var heldNow: Bool?
+        /// Only for --warm-ax: manual then enhanced, including restore outcome.
+        var warmAX: [String]?
         /// With `--app`: the pid of the copy this call bound to (#281), so a caller can check it is its own copy.
         var pid: Int32?
         /// "app_ambiguous" (exit 12) only: the pids of the copies a person could use, ascending; pass one as `--pid`.
@@ -261,6 +263,12 @@ enum HeadlessRead {
         case .pid(let given): pid = given
         }
         let native = isNative(app ?? nil) ? app ?? nil : nil
+        let warm = args.contains("--warm-ax")
+        guard !warm || native != nil else {
+            say(json(Report(ok: false, exit: Exit.usage.rawValue, error: "--warm-ax requires a native --app.")))
+            return Exit.usage.rawValue
+        }
+        var warmStatus: [String]?
         let trusted = browser.trusted()
         var page: PageSnapshot?, seen: Seen?, bound: NSRunningApplication?, boundPid: pid_t?
         if trusted {
@@ -271,7 +279,13 @@ enum HeadlessRead {
         }
         if let running = bound {
             if native != nil {
-                page = browser.readWindow(running)
+                if warm {
+                    (page, warmStatus) = browser.nativeFlags(running).read(wait: browser.wait) {
+                        browser.readWindow(running)
+                    }
+                } else {
+                    page = browser.readWindow(running)
+                }
             } else {
                 let held = ReadPageCommand.readHeld(running, with: browser)
                 page = held.page
@@ -280,8 +294,52 @@ enum HeadlessRead {
         }
         var report = report(page, trusted: trusted, full: args.contains("--full"), contains: contains ?? nil,
                             find: find ?? nil, role: role ?? nil, seen: seen, native: native)
+        report.warmAX = warmStatus
         if app != nil { report.pid = boundPid }
         say(json(report))
         return report.exit
+    }
+}
+
+/// One native window walk only. Snapshot both before changing either; an unreadable flag
+/// has no safe restore value. A failed write can be a timed-out reply, so unwind attempts too.
+struct NativeFlags {
+    var get: (String) -> Bool?
+    var set: (String, Bool) -> Bool
+
+    static func live(_ app: NSRunningApplication) -> NativeFlags {
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(element, 0.5)
+        return NativeFlags(get: { name in
+            var raw: CFTypeRef?
+            guard !app.isTerminated,
+                  AXUIElementCopyAttributeValue(element, name as CFString, &raw) == .success,
+                  let raw, CFGetTypeID(raw) == CFBooleanGetTypeID() else { return nil }
+            return raw as? Bool
+        }, set: { name, on in
+            !app.isTerminated && AXUIElementSetAttributeValue(element, name as CFString,
+                                                              on ? kCFBooleanTrue : kCFBooleanFalse) == .success
+        })
+    }
+
+    func read(wait: (TimeInterval) -> Void, window: () -> PageSnapshot?) -> (PageSnapshot?, [String]) {
+        let names = ["AXManualAccessibility", "AXEnhancedUserInterface"]
+        let original = names.map(get)
+        let off = names.indices.filter { original[$0] == false }
+        var status = original.map { $0 == nil ? "unknown" : "already_on" }
+        for i in off {
+            status[i] = set(names[i], true) ? "set" : "set_failed"
+        }
+        if !off.isEmpty { wait(0.5) }
+        let page = window()
+        for i in off.reversed() {
+            let restored = set(names[i], false)
+            if status[i] == "set" {
+                status[i] = restored ? "restored" : "restore_failed"
+            } else if !restored {
+                status[i] = "set_and_restore_failed"
+            }
+        }
+        return (page, status)
     }
 }

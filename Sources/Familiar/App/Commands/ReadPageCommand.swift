@@ -23,6 +23,9 @@ enum ReadPageCommand {
         var wait: (TimeInterval) -> Void
         /// Reads a native app's focused window (an `--app` that isn't a browser). Nothing is held for it.
         var readWindow: (NSRunningApplication) -> PageSnapshot? = { PageReader.readWindow($0) }
+        var nativeFlags: (NSRunningApplication) -> NativeFlags = { _ in
+            NativeFlags(get: { _ in nil }, set: { _, _ in false })
+        }
         /// Headless `--app` (#281): every process with the bundle id, for `RunningApp.pick`. Nil (a stand-in that lists
         /// nothing) leaves the copy to `app`, as before #281; the live browser always lists.
         var candidates: ((_ bundle: String) -> [RunningApp.Candidate])? = nil
@@ -48,6 +51,7 @@ enum ReadPageCommand {
             read: { PageReader.read($0) },
             settle: { Timing.line("settle"); onMain { BrowserAccessibility.settle() } },
             wait: { Thread.sleep(forTimeInterval: $0) },
+            nativeFlags: NativeFlags.live,
             candidates: RunningApp.candidates)
     }
 

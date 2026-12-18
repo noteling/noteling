@@ -271,6 +271,14 @@ context to your configured Claude connection.
 build/Noteling.app/Contents/MacOS/Noteling --ask "question" [url] [--shot] [--control] [--claude-cli]   # headless Claude call, real tool loop
 build/Noteling.app/Contents/MacOS/Noteling --background-click com.apple.calculator --label "7" [--title part] [--say word] [--trust]   # one SkyLight coordinate click in that app's window while another app stays in front; PASS/FAIL per promise; --say prints what the window then says, --trust skips the self-test
 build/Noteling.app/Contents/MacOS/Noteling --find "Add to cart" [--role button] --json   # counts plus one named control on the front browser page; --role takes an Accessibility role (AXButton) or a kind word (button, link, checkbox, text field, pop-up button), any case; exit 0 means the name is in the read, on screen or not: `find.visible` counts the hits on screen (each hit also has its own `visible`)
+build/Noteling.app/Contents/MacOS/Noteling --find "Join" --app BUNDLE --pid PID --warm-ax --json
+# Native --find or --read-page --json only: temporarily request AXManualAccessibility and
+# AXEnhancedUserInterface on the bound app. Skip unknown or already-on values. Wait 500 ms
+# after any attempt, read once, then restore attempted flags in reverse order before reporting.
+# warmAX (manual, enhanced): unknown | already_on | restored | set_failed | restore_failed |
+# set_and_restore_failed. Status reflects AX replies, not tree readiness. Check both statuses
+# separately from read exit; restoration is best effort (timeouts, termination, concurrent changes).
+# Run exclusively, without interrupting the command. No warm-up carries into later actions.
 build/Noteling.app/Contents/MacOS/Noteling --click "Add to cart" [--role button] --json --token T --prepare   # for a program with a person's approval (Synthetics screen_click): one exact, unique, visible, enabled control on the front browser page; presses nothing, reports the host, the guard word and two tokens keyed by T (64 lowercase hex)
 build/Noteling.app/Contents/MacOS/Noteling --click "Add to cart" [--role button] [--app BUNDLE] --json --token T --prepare --resolve-check   # as --prepare, and on a prepare that succeeded also runs the press's own re-find read-only (#336): resolve_stage "ok" or a #331 stage code (no_frame, point_lookup_miss + resolve_ax_status, no_pressable, role_mismatch, name_mismatch, disabled); never presses, never spends the token, posts nothing, no focus change; ok/exit/tokens unchanged, so the caller decides not to fire; usage error (exit 2) with --fire, --click-at or --type
 # On resolve_stage "role_mismatch" only: resolve_role "unavailable" (no role read) or "differing", and resolve_source "direct" (point hit) or "ancestor". These describe the first pressable element; stop, never retry or skip to its parent.
