@@ -209,8 +209,22 @@ struct HeadlessEnsureAnyLayerTests {
         world.panels = [d]
         world.clock = world.clock.addingTimeInterval(5)
         let (code, report, _) = T.run(world, R.recover)
-        #expect(code != 0 && !report.ok)
-        #expect(world.pressed.isEmpty)
+        #expect(code == HeadlessRead.Exit.noWindow.rawValue && report.reason == "no_candidate" && !report.ok)
+        #expect(world.pressed.isEmpty && world.spent.isEmpty)
+    }
+
+    @Test func anAttachedPopoverLeftBehindBlocksLeft() {
+        // Leave closes the bound window and the helpers go, but the attached marked popover stays: not left (exit 13).
+        let (world, baseline) = T.joined(muted: false)
+        world.helpers = 2
+        var pop = Self.offLayer(T.window(81, ["Leave meeting"]), layer: 101)
+        pop.subrole = "AXUnknown"
+        world.panels = [pop]
+        world.onPress["Leave"] = { w in w.windows.removeAll { $0.id == 77 }; w.helpers = 0 }
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        #expect(code == HeadlessEnsure.Exit.unknownOutcome.rawValue && report.reason == "no_left_signal")
+        #expect(report.ok == false && report.state_after != "left")
+        #expect(world.pressed == ["Leave"])
     }
 
     // MARK: - The live matcher: layer 0 first (every window main found, found the same), else any layer
