@@ -309,11 +309,8 @@ struct TargetWindow {
     /// into `axDegraded` itself.
     func probeAccessibility() async -> (warm: AXWarmUp, degraded: Bool) {
         guard toolkit == .chromium || toolkit == .electron else { return (AXWarmUp(), false) }
-        let previous = AXWarmUp(manual: Self.bool(axApp, Self.manualAttr), enhanced: Self.bool(axApp, Self.enhancedAttr))
-        for attr in [Self.manualAttr, Self.enhancedAttr] {
-            let r = AXUIElementSetAttributeValue(axApp, attr as CFString, kCFBooleanTrue)
-            if Self.warmUpSetFailed(r) { Log.info("target: set \(attr) failed \(r.rawValue)") }
-        }
+        let app = axApp
+        let previous = Self.setWarmUpFlags(get: { Self.bool(app, $0) }, set: { Self.setFlag(app, $0, $1) })
         let window = axWindow
         let found = await Self.waitForWebArea { Self.hasWebArea(under: window) }
         if !found { Log.info("target: no AXWebArea in \(appName) after warm-up; AX degraded") }
@@ -322,9 +319,32 @@ struct TargetWindow {
 
     func restoreAccessibility(_ w: AXWarmUp) {
         guard toolkit == .chromium || toolkit == .electron else { return }
+        let app = axApp
+        Self.unwindWarmUpFlags(w, set: { Self.setFlag(app, $0, $1) })
+    }
+
+    /// The warm-up attributes, in the order they are set.
+    static let warmUpAttrs = [manualAttr, enhancedAttr]
+
+    private static func setFlag(_ el: AXUIElement, _ attr: String, _ on: Bool) -> AXError {
+        AXUIElementSetAttributeValue(el, attr as CFString, on ? kCFBooleanTrue : kCFBooleanFalse)
+    }
+
+    /// Pure core of the warm-up writes; `get`/`set` are seams for tests.
+    static func setWarmUpFlags(get: (String) -> Bool?, set: (String, Bool) -> AXError) -> AXWarmUp {
+        let previous = AXWarmUp(manual: get(manualAttr), enhanced: get(enhancedAttr))
+        for attr in warmUpAttrs {
+            let r = set(attr, true)
+            if warmUpSetFailed(r) { Log.info("target: set \(attr) failed \(r.rawValue)") }
+        }
+        return previous
+    }
+
+    /// Pure core of the restore writes.
+    static func unwindWarmUpFlags(_ w: AXWarmUp, set: (String, Bool) -> AXError) {
         // Unreadable before means we turned it on; back to off so the app stops paying for the full tree.
-        AXUIElementSetAttributeValue(axApp, Self.manualAttr as CFString, (w.manual ?? false) ? kCFBooleanTrue : kCFBooleanFalse)
-        AXUIElementSetAttributeValue(axApp, Self.enhancedAttr as CFString, (w.enhanced ?? false) ? kCFBooleanTrue : kCFBooleanFalse)
+        _ = set(manualAttr, w.manual ?? false)
+        _ = set(enhancedAttr, w.enhanced ?? false)
     }
 
     /// Whether a set of a warm-up attribute failed in a way worth logging. Older Chromium builds lack one of the two
