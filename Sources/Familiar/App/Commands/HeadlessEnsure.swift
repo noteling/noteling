@@ -21,6 +21,11 @@ import IOKit
 /// exit 11: Zoom may give the meeting window a new id on full screen or a view switch (unverified), which then fails
 /// safe as binding_lost. A confirmed `left` marks the record left, and any later call with that B is exit 11.
 ///
+/// Once the bound window is resolved, every report names it by numbers only: `pid`, `pid_started` (ms, as the
+/// binding stores it) and `window_id`, on success and on any refusal after that point, never before it.
+/// Two `ok: true` reports also come without them: the F2 joined read on `audio` (the bound window lost its toolbar
+/// labels) and the already-left `left`. Absent fields therefore don't mean a refusal.
+///
 /// The meeting number, when given, comes on stdin, is compared as digits only, and never appears in the report, a
 /// token or a log. Exits: HeadlessRead's 0-5 and HeadlessClick's 6-8, plus 11 binding_lost, 12 ambiguous,
 /// 13 unknown_outcome (pressed, no positive readback by the deadline; never success), 14 number_mismatch,
@@ -142,6 +147,15 @@ enum HeadlessEnsure {
         var detail: String?
         /// What stopped the call that only a person can clear: `system_prompt` for an OS prompt in front (F3).
         var blocker: String?
+        /// The bound meeting window, from the moment this call resolved it against B's binding (or made the first
+        /// bind): its copy's pid, that process's start time in ms (the value the binding stores) and its CGWindowID.
+        /// Set on success and on every refusal or failure after that point, so a caller can prove the meeting didn't
+        /// change from the bind through the readback. nil on `baseline` and `recover`, and on every exit before the
+        /// window was resolved (not_bound, ensure_busy, binding_lost reasons, baseline_stale, no_meeting, ...).
+        /// Numbers only: never a title, label or meeting number.
+        var pid: Int32?
+        var pid_started: Int64?
+        var window_id: UInt32?
     }
 
     /// #298 generic path hands (Quill event-c8ef4d31): nil runs the strict path only, as every test that doesn't set it.
@@ -737,7 +751,11 @@ enum HeadlessEnsure {
         case .alreadyLeft?:
             report.ok = true; report.pressed = false; report.state_before = "left"; report.state_after = "left"
             return out()
-        case .window(let w)?: bound = w
+        case .window(let w)?:
+            bound = w
+            // From here on every report names the bound window, in numbers only (Quill 12-18, bind_speech proof). Here
+            // the copy's pid and start time equal the binding's: the bind lock just checked them, or wrote them.
+            report.pid = copy.pid; report.pid_started = Int64(ms(copy.started)); report.window_id = w.id
         }
         // The dialog over the bound meeting: nothing is read or pressed through it (`recover` dismisses it).
         if wins.contains(where: isPreflight) {
