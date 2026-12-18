@@ -597,7 +597,7 @@ final class Assistant: ObservableObject {
             }
             if evidence == .page, let bundle = ctx?.bundleID {
                 status = "Reading the page…"
-                let read = await readPage(bundle)
+                let read = await readHeldPage(bundle)
                 guard generation == captureGeneration else { finishRequest(); return }
                 if let read, !(read.elements.isEmpty && read.sheet == nil) {
                     page = Self.pageSection(read)
@@ -674,6 +674,33 @@ final class Assistant: ObservableObject {
     lazy var sceneNow: () -> ScreenContext? = { [unowned self] in self.watcher.sample() ?? self.watcher.current }
     /// What is in front for a typed question; tests replace it.
     lazy var askScene: () -> ScreenContext? = { [unowned self] in self.watcher.current ?? self.watcher.sample() }
+    /// Tells a browser someone listens while a typed question reads its page (#326 B): Chromium browsers and Firefox
+    /// build a page's tree only then. The app wires the live one; the default holds nothing, so tests never touch a
+    /// real browser.
+    var browserHold = BrowserHold.none
+    /// How long a typed question's read waits for a browser it has just held to build the page's tree, and how often
+    /// it reads again meanwhile; the pen's numbers (Chrome took about 2 s on an untouched page, 12-01).
+    var treeWait: TimeInterval = 3
+    var treeRetry: TimeInterval = 0.25
+    /// The page for a typed question, with its browser held for this read only (#326 B). A browser just told someone
+    /// listens may have no tree yet: read again every `treeRetry` until the page has one or `treeWait` is up. A hold
+    /// that gave nothing (not a browser that needs it, or already on) reads once, as before, and lets nothing go.
+    func readHeldPage(_ bundle: String) async -> PageSnapshot? {
+        let held = browserHold.hold(bundle)
+        defer { if let held { browserHold.release(held) } }
+        let wait = held != nil && PageReader.treeWhenListened.contains(bundle) ? treeWait : 0
+        let start = Date()
+        var page = await readPage(bundle)
+        var reads = 1
+        while page?.elements.isEmpty != false, Date().timeIntervalSince(start) + treeRetry <= wait {
+            try? await Task.sleep(nanoseconds: UInt64(treeRetry * 1_000_000_000))
+            page = await readPage(bundle)
+            reads += 1
+        }
+        if held != nil { Log.info("ask: page read on a held browser (\(reads) reads, \(Int(Date().timeIntervalSince(start) * 1_000)) ms)") }
+        return page
+    }
+
     /// How the page in front is read for a typed question; tests replace it so they never read a real window.
     var readPage: (_ bundleID: String) async -> PageSnapshot? = { bundle in
         await Task.detached(priority: .userInitiated) { PageReader.read(bundleID: bundle) }.value
