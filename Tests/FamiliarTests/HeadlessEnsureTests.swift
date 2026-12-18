@@ -54,6 +54,15 @@ struct HeadlessEnsureTests {
         var idle: TimeInterval? = 1e9
         /// The meeting helper processes the copy has running; nil when unreadable.
         var helpers: Int? = nil
+        /// The copy's windows off layer 0 (#367: Zoom's Leave confirm popover in r7 f4), which `windows` never lists.
+        var panels: [HeadlessEnsure.Window] = []
+        /// #367: the copy's AX windows the `left` scan couldn't match to exactly one window-server window or read.
+        var unknown = 0
+        /// #367: the helper count follows the copy's meeting windows (2 while one shows, 0 once none does), as Zoom's
+        /// aomhost/CptHost go with the meeting; overrides `helpers`. For tests whose subject isn't the helper gate.
+        var helpersFollowMeetings = false
+        /// The app profile the hands carry.
+        var profile = HeadlessEnsure.Profile.zoom
 
         deinit { try? FileManager.default.removeItem(at: dir) }
 
@@ -64,7 +73,7 @@ struct HeadlessEnsureTests {
                 alive: { self.onAlive?(); return self.alive.contains($0.pid) },
                 windows: { copy in self.windows.filter { $0.pid == copy.pid } },
                 press: { copy, windowID, element in
-                    guard self.windows.contains(where: { $0.id == windowID && $0.pid == copy.pid
+                    guard (self.windows + self.panels).contains(where: { $0.id == windowID && $0.pid == copy.pid
                         && $0.elements.contains(where: { NoteAnchor.norm($0.label) == NoteAnchor.norm(element.label) }) })
                     else { return nil }
                     return {
@@ -83,7 +92,10 @@ struct HeadlessEnsureTests {
                     self.onWait?(self)
                 },
                 idle: { self.idle },
-                helpers: { _ in self.helpers },
+                helpers: { copy in
+                    guard self.helpersFollowMeetings else { return self.helpers }
+                    return (self.windows + self.panels).contains { $0.pid == copy.pid && HeadlessEnsure.isMeeting($0) } ? 2 : 0
+                },
                 close: { copy, windowID in
                     guard self.windows.contains(where: { $0.id == windowID && $0.pid == copy.pid && $0.closable }) else { return nil }
                     return {
@@ -91,7 +103,11 @@ struct HeadlessEnsureTests {
                         self.onPress["close"]?(self)
                         return true
                     }
-                })
+                },
+                scan: { copy in
+                    HeadlessEnsure.LeftScan(windows: (self.windows + self.panels).filter { $0.pid == copy.pid }, unknown: self.unknown)
+                },
+                profile: profile)
         }
     }
 
@@ -396,6 +412,7 @@ struct HeadlessEnsureTests {
 
     @Test func leftIsTwoStepAndNeedsAPositiveSignal() {
         let (world, baseline) = Self.joined(muted: false)
+        world.helpersFollowMeetings = true
         world.onPress["Leave"] = { w in
             w.windows = w.windows.map { $0.id == 77 ? Self.window(77, ["Mute audio", "Leave meeting"]) : $0 }
         }
@@ -432,6 +449,7 @@ struct HeadlessEnsureTests {
 
     @Test func alreadyLeftWithABindIsOkWithoutAPress() {
         let (world, baseline) = Self.joined(muted: false)
+        world.helpersFollowMeetings = true
         _ = Self.run(world, Self.args("unmuted", baseline: baseline))
         world.windows = [Self.home]
         let (code, report, _) = Self.run(world, Self.args("left", baseline: baseline))
@@ -492,6 +510,7 @@ struct HeadlessEnsureTests {
     /// is shared between them but the world, the spent-token file and what the caller passes back).
     @Test func theWholeSequenceRunsAsSeparateCalls() throws {
         let (world, baseline) = Self.joined(muted: false)
+        world.helpersFollowMeetings = true
         Self.mutes(world)
         world.onPress["Leave"] = { w in
             w.windows = w.windows.map { $0.id == 77 ? Self.window(77, ["Mute audio", "Leave meeting"]) : $0 }
@@ -514,6 +533,7 @@ struct HeadlessEnsureTests {
 
     @Test func aStaleTokenAfterLeftIsBindingLost() throws {
         let (world, baseline) = Self.joined(muted: false)
+        world.helpersFollowMeetings = true
         world.onPress["Leave"] = { w in
             w.windows = w.windows.map { $0.id == 77 ? Self.window(77, ["Mute audio", "Leave meeting"]) : $0 }
         }
@@ -694,6 +714,7 @@ struct HeadlessEnsureTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("ensure-key")
         let world = World()
+        world.helpersFollowMeetings = true
         var reads = 0
         world.keyRead = { reads += 1; return EnsureKey.hex(at: file) ?? "" }
         Self.mutes(world)

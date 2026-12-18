@@ -356,6 +356,7 @@ struct HeadlessEnsureGenericTests {
     @Test
     func recoverClearsAnUnknownDialogThenLeavesByTheStrictRoute() {
         let world = Self.recoverWorld(["Test Microphone", "Test Camera", "Got it"])
+        world.helpersFollowMeetings = true
         world.onPress["Got it"] = { w in w.windows.removeAll { $0.id == 78 } }
         let model = Model(); model.answers = ["{\"press\": 3}"]
         let (code, report, _) = Self.run(Self.hands(world, model), R.recover)
@@ -371,6 +372,7 @@ struct HeadlessEnsureGenericTests {
     @Test
     func recoverWithTwoDismissersAlsoUsesTheLoop() {
         let world = Self.recoverWorld(["Test Microphone", "Close", "Cancel"])
+        world.helpersFollowMeetings = true
         world.onPress["Cancel"] = { w in w.windows.removeAll { $0.id == 78 } }
         let model = Model(); model.answers = ["{\"press\": 3}"]
         let (code, report, _) = Self.run(Self.hands(world, model), R.recover)
@@ -454,6 +456,7 @@ struct HeadlessEnsureGenericTests {
     @Test
     func recoverClearedByTheLoopSpendsOneTokenForTheDismissAndTheLeave() {
         let world = Self.recoverWorld(["Test Microphone", "Test Camera", "Got it"])
+        world.helpersFollowMeetings = true
         world.onPress["Got it"] = { w in w.windows.removeAll { $0.id == 78 } }
         let model = Model(); model.answers = ["{\"press\": 3}"]
         let (code, _, _) = Self.run(Self.hands(world, model), R.recover)

@@ -25,6 +25,7 @@ struct HeadlessEnsureRecoverTests {
     @Test func leavesAMeetingThatWasNeverBound() {
         // #298 r6: the first call failed before it bound anything; the meeting is still open.
         let world = T.World()
+        world.helpersFollowMeetings = true
         _ = Self.baseline(world)
         world.windows.append(T.meeting(muted: true))
         world.clock = world.clock.addingTimeInterval(400)   // past the 180 s first-bind limit
@@ -36,6 +37,7 @@ struct HeadlessEnsureRecoverTests {
 
     @Test func leavesABoundMeeting() {
         let (world, b) = T.joined(muted: false)
+        world.helpersFollowMeetings = true
         #expect(T.run(world, ["--ensure", "audio", "--profile", "zoom", "--json", "--baseline", b]).0 == 0)
         Self.leaves(world)
         let (code, report, _) = T.run(world, Self.recover)
@@ -45,6 +47,7 @@ struct HeadlessEnsureRecoverTests {
 
     @Test func pressesZoomsConfirmStepWhenItComes() {
         let world = T.World()
+        world.helpersFollowMeetings = true
         _ = Self.baseline(world)
         world.windows.append(T.meeting(muted: true))
         world.onPress["Leave"] = { w in
@@ -122,6 +125,7 @@ struct HeadlessEnsureRecoverTests {
 
     @Test func aRecoveredMeetingIsTombstoned() {
         let world = T.World()
+        world.helpersFollowMeetings = true
         let b = Self.baseline(world)
         world.windows.append(T.meeting(muted: true))
         Self.leaves(world)
@@ -149,6 +153,7 @@ struct HeadlessEnsureRecoverTests {
     @Test func aHiddenLeaveIsPressedByRecovery() {
         // Quill D1: AXPress on a Leave that is present but hidden posts no input; recovery Leave only.
         let world = T.World()
+        world.helpersFollowMeetings = true
         _ = Self.baseline(world)
         world.windows.append(HeadlessEnsureRecognitionTests.hiddenToolbar(muted: true))
         Self.leaves(world)
@@ -183,6 +188,7 @@ struct HeadlessEnsureRecoverTests {
 
     @Test func anUnboundCandidatePassesWhenTheMacHasBeenIdleSinceTheBaseline() {
         let world = T.World()
+        world.helpersFollowMeetings = true
         _ = Self.baseline(world)
         world.windows.append(T.meeting(muted: true))
         world.clock = world.clock.addingTimeInterval(400)
@@ -206,6 +212,7 @@ struct HeadlessEnsureRecoverTests {
 
     @Test func aBoundCandidateSkipsTheIdleCheck() {
         let (world, b) = T.joined(muted: false)
+        world.helpersFollowMeetings = true
         #expect(T.run(world, ["--ensure", "audio", "--profile", "zoom", "--json", "--baseline", b]).0 == 0)
         world.idle = 0
         Self.leaves(world)
@@ -232,6 +239,7 @@ struct HeadlessEnsureRecoverTests {
 
     @Test func theCloseButtonThenLeaveMeetingLeaves() {
         let world = T.World()
+        world.helpersFollowMeetings = true
         _ = Self.baseline(world)
         world.windows.append(Self.noLeave())
         Self.sheet(world, ["Leave meeting", "End meeting for all", "Cancel"])
@@ -243,6 +251,7 @@ struct HeadlessEnsureRecoverTests {
 
     @Test func theCloseButtonThatClosesTheMeetingLeaves() {
         let world = T.World()
+        world.helpersFollowMeetings = true
         _ = Self.baseline(world)
         world.windows.append(Self.noLeave())
         world.onPress["close"] = { w in w.windows.removeAll { $0.id == 77 } }
@@ -284,6 +293,7 @@ struct HeadlessEnsureRecoverTests {
 
     @Test func aConfirmInAWindowOfItsOwnIsFoundToo() {
         let world = T.World()
+        world.helpersFollowMeetings = true
         _ = Self.baseline(world)
         world.windows.append(Self.noLeave())
         world.onPress["close"] = { w in w.windows.append(T.window(90, ["Leave meeting", "Cancel"])) }
@@ -305,6 +315,7 @@ struct HeadlessEnsureRecoverTests {
     @Test func aHostsToolbarEndIsNotTakenForTheSheet() {
         // A host's toolbar shows "End" before the close press; only what the sheet adds counts as the sheet.
         let world = T.World()
+        world.helpersFollowMeetings = true
         _ = Self.baseline(world)
         var w = Self.noLeave(); w.elements.append(T.control("End"))
         world.windows.append(w)
@@ -368,6 +379,7 @@ struct HeadlessEnsureRecoverTests {
 
     @Test func recoverNeedsAFreshTokenAndPrintsNone() {
         let world = T.World()
+        world.helpersFollowMeetings = true
         _ = Self.baseline(world)
         world.windows.append(T.meeting(muted: true))
         let noToken = T.run(world, ["--ensure", "recover", "--profile", "zoom", "--json"])
