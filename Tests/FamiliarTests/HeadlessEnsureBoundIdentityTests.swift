@@ -26,6 +26,18 @@ struct HeadlessEnsureBoundIdentityTests {
         #expect(report.pid_started != nil && report.pid_started == r?.started.flatMap { Int64($0) }, comment)
         #expect(report.window_id != nil && report.window_id == r?.window, comment)
         #expect(report.pid == 501 && report.pid_started == 1_000_000 && report.window_id == 77, comment)
+        // Stand's observer compares pid_started byte for byte with B's own copies entry ("pid_startms"), so check
+        // it against the token itself, not only against the binding record (Quill 12-18, #361 follow-up).
+        let entries = Self.tokenCopies(b).filter { $0.hasPrefix("\(report.pid ?? -1)_") }
+        #expect(entries.count == 1, comment)
+        #expect(entries.first == report.pid.flatMap { p in report.pid_started.map { "\(p)_\($0)" } }, comment)
+    }
+
+    /// The copies field of a baseline token `b1.<at>.<pid_startms,...>.<ids>.<mac>`, as its "pid_startms" entries.
+    static func tokenCopies(_ b: String) -> [String] {
+        let parts = b.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 5, parts[0] == "b1" else { return [] }
+        return parts[2].split(separator: ",").map(String.init)
     }
 
     static func absent(_ report: HeadlessEnsure.Report, _ comment: Comment? = nil) {
