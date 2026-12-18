@@ -700,3 +700,28 @@ The code is under the Apache License 2.0, Copyright 2026 Yang Lu. See `LICENSE` 
 - **Brand:** the name, app icon and sticky-note character are covered by `TRADEMARKS.md`, not by the Apache License.
 - **Contributions:** they need a signed CLA; see `CONTRIBUTING.md` and `CLA.md`.
 - **Privacy:** `PRIVACY.md` describes what the app stores and sends. Update it whenever that changes.
+
+### Scroll one control into view
+
+`--scroll-to-visible NAME [--role R] [--app BUNDLE [--pid N]]` is a standalone
+command. Matching, including exact before alike, is the same as `--find`.
+Zero or multiple hits (including off-screen copies) refuse without acting.
+Under the ensure act lock it tries AXScrollToVisible on the hidden element,
+then, only after another unique hidden read, on its nearest AXScrollArea.
+No wheel events, cursor movement, focus or activation requests. An already
+visible hit is checked again without scrolling.
+
+One JSON object, no page text: `exit`, `reason`, `method` (last AX success:
+`element`, `scrollarea`, or `none`), `before_visible`, `after_visible`,
+`count` and `unique` (latest match). Unknown optional fields are omitted.
+Exit 0 (`visible`) requires a fresh unique visible hit, not just AX success.
+Visibility means the same frame test as --find, not proof against occlusion.
+Exit 23 (`not_visible`) includes missing, duplicate, partial or unknown reads.
+Exit 19 (`never_do_refused`) applies the strict generic guard, 20
+(`ensure_busy`) means the act lock could not be taken, 2 means invalid usage.
+
+Manual fixture: load Tests/Fixtures/scroll-test.html at the top in a test
+browser. With `--role button`, “Repeated” must refuse without scrolling;
+“More entries” should scroll into view on a supporting AX provider. A provider
+without either AX action can return 23. The automated tests inject page
+reads and action outcomes; they do not drive a browser.
