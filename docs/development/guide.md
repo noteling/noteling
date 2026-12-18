@@ -706,13 +706,13 @@ The code is under the Apache License 2.0, Copyright 2026 Yang Lu. See `LICENSE` 
 `--scroll-to-visible NAME [--role R] [--app BUNDLE [--pid N]]` is a standalone
 command. Matching, including exact before alike, is the same as `--find`.
 Zero or multiple hits (including off-screen copies) refuse without acting.
-Under the ensure act lock it tries AXScrollToVisible on the hidden element,
-then, only after another unique hidden read, on its nearest AXScrollArea.
+Under the ensure act lock it tries AXScrollToVisible once on the hidden
+element, waits 0.5 seconds for scrolling to settle, then reads again.
 No wheel events, cursor movement, focus or activation requests. An already
 visible hit is checked again without scrolling.
 
 One JSON object, no page text: `exit`, `reason`, `method` (last AX success:
-`element`, `scrollarea`, or `none`), `before_visible`, `after_visible`,
+`element` or `none`), `before_visible`, `after_visible`,
 `count` and `unique` (latest match). Unknown optional fields are omitted.
 Exit 0 (`visible`) requires a fresh unique visible hit, not just AX success.
 Visibility means the same frame test as --find, not proof against occlusion.
