@@ -35,8 +35,10 @@ struct WarmUpAwaitTests {
         let probe = Probe()
         let (control, ladder) = fixture(probe: probe)
         control.startWarmUp(ladder)
+        let start = Date()
         _ = await control.find(["queries": ["Name", "Email"]])
         #expect(probe.seenByFind == [true, true])
+        #expect(Date().timeIntervalSince(start) < 2.0)   // ends when the warm-up does, not at the 6 s cap
     }
 
     @Test func singleQueryFindWaitsToo() async {
