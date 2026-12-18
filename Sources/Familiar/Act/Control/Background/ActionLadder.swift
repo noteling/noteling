@@ -27,7 +27,18 @@ final class ActionLadder {
     var onRefused: ((String) -> Void)?
     /// Off: a guarded press is done without its approval, through borrowed input too (`ComputerController.asksFirst`).
     var asksFirst = true
-    var viewportDirty = false                    // the window changed (scroll, resize, title, new sheet, human input) since the model last looked
+    /// Why the window changed since the model last looked (scroll, resize, title, new sheet, human input); empty: fresh.
+    private(set) var dirty: DirtyReasons = []
+    /// The view is stale. Setting true marks an unnamed reason (never title-only); false is a fresh look.
+    var viewportDirty: Bool {
+        get { !dirty.isEmpty }
+        set { dirty = newValue ? dirty.union(.other) : [] }
+    }
+    func markDirty(_ reason: DirtyReasons) { dirty.insert(reason) }
+    /// Tests: what a window capture returns (the look and the title re-check) instead of ScreenCaptureKit; nil fails.
+    var captureOverride: (() async -> RawCapture?)?
+    /// Where the stale-view line goes: reason names and the re-check outcome only, never a title or pixels.
+    var recheckLog: (String) -> Void = { Log.info("control: \($0)") }
     private(set) var lastRaw: RawCapture?
     private var shotFrameSize: CGSize?
     private var captureGeneration: UInt64 = 0
@@ -140,7 +151,7 @@ final class ActionLadder {
         lastRaw = nil
         shotFrameSize = nil
         _ = refreshTarget()
-        viewportDirty = true
+        markDirty(.placement)
         ghostCG = CGPoint(x: target.frameCG.midX, y: target.frameCG.midY)
         peek?.frame = nil
     }
@@ -148,12 +159,18 @@ final class ActionLadder {
     func screenshot() async -> ToolResult {
         let generation = captureGeneration
         let capturedTarget = target
-        let window = await capturedTarget.fetchSCWindow()
-        guard generation == captureGeneration, !isStopped(), !Task.isCancelled else { return staleCapture }
-        target.setSCWindow(window)
-        guard let w = window else { return .text("The target window is gone.", isError: true) }
         do {
-            let raw = try await ScreenCapture.captureWindow(w, backingScale: capturedTarget.backingScale)
+            let raw: RawCapture
+            if let captureOverride {
+                guard let r = await captureOverride() else { return .text("The target window is gone.", isError: true) }
+                raw = r
+            } else {
+                let window = await capturedTarget.fetchSCWindow()
+                guard generation == captureGeneration, !isStopped(), !Task.isCancelled else { return staleCapture }
+                target.setSCWindow(window)
+                guard let w = window else { return .text("The target window is gone.", isError: true) }
+                raw = try await ScreenCapture.captureWindow(w, backingScale: capturedTarget.backingScale)
+            }
             guard generation == captureGeneration, !isStopped(), !Task.isCancelled else { return staleCapture }
             lastRaw = raw
             shotFrameSize = target.frameCG.size
@@ -419,7 +436,7 @@ final class ActionLadder {
         let count = name == "double_click" ? 2 : name == "triple_click" ? 3 : 1
         let cg = input["coordinate"] == nil ? ghostCG : cgPoint(input["coordinate"])
         guard let cg else { return .text("Invalid coordinate.", isError: true) }
-        if let stale = staleViewport() { return stale }
+        if let stale = await staleViewport(at: cg) { return stale }
         guard space.contains(cg: cg) else { return .text("That point is outside the window I'm working in. Take a screenshot; coordinates are pixels of the window capture.", isError: true) }
         updateGhost(at: cg)
         let (mx, my) = space.model(fromCG: cg)
@@ -831,13 +848,42 @@ final class ActionLadder {
         space = target.space(maxLongEdge: maxLongEdge)
         monitor?.targetFrameCG = target.frameCG
         ghost?.attach(targetFrameCG: target.frameCG)
-        if let s = shotFrameSize, abs(s.width - target.frameCG.width) > 2 || abs(s.height - target.frameCG.height) > 2 { viewportDirty = true }
+        if let s = shotFrameSize, abs(s.width - target.frameCG.width) > 2 || abs(s.height - target.frameCG.height) > 2 { markDirty(.resize) }
         return nil
     }
 
-    private func staleViewport() -> ToolResult? {
+    private static let staleRefusal = ToolResult.text("Not done: the window changed since your last screenshot. Take a new screenshot before clicking by coordinates.")
+
+    /// Nil when this click by coordinates may go on. A view changed only in its title gets one re-look per click
+    /// (`TitleRecheck`): a capture of the target window, in memory only, compared with the last screenshot around the
+    /// point; the view stays stale either way, so the next click looks again. Anything else refuses, as before. The
+    /// log line names the reasons and the outcome, never the title.
+    private func staleViewport(at cg: CGPoint) async -> ToolResult? {
         guard viewportDirty else { return nil }
-        return .text("Not done: the window changed since your last screenshot. Take a new screenshot before clicking by coordinates.")
+        guard dirty == .title else {
+            recheckLog("stale view: refused \(dirty.names)")
+            return Self.staleRefusal
+        }
+        let outcome = await titleRecheck(at: cg)
+        recheckLog("stale view: title re-check \(outcome.rawValue)")
+        return outcome == .unchanged ? nil : Self.staleRefusal
+    }
+
+    private func titleRecheck(at cg: CGPoint) async -> TitleRecheck.Outcome {
+        guard let before = lastRaw, let frame = before.frame else { return .noBaseline }
+        let generation = captureGeneration
+        let after: RawCapture?
+        if let captureOverride { after = await captureOverride() }
+        else if let w = await target.fetchSCWindow() { after = try? await ScreenCapture.captureWindow(w, backingScale: target.backingScale) }
+        else { after = nil }
+        // Anything that marked the view during the capture (a resize, the person's input, a new look) ends it.
+        guard generation == captureGeneration, dirty == .title, !isStopped(), !Task.isCancelled else { return .changedDuringRecheck }
+        guard let after else { return .captureFailed }
+        guard let afterFrame = after.frame, abs(afterFrame.minX - frame.minX) <= 2, abs(afterFrame.minY - frame.minY) <= 2,
+              abs(after.pixelsPerPoint - before.pixelsPerPoint) < 0.01 else { return .sizeChanged }
+        let center = CGPoint(x: (cg.x - frame.minX) * before.pixelsPerPoint, y: (cg.y - frame.minY) * before.pixelsPerPoint)
+        let half = Int((TitleRecheck.halfSidePt * before.pixelsPerPoint).rounded())
+        return TitleRecheck.compare(before.image, after.image, centerPx: center, halfSidePx: half)
     }
 
     private func cgPoint(_ coord: Any?) -> CGPoint? {

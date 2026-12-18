@@ -356,7 +356,7 @@ final class ComputerController {
                                 recordOutstanding: { SkyLightClick.shared.recordOutstanding },
                                 expectingActivation: { [weak self] in self?.expectingActivation ?? false },
                                 onStop: { [weak self] r in self?.stop(reason: r) },
-                                onDirty: { [weak self] in self?.ladder?.viewportDirty = true },
+                                onDirty: { [weak self] in self?.personTouchedTarget() },
                                 // The view is marked stale (onDirty), so the next action by position asks for a
                                 // fresh look; a notice here would come back as an error and end the model's batch.
                                 onYield: { [weak self] _ in self?.caption("You're in \(target.appName) — I'll carry on when you pause") },
@@ -376,6 +376,9 @@ final class ComputerController {
         return !CFEqual(focused, t.axWindow)
     }
 
+    /// The person's own input in the target window (ConflictMonitor): the view is stale for a reason no re-look clears.
+    func personTouchedTarget() { ladder?.markDirty(.input) }
+
     func targetEvent(_ ev: TargetEvent) {
         guard active, lane == .background else { return }
         switch ev {
@@ -391,9 +394,9 @@ final class ComputerController {
             }
         case .titleChanged(let t):
             peek?.windowTitle = t
-            ladder?.viewportDirty = true
+            ladder?.markDirty(.title)
         case .resized, .sheetCreated, .windowCreated, .minimized, .deminiaturized:
-            ladder?.viewportDirty = true
+            ladder?.markDirty(ev == .resized ? .resize : ev == .sheetCreated ? .sheet : ev == .windowCreated ? .window : .minimize)
             if ev == .sheetCreated || ev == .windowCreated { notice.windowAppeared(in: ladder?.target.appName) }
         case .moved:
             if let f = ladder?.target.frameCG { ghost?.attach(targetFrameCG: f) }
@@ -889,7 +892,7 @@ final class ComputerController {
         if let failure {
             return .text("Couldn't open the link in \(t.appName): \(failure.localizedDescription)", isError: true)
         }
-        ladder?.viewportDirty = true
+        ladder?.markDirty(.link)
         Log.info("control: opened a link in \(t.appName)")
         return .text("Opened in \(t.appName). The task window is unchanged: take a screenshot. If the page opened in another \(t.appName) window or tab you can't see, switch to it with target_window.")
     }
