@@ -34,11 +34,14 @@ struct WarmUpAwaitTests {
     @Test func findWaitsForTheWarmUpInFlight() async {
         let probe = Probe()
         let (control, ladder) = fixture(probe: probe)
+        // A long cap and a loose bound: the full suite's parallel load has delayed this ~0.3 s wait to ~7 s (one run,
+        // 12-18), so only "ended at the cap" fails here, not a slow main actor.
+        control.warmUpWaitCap = 30
         control.startWarmUp(ladder)
         let start = Date()
         _ = await control.find(["queries": ["Name", "Email"]])
         #expect(probe.seenByFind == [true, true])
-        #expect(Date().timeIntervalSince(start) < 2.0)   // ends when the warm-up does, not at the 6 s cap
+        #expect(Date().timeIntervalSince(start) < 20)   // ends when the warm-up does, not at the cap
     }
 
     @Test func singleQueryFindWaitsToo() async {
@@ -67,12 +70,12 @@ struct WarmUpAwaitTests {
 
     @Test func aStuckWarmUpIsWaitedForOnlyUpToTheCap() async {
         let probe = Probe()
-        let (control, ladder) = fixture(probe: probe, delay: 3_000_000_000)
+        let (control, ladder) = fixture(probe: probe, delay: 30_000_000_000)
         control.warmUpWaitCap = 0.2
         control.startWarmUp(ladder)
         let start = Date()
         _ = await control.find(["query": "Name"])
-        #expect(Date().timeIntervalSince(start) < 2.0)
+        #expect(Date().timeIntervalSince(start) < 15)
         #expect(probe.seenByFind == [false])   // the search ran on what there was
     }
 
@@ -81,7 +84,7 @@ struct WarmUpAwaitTests {
         let (control, _) = fixture(probe: probe)
         let start = Date()
         _ = await control.find(["query": "Name"])
-        #expect(Date().timeIntervalSince(start) < 0.2)
+        #expect(Date().timeIntervalSince(start) < 5)
         #expect(probe.seenByFind == [false])
     }
 }
