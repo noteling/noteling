@@ -92,6 +92,7 @@ struct HeadlessEnsureActLockTests {
 
     @Test func theLockIsFreeAfterTheHolderIsKilled() throws {
         let world = Self.recoverable()
+        world.helpersFollowMeetings = true
         let holder = try Holder(Self.lockFile(world))
         #expect(!Self.free(Self.lockFile(world)))
         holder.killHard()

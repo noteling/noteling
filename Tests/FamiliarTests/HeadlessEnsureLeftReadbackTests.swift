@@ -139,4 +139,147 @@ struct HeadlessEnsureLeftReadbackTests {
         let (code, report, _) = T.run(world, Self.recover)
         Self.notLeft(code, report)
     }
+
+    // MARK: - The confirm in a window of its own off layer 0 (the f4 popover), and the rule's success path
+
+    /// The confirm popover: a small untitled window of its own holding only the exact confirm.
+    static func popover(_ id: UInt32 = 81, _ labels: [String] = ["Leave meeting"]) -> HeadlessEnsure.Window {
+        var w = T.window(id, labels)
+        w.subrole = "AXUnknown"
+        return w
+    }
+
+    /// The f4 sequence: Leave makes the meeting window lose its marks and shows the confirm in a popover; the confirm
+    /// closes both and the helpers go.
+    static func f4(_ world: T.World, confirmLeaves: Bool = true) {
+        world.helpers = 2
+        world.onPress["Leave"] = { w in
+            w.windows = w.windows.map { $0.id == 77 ? Self.unmarked() : $0 }
+            w.panels = [Self.popover()]
+        }
+        if confirmLeaves {
+            world.onPress["Leave meeting"] = { w in w.windows.removeAll { $0.id == 77 }; w.panels = []; w.helpers = 0 }
+        }
+    }
+
+    @Test func theConfirmInAPopoverIsPressedOnceThenLeft() {
+        let (world, baseline) = T.joined(muted: false)
+        Self.f4(world)
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        #expect(code == 0 && report.ok && report.state_after == "left" && report.pressed == true)
+        #expect(world.pressed == ["Leave", "Leave meeting"])
+        // Tombstoned: B never binds again.
+        let again = T.run(world, T.args("muted", baseline: baseline, key: String(repeating: "cd", count: 32)))
+        #expect(again.1.reason == "binding_left")
+    }
+
+    @Test func aPopoverConfirmThatDoesNothingIsNotLeft() {
+        let (world, baseline) = T.joined(muted: false)
+        Self.f4(world, confirmLeaves: false)
+        world.onPress["Leave meeting"] = { _ in }
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        Self.notLeft(code, report)
+        #expect(world.pressed == ["Leave", "Leave meeting"])
+    }
+
+    @Test func theWindowsClearButTheHelpersStayIsNotLeft() {
+        let (world, baseline) = T.joined(muted: false)
+        Self.f4(world)
+        world.onPress["Leave meeting"] = { w in w.windows.removeAll { $0.id == 77 }; w.panels = [] }   // helpers stay 2
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        Self.notLeft(code, report)
+        Self.notTombstoned(world, baseline)
+    }
+
+    @Test func unreadableHelpersAreNotLeft() {
+        let (world, baseline) = T.joined(muted: false)
+        Self.f4(world)
+        world.onPress["Leave meeting"] = { w in w.windows.removeAll { $0.id == 77 }; w.panels = []; w.helpers = nil }
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        Self.notLeft(code, report)
+    }
+
+    @Test func aProfileWithNoIndependentClearIsNeverLeft() {
+        let (world, baseline) = T.joined(muted: false)
+        Self.f4(world)
+        world.profile = HeadlessEnsure.Profile(independentClear: nil)
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        Self.notLeft(code, report)
+        #expect(world.pressed == ["Leave", "Leave meeting"])
+        Self.notTombstoned(world, baseline)
+    }
+
+    @Test func aDeniedControlBesideThePopoverConfirmIsNeverPressed() {
+        let (world, baseline) = T.joined(muted: false)
+        Self.f4(world)
+        world.onPress["Leave"] = { w in
+            w.windows = w.windows.map { $0.id == 77 ? Self.unmarked() : $0 }
+            w.panels = [Self.popover(81, ["End meeting for all", "Leave meeting"])]
+        }
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        #expect(!world.pressed.contains("End meeting for all"))
+        #expect(code == 0 && report.state_after == "left")
+    }
+
+    @Test func twoConfirmsAreNeverPressed() {
+        let (world, baseline) = T.joined(muted: false)
+        Self.f4(world)
+        world.onPress["Leave"] = { w in
+            w.windows = w.windows.map { $0.id == 77 ? Self.unmarked() : $0 }
+            w.panels = [Self.popover(81), Self.popover(82)]
+        }
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        Self.notLeft(code, report)
+        #expect(world.pressed == ["Leave"])
+    }
+
+    @Test func aConfirmThereBeforeThePressIsNotTaken() {
+        // Only the bound window or one new since the press: an old popover's confirm is never pressed.
+        let (world, baseline) = T.joined(muted: false)
+        Self.f4(world)
+        world.panels = [Self.popover(81)]
+        world.onPress["Leave"] = { w in w.windows = w.windows.map { $0.id == 77 ? Self.unmarked() : $0 } }
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        Self.notLeft(code, report)
+        #expect(world.pressed == ["Leave"])
+    }
+
+    @Test func clearOnTwoPollsAtLeast300msApartIsLeft() {
+        // The bound window goes with Leave (no confirm), helpers gone: left, after the second clear poll.
+        let (world, baseline) = T.joined(muted: false)
+        world.helpers = 2
+        world.onPress["Leave"] = { w in w.windows.removeAll { $0.id == 77 }; w.helpers = 0 }
+        let start = world.clock
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        #expect(code == 0 && report.state_after == "left")
+        #expect(world.clock.timeIntervalSince(start) >= HeadlessEnsure.LeftReadback.clearSpan)
+    }
+
+    @Test func theAlreadyLeftRouteIsLeftOnceTheHelpersAreGone() {
+        let (world, baseline) = T.joined(muted: false)
+        #expect(T.run(world, ["--ensure", "audio", "--profile", "zoom", "--json", "--baseline", baseline]).0 == 0)
+        world.windows.removeAll { $0.id == 77 }
+        world.helpers = 0
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        #expect(code == 0 && report.ok && report.state_after == "left" && report.pressed == false)
+        #expect(world.pressed.isEmpty)
+    }
+
+    @Test func recoverPressesThePopoverConfirmThenLeft() {
+        let (world, b) = T.joined(muted: false)
+        #expect(T.run(world, ["--ensure", "audio", "--profile", "zoom", "--json", "--baseline", b]).0 == 0)
+        Self.f4(world)
+        let (code, report, _) = T.run(world, Self.recover)
+        #expect(code == 0 && report.ok && report.state_after == "left")
+        #expect(world.pressed == ["Leave", "Leave meeting"])
+    }
+
+    @Test func recoverWithNoIndependentClearIsNeverLeft() {
+        let (world, b) = T.joined(muted: false)
+        #expect(T.run(world, ["--ensure", "audio", "--profile", "zoom", "--json", "--baseline", b]).0 == 0)
+        Self.f4(world)
+        world.profile = HeadlessEnsure.Profile(independentClear: nil)
+        let (code, report, _) = T.run(world, Self.recover)
+        Self.notLeft(code, report)
+    }
 }

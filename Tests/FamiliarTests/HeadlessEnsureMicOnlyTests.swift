@@ -113,6 +113,7 @@ struct HeadlessEnsureMicOnlyTests {
     @Test
     func aLeftBindingIsRefusedByName() {
         let (world, b) = Self.bound()
+        world.helpersFollowMeetings = true
         world.onPress["Leave"] = { w in w.windows.removeAll { $0.id == 77 } }
         #expect(T.run(world, T.args("left", baseline: b, key: String(repeating: "ef", count: 32))).0 == 0)
         world.pressed = []

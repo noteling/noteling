@@ -69,7 +69,7 @@ struct HeadlessEnsurePreflightTests {
         #expect(report.reason == "audio_prompt_only")
     }
 
-    // MARK: - Helpers in seen (counts only, no gate: Quill 12-17 ruling 3)
+    // MARK: - Helpers in seen (counts only: Quill 12-17 ruling 3). Since #367 (Quill 12-18) they gate `left`.
 
     @Test func seenCountsTheCopysMeetingHelpers() {
         let world = T.World()
@@ -80,20 +80,23 @@ struct HeadlessEnsurePreflightTests {
         #expect(report.seen?.helpers == 2 && printed.contains("\"helpers\":2"))
     }
 
-    @Test func helpersAreNoGateOnALeftReadback() {
+    @Test func helpersStillUpGateALeftReadback() {
+        // Was helpersAreNoGateOnALeftReadback (12-17 ruling 3). #367 (Quill 12-18): the helpers gone are the Zoom
+        // profile's independent clear, so the windows clear with the helpers still up is no_left_signal, not left.
         let world = T.World()
         _ = R.baseline(world)
         world.windows.append(T.meeting(muted: true))
         world.helpers = 2
         R.leaves(world)
         let (code, report, _) = T.run(world, R.recover)
-        #expect(code == 0 && report.ok && report.state_after == "left")
+        #expect(code == HeadlessEnsure.Exit.unknownOutcome.rawValue && report.reason == "no_left_signal" && !report.ok)
     }
 
     // MARK: - Recover: dismiss first, read back, then Leave
 
     @Test func recoverDismissesTheDialogInPlaceOfTheMeetingThenLeaves() {
         let world = T.World()
+        world.helpersFollowMeetings = true
         _ = R.baseline(world)
         world.windows.append(Self.sheet())
         world.onPress["Close"] = { w in w.windows = w.windows.map { $0.id == 77 ? T.meeting(muted: true) : $0 } }
@@ -105,6 +108,7 @@ struct HeadlessEnsurePreflightTests {
 
     @Test func recoverDismissesTheDialogBesideTheMeetingBeforeLeave() {
         let world = T.World()
+        world.helpersFollowMeetings = true
         _ = R.baseline(world)
         world.windows += [T.meeting(muted: true), Self.dialog()]
         world.onPress["Close"] = { w in w.windows.removeAll { $0.id == 78 } }
@@ -171,6 +175,7 @@ struct HeadlessEnsurePreflightTests {
 
     @Test func aDialogOnABoundMeetingIsDismissedThenLeft() {
         let (world, b) = T.joined(muted: false)
+        world.helpersFollowMeetings = true
         #expect(T.run(world, ["--ensure", "audio", "--profile", "zoom", "--json", "--baseline", b]).0 == 0)
         world.idle = 0                                      // a bound record skips the idle check
         world.windows.append(Self.dialog())
