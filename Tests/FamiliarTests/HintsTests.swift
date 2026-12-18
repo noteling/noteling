@@ -124,11 +124,12 @@ struct HintsTests {
             return reads == 1 ? .init(marks: [], missing: notes.count) : .init(marks: notes.map { .init(note: $0, frame: self.small) })
         }
         hints.retryDelays = [0.05, 0.05, 0.05]
+        let byHand = LooksByHand(hints)
         hints.arrive(scene(), notes: [note("a")])
         await hints.settle()
         #expect(hints.marks.isEmpty)
         // Placed at the second look, shown once the third finds it in the same place.
-        await looks(hints, until: { !hints.marks.isEmpty })
+        await byHand.run(until: { !hints.marks.isEmpty })
         #expect(hints.marks.count == 1)
         #expect(reads == 3)
     }
@@ -143,15 +144,15 @@ struct HintsTests {
             return .init(marks: notes.map { .init(note: $0, frame: frames[min(reads, 2) - 1]) })
         }
         hints.retryDelays = [0.05, 0.05, 0.05]
+        let byHand = LooksByHand(hints)
         hints.arrive(scene(), notes: [note("a")])
         await hints.settle()
         #expect(hints.marks.isEmpty)
         #expect(hints.isShowing)
-        await looks(hints, until: { !hints.marks.isEmpty })
+        await byHand.run(until: { !hints.marks.isEmpty })
         #expect(hints.marks.first?.frame == frames[1])
         #expect(reads == 3)   // moved at the second look, stayed at the third
-        try? await Task.sleep(for: .milliseconds(150))
-        await hints.settle()
+        await byHand.run(until: { false })
         #expect(reads == 3)   // and nothing more to see
     }
 
@@ -215,8 +216,9 @@ struct HintsTests {
         }
         watched = hints
         hints.retryDelays = [0.05, 0.05, 0.05]
+        let byHand = LooksByHand(hints)
         hints.arrive(scene(), notes: [note("a")])
-        await looks(hints, until: { !hints.marks.isEmpty })
+        await byHand.run(until: { !hints.marks.isEmpty })
         #expect(hints.marks.first?.frame == frames[0])
         #expect(reads == 2)
         reloading = true
@@ -224,17 +226,37 @@ struct HintsTests {
         hints.read()
         await hints.settle()
         #expect(hints.marks.isEmpty)   // the new document's first look is held
-        await looks(hints, until: { !hints.marks.isEmpty })
+        await byHand.run(until: { !hints.marks.isEmpty })
         #expect(hints.marks.first?.frame == frames[1])
-        #expect(reads >= 4)   // the fifth look may already have come; `showing` below says which look put them on
+        #expect(reads == 4)   // on at the reload's second look
         // Still loading, it is looked at once more; loaded and unmoved, left alone.
-        await looks(hints, until: { reads >= 5 })
-        try? await Task.sleep(for: .milliseconds(150))
-        await hints.settle()
+        await byHand.run(until: { false })
         #expect(reads == 5)
         #expect(hints.marks.first?.frame == frames[1])
         // Held after the reload's first look; on at its second, the fourth look, and still on at the fifth.
         #expect(showing == [false, false, true, false, true])
+    }
+
+    /// The looks a page gets to settle, run by hand (#380): `later` queues them here instead of on the main queue's
+    /// time, and `run` takes them one at a time, each read waited for. On real time a look queued while the test waits
+    /// in settle() can come before the wait ends, under load, and settle() then waits for that look too.
+    @MainActor final class LooksByHand {
+        private let hints: HintsController
+        private var queued: [DispatchWorkItem] = []
+        init(_ hints: HintsController) {
+            self.hints = hints
+            hints.later = { [unowned self] _, work in self.queued.append(work) }
+        }
+        /// Runs the queued looks in order until `done`, or none is left; a look replaced by a later one is skipped.
+        func run(until done: () -> Bool) async {
+            await hints.settle()
+            while !done(), !queued.isEmpty {
+                let work = queued.removeFirst()
+                guard !work.isCancelled else { continue }
+                work.perform()
+                await hints.settle()
+            }
+        }
     }
 
     /// Waits for the looks a page gets to settle, which come on the main queue's time: until `done`, or a few seconds.
@@ -256,21 +278,18 @@ struct HintsTests {
             return .init(marks: notes.map { .init(note: $0, frame: frame) })
         }
         hints.retryDelays = [0.05, 0.05, 0.05]
+        let byHand = LooksByHand(hints)
         hints.arrive(scene(), notes: [note("a")])
         await hints.settle()
         #expect(hints.marks.isEmpty)   // the first look alone shows nothing
         // Looked at again after each move, once more to see it stayed, then left alone: the looks are three.
-        await looks(hints, until: { reads >= 4 })
-        try? await Task.sleep(for: .milliseconds(150))
-        await hints.settle()
+        await byHand.run(until: { false })
         #expect(hints.marks.first?.frame == frames[2])
         #expect(reads == 4)
         // A touch of the page (a click, a key, the wheel, another element with the focus) starts the looks over.
         hints.touch()
         hints.read()
-        await looks(hints, until: { reads >= 6 })
-        try? await Task.sleep(for: .milliseconds(150))
-        await hints.settle()
+        await byHand.run(until: { false })
         #expect(hints.marks.first?.frame == frames[0])
         #expect(reads == 6)
     }
