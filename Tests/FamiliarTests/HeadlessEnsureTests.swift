@@ -612,6 +612,14 @@ struct HeadlessEnsureTests {
                     #expect(!bytes.contains(secret), "\(name): \(file) holds a secret")
                 }
             }
+            // The bound window's pid / start / id (Quill 12-18): all three or none, only this world's numbers, and
+            // present on every exit that came after the bind.
+            let rep = try JSONDecoder().decode(HeadlessEnsure.Report.self, from: Data(r.out.utf8))
+            let trio = [rep.pid == nil, rep.pid_started == nil, rep.window_id == nil]
+            #expect(Set(trio).count == 1, "\(name): partial bound-window fields")
+            if rep.pid != nil { #expect(rep.pid == 501 && rep.pid_started == 1_000_000 && rep.window_id == 77, "\(name)") }
+            let afterBind = ["0 muted", "0 already", "6 token used", "13 no readback", "13 app gone"]
+            #expect((rep.pid != nil) == afterBind.contains(name), "\(name): bound-window fields \(rep.pid == nil ? "missing" : "present")")
             let t = try #require(args.firstIndex(of: "--token").map { args[$0 + 1] })
             for text in [r.out, r.err] {
                 #expect(!text.contains(t), "\(name): T leaked")

@@ -142,6 +142,15 @@ enum HeadlessEnsure {
         var detail: String?
         /// What stopped the call that only a person can clear: `system_prompt` for an OS prompt in front (F3).
         var blocker: String?
+        /// The bound meeting window, from the moment this call resolved it against B's binding (or made the first
+        /// bind): its copy's pid, that process's start time in ms (the value the binding stores) and its CGWindowID.
+        /// Set on success and on every refusal or failure after that point, so a caller can prove the meeting didn't
+        /// change from the bind through the readback. nil on `baseline` and `recover`, and on every exit before the
+        /// window was resolved (not_bound, ensure_busy, binding_lost reasons, baseline_stale, no_meeting, ...).
+        /// Numbers only: never a title, label or meeting number.
+        var pid: Int32?
+        var pid_started: Int64?
+        var window_id: UInt32?
     }
 
     /// #298 generic path hands (Quill event-c8ef4d31): nil runs the strict path only, as every test that doesn't set it.
