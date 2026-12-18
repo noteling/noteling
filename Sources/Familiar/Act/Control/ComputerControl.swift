@@ -127,6 +127,10 @@ final class ComputerController {
     private var watch: TargetWatch?
     private var warmUp: (target: TargetWindow, state: TargetWindow.AXWarmUp)?
     private var warmingPIDs: Set<pid_t> = []             // apps with a warm-up still in flight
+    /// Holds a Chromium browser or Firefox target on through BrowserAccessibility's book for the whole task, so a hold
+    /// let go just before (a typed question's page read) can't turn the page's tree off mid-task (#326 B).
+    var browserHold = BrowserHold.none
+    private var taskBrowser: pid_t?
     /// Seam for tests: the warm-up's AX work. Nil uses `TargetWindow.probeAccessibility`.
     var probeWarmUp: ((TargetWindow) async -> (warm: TargetWindow.AXWarmUp, degraded: Bool))?
     /// The longest an AX-reading tool waits for a warm-up still in flight: the warm-up's own wait plus a margin.

@@ -9,6 +9,8 @@ struct BrowserHold {
     var name: String
     var hold: @MainActor (_ bundleID: String) -> pid_t?
     var release: @MainActor (_ pid: pid_t) -> Void
+    /// The same hold for one running copy, by process: a background task knows the exact window's app (#326 B).
+    var holdPID: @MainActor (_ pid: pid_t) -> pid_t? = { _ in nil }
 
     static let none = BrowserHold(name: "none", hold: { _ in nil }, release: { _ in })
 }

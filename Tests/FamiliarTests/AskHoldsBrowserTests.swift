@@ -118,3 +118,57 @@ struct AskHoldsBrowserTests {
         func remove() { try? FileManager.default.removeItem(at: root) }
     }
 }
+
+/// #326 B: the ask's hold is let go ~1-3 s after the question and the live book turns the flag off 8 s later
+/// (BrowserAccessibility.offDelay), which is mid-way through the background task that question starts. The task's
+/// own warm-up saw the flag on, so it would also restore it to on at the end and leave Chrome on for good. A
+/// background task on a browser that needs it holds that browser through the same book until the task ends.
+@Suite(.serialized)
+@MainActor
+struct ControlHoldsBrowserTests {
+    typealias Log = BrowserHoldTests.Log
+
+    private func target(bundle: String, toolkit: TargetWindow.Toolkit) -> TargetWindow {
+        let ax = AXUIElementCreateApplication(-23464)
+        return TargetWindow(pid: -23464, bundleID: bundle, appName: "Fixture", cgWindowID: 21,
+                            axApp: ax, axWindow: ax, toolkit: toolkit, backingScale: 1,
+                            scWindow: nil, frameCG: CGRect(x: -9000, y: -9000, width: 400, height: 300), title: "Fixture")
+    }
+
+    private func controller(_ log: Log, _ t: TargetWindow, gives: pid_t? = 5151) -> ComputerController {
+        let c = ComputerController()
+        c.ghostEnabled = false
+        c.hudEnabled = false
+        c.lane = .background
+        c.target = t
+        var hold = BrowserHoldTests.hold(log)
+        hold.holdPID = { log.events.append("holdpid \($0)"); return gives }
+        c.browserHold = hold
+        return c
+    }
+
+    @Test func aBrowserTaskHoldsItsBrowserUntilItEnds() {
+        let log = Log()
+        let c = controller(log, target(bundle: "com.google.Chrome", toolkit: .chromium))
+        c.begin()
+        #expect(log.events == ["holdpid -23464"])
+        c.end()
+        #expect(log.events == ["holdpid -23464", "release 5151"])
+    }
+
+    @Test func aBrowserAlreadyOnIsNotLetGoAtTheEnd() {
+        let log = Log()
+        let c = controller(log, target(bundle: "com.google.Chrome", toolkit: .chromium), gives: nil)
+        c.begin()
+        c.end()
+        #expect(log.events == ["holdpid -23464"])
+    }
+
+    @Test func otherAppsAreNotHeld() {
+        let log = Log()
+        let c = controller(log, target(bundle: "com.tinyspeck.slackmacgap", toolkit: .electron))
+        c.begin()
+        c.end()
+        #expect(log.events.isEmpty)
+    }
+}
