@@ -271,6 +271,11 @@ enum HeadlessRead {
         }
         if let running = bound {
             if native != nil {
+                // Even a cold tree can have shell buttons, so don't wait for an *empty* read.
+                // Give a new hold one build interval; leave an existing listener alone.
+                if browser.needsWindowHold(running), browser.hold(running) {
+                    browser.wait(ReadPageCommand.buildPause)
+                }
                 page = browser.readWindow(running)
             } else {
                 let held = ReadPageCommand.readHeld(running, with: browser)

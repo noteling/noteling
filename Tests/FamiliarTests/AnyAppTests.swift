@@ -168,6 +168,20 @@ struct AnyAppTests {
         return (code, report, told)
     }
 
+    @Test(arguments: [true, false])
+    func renamedChromiumWindow(fresh: Bool) {
+        let told = HeadlessReadTests.Told()
+        var browser = HeadlessReadTests.browser(told, fresh: fresh, pages: [nil])
+        browser.needsWindowHold = { _ in true }
+        browser.readWindow = { _ in
+            #expect(told.holds == 1 && told.waits == (fresh ? 1 : 0) && told.settles == 0)
+            told.windowReads += 1
+            return Self.snapshot()
+        }
+        let code = HeadlessRead.run(["--find", "7", "--app", Self.bundle], browser: browser) { _ in }
+        #expect(code == 0 && told.windowReads == 1 && told.reads == 0 && told.settles == 1)
+    }
+
     @Test func findInANativeAppReadsItsWindowAndHoldsNothing() {
         let (code, r, told) = runRead(["--find", "7", "--app", Self.bundle, "--json"], windows: [Self.snapshot()])
         #expect(code == 0 && r.find?.match == "exact" && r.find?.unique == true)
