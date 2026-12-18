@@ -26,6 +26,57 @@ final class BubblePanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    // MARK: held off screen during background control (#363)
+
+    private(set) var hold = BubbleHold()
+
+    /// Background control began: order the bubble out and keep it out until `releaseControlHold`.
+    func holdForControl() {
+        guard !hold.isHeld else { return }
+        let wasVisible = isVisible
+        if hold.begin(visible: wasVisible) { super.orderOut(nil) }
+        Log.info("bubble: held out for background control (was \(wasVisible ? "on screen" : "off screen"))")
+    }
+
+    /// Background control ended, on any path: bring the bubble back if it was on screen before or something asked for
+    /// it meanwhile. It comes back without taking the keyboard from what the person is doing.
+    /// Always tells the state, so a hold the person ended stays ended only until here.
+    func releaseControlHold() {
+        let wasHeld = hold.isHeld
+        let show = hold.end()
+        guard wasHeld else { return }
+        if show { super.orderFrontRegardless() }
+        Log.info("bubble: control hold released (\(show ? "shown" : "stays hidden"))")
+    }
+
+    /// Menu Show or Chat during background control: the person wants the bubble now, so the hold ends for the rest of
+    /// this run. Replies, notices and the pen are not this; they stay kept until control ends.
+    func endControlHoldForUser() {
+        guard hold.endForUser() else { return }
+        Log.info("bubble: hold ended by user request")
+    }
+
+    /// A hide during the hold sticks: the bubble does not come back when control ends.
+    override func orderOut(_ sender: Any?) {
+        hold.requestHide()
+        super.orderOut(sender)
+    }
+
+    override func orderFrontRegardless() {
+        guard hold.requestShow() else { Log.info("bubble: show kept for after background control"); return }
+        super.orderFrontRegardless()
+    }
+
+    override func orderFront(_ sender: Any?) {
+        guard hold.requestShow() else { Log.info("bubble: show kept for after background control"); return }
+        super.orderFront(sender)
+    }
+
+    override func makeKeyAndOrderFront(_ sender: Any?) {
+        guard hold.requestShow() else { Log.info("bubble: show kept for after background control"); return }
+        super.makeKeyAndOrderFront(sender)
+    }
+
     /// Resize keeping the top-left corner where it is (used by the corner grip).
     func resizeKeepingTopLeft(to size: NSSize) {
         var f = frame

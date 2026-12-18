@@ -84,6 +84,9 @@ final class ComputerController {
     /// Presentation adopts the request only when it attempts work, independently of native resource setup.
     var onBackgroundTaskBegin: (() -> Void)?
     var onEnd: (() -> Void)?
+    /// #363: holds the bubble off screen for the whole background run (true) and lets it go in `end` on every path
+    /// (false). Set once by the app; nil headless.
+    var holdBubble: ((Bool) -> Void)?
     /// The background lane borrows the real mouse for a moment: true when entering the grant, false when leaving.
     var onGrant: ((Bool) -> Void)?
     /// Pack-declared irreversible controls and warning stickers for the current scene (set by the app per turn).
@@ -322,6 +325,7 @@ final class ComputerController {
             l.preciseClicks = true
             Task { _ = await SkyLightClick.shared.prepare(flagOn: true) }
         }
+        holdBubble?(true)
         onBegin?()
         Log.info("control: began background on \(target.appName) “\(target.title.prefix(60))” \(Int(target.frameCG.width))x\(Int(target.frameCG.height))pt \(target.toolkit.rawValue)\(target.sharedWithHuman ? " shared-with-human" : "")")
     }
@@ -434,6 +438,7 @@ final class ComputerController {
         actionApproval.cancel()
         let wasActive = active
         active = false
+        holdBubble?(false)
         awake?.end(); awake = nil
         grantRevoked = false; pendingGrantNotice = nil
         if let t = ladder?.target, SkyLightClick.shared.recordOutstanding { SkyLightClick.shared.abortRecord(target: t) }
