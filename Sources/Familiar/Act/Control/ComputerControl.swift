@@ -203,6 +203,17 @@ final class ComputerController {
         return .text(IrreversibleGuard.foregroundRefusalMessage(why), isError: true)
     }
 
+    /// #357: on the mouse loan, the refusal for a click at this point (CG coordinates); nil when it may be posted (or no loan).
+    private func clickRefusal(at p: CGPoint) -> ToolResult? {
+        guard grantActive else { return nil }
+        guard let why = IrreversibleGuard.foregroundClickRefusal(readPointPress(p), asksFirst: asksFirst,
+                                                                declared: ladder?.declaredIrreversible ?? declaredIrreversible,
+                                                                warningNoteLabels: ladder?.warningNoteLabels ?? warningNoteLabels)
+        else { return nil }
+        noteRefusal(TaskHandback.refusal(forbidden: why))
+        return .text(IrreversibleGuard.foregroundRefusalMessage(why), isError: true)
+    }
+
     init() {}
 
     /// An already prepared, in-memory background session. Native monitors, windows,
@@ -729,6 +740,7 @@ final class ComputerController {
             caption("\(name.replacingOccurrences(of: "_", with: " ").capitalized) at \(x), \(y)")
             await glide(to: p)
             if interrupted { return .text("Stopped.", isError: true) }
+            if let refused = clickRefusal(at: p) { return refused }   // read where it lands, just before the button
             let flags = Self.flags(input["text"] as? String)
             switch name {
             case "right_click": click(p, button: .right, down: .rightMouseDown, up: .rightMouseUp, count: 1, flags: flags)
@@ -749,6 +761,7 @@ final class ComputerController {
             caption("Dragging")
             await glide(to: a)
             if interrupted { return .text("Stopped.", isError: true) }
+            if let refused = clickRefusal(at: a) { return refused }
             post(mouse(.leftMouseDown, a, .left, flags: Self.flags(input["text"] as? String)))
             await sleep(0.08)
             await glide(to: b, dragging: true)
@@ -757,6 +770,7 @@ final class ComputerController {
             return interrupted ? .text("Stopped.", isError: true) : .text("OK")
         case "left_mouse_down":
             guard let p = currentCG() else { return .text("No cursor.", isError: true) }
+            if let refused = clickRefusal(at: p) { return refused }
             post(mouse(.leftMouseDown, p, .left)); return .text("OK")
         case "left_mouse_up":
             guard let p = currentCG() else { return .text("No cursor.", isError: true) }

@@ -99,6 +99,35 @@ struct MouseLoanClickGuardTests {
         #expect(fixture.buttonEvents == [.leftMouseDown, .leftMouseUp])
     }
 
+    // MARK: smooth mode (asksFirst off): as a background press, only the never-do rules refuse
+
+    @Test
+    func inSmoothModeASendClickGoesAsABackgroundPressWould() async {
+        let fixture = Fixture(Self.send)
+        fixture.control.asksFirst = false
+        let result = await fixture.control.perform("left_click", ["coordinate": [100, 100]])
+        #expect(!result.isError)
+        #expect(fixture.buttonEvents == [.leftMouseDown, .leftMouseUp])
+    }
+
+    @Test(arguments: [close, quitItem, IrreversibleGuard.PointPress.unreadable])
+    func inSmoothModeWindowControlsMenusAndUnreadablePointsStayRefused(_ at: IrreversibleGuard.PointPress) async {
+        let fixture = Fixture(at)
+        fixture.control.asksFirst = false
+        let result = await fixture.control.perform("left_click", ["coordinate": [100, 100]])
+        #expect(result.isError)
+        #expect(fixture.buttonEvents.isEmpty)
+    }
+
+    @Test
+    func aPackDeclaredLabelAsksAsInTheBackground() async {
+        let fixture = Fixture(.control(E(role: "AXButton", title: "Archive all"), inSheet: false, inner: nil))
+        fixture.ladder.declaredIrreversible = ["Archive all"]
+        let result = await fixture.control.perform("left_click", ["coordinate": [100, 100]])
+        #expect(result.isError)
+        #expect(fixture.buttonEvents.isEmpty)
+    }
+
     // MARK: scope: no loan, no gate (Quill (a))
 
     @Test
@@ -123,18 +152,28 @@ struct MouseLoanClickGuardTests {
 
     @Test
     func pureSeamMatchesTheBackgroundPressRules() {
-        #expect(IrreversibleGuard.foregroundClickRefusal(.nothing) == nil)
-        #expect(IrreversibleGuard.foregroundClickRefusal(Self.bold) == nil)
-        #expect(IrreversibleGuard.foregroundClickRefusal(.unreadable) == IrreversibleGuard.unreadablePointReason)
-        #expect(IrreversibleGuard.foregroundClickRefusal(Self.close) == "window controls (AXCloseButton)")
-        #expect(IrreversibleGuard.foregroundClickRefusal(Self.quitItem) == "menus (AXMenuItem)")
-        #expect(IrreversibleGuard.foregroundClickRefusal(Self.send)?.contains("Send") == true)
-        #expect(IrreversibleGuard.foregroundClickRefusal(Self.unnamedSend)?.contains("Send") == true)
-        #expect(IrreversibleGuard.foregroundClickRefusal(Self.sheetDefault) != nil)
+        #expect(IrreversibleGuard.foregroundClickRefusal(.nothing, asksFirst: true) == nil)
+        #expect(IrreversibleGuard.foregroundClickRefusal(Self.bold, asksFirst: true) == nil)
+        #expect(IrreversibleGuard.foregroundClickRefusal(.unreadable, asksFirst: true) == IrreversibleGuard.unreadablePointReason)
+        #expect(IrreversibleGuard.foregroundClickRefusal(Self.close, asksFirst: true) == "window controls (AXCloseButton)")
+        #expect(IrreversibleGuard.foregroundClickRefusal(Self.quitItem, asksFirst: true) == "menus (AXMenuItem)")
+        #expect(IrreversibleGuard.foregroundClickRefusal(Self.send, asksFirst: true)?.contains("Send") == true)
+        #expect(IrreversibleGuard.foregroundClickRefusal(Self.unnamedSend, asksFirst: true)?.contains("Send") == true)
+        #expect(IrreversibleGuard.foregroundClickRefusal(Self.sheetDefault, asksFirst: true) != nil)
         // A default button outside a sheet doesn't ask in the background either.
         let plainDefault = IrreversibleGuard.PointPress.control(E(role: "AXButton", title: "OK", isDefaultButton: true),
                                                                inSheet: false, inner: nil)
-        #expect(IrreversibleGuard.foregroundClickRefusal(plainDefault) == nil)
+        #expect(IrreversibleGuard.foregroundClickRefusal(plainDefault, asksFirst: true) == nil)
+        // Smooth mode: confirm-class presses go, the never-do ones and an unreadable point don't.
+        #expect(IrreversibleGuard.foregroundClickRefusal(Self.send, asksFirst: false) == nil)
+        #expect(IrreversibleGuard.foregroundClickRefusal(Self.sheetDefault, asksFirst: false) == nil)
+        #expect(IrreversibleGuard.foregroundClickRefusal(Self.close, asksFirst: false) == "window controls (AXCloseButton)")
+        #expect(IrreversibleGuard.foregroundClickRefusal(.unreadable, asksFirst: false) == IrreversibleGuard.unreadablePointReason)
+        // An inner label is checked too: a forbidden control is refused even when its text child is harmless.
+        let closeWithText = IrreversibleGuard.PointPress.control(E(role: "AXButton", subrole: "AXCloseButton"), inSheet: false,
+                                                                inner: E(role: "AXStaticText", value: "x"))
+        #expect(IrreversibleGuard.foregroundClickRefusal(closeWithText, asksFirst: false) == "window controls (AXCloseButton)")
+        #expect(IrreversibleGuard.foregroundClickRefusal(Self.bold, asksFirst: true, declared: ["Bold"])?.contains("Bold") == true)
     }
 
     @MainActor

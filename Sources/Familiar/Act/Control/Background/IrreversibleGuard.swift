@@ -270,11 +270,25 @@ enum IrreversibleGuard {
     /// Why the point can't be read, as the session logs and counts it.
     static let unreadablePointReason = "the control under the click can't be read"
 
-    /// Pure. Why a click is refused on the mouse loan, or nil when it may be posted: the background lane's press rules
-    /// (window controls, menus, confirm words, a sheet's default button). A press that would ask in the background is
-    /// refused here, as nobody approves a click on the loan.
-    static func foregroundClickRefusal(_ at: PointPress) -> String? {
-        nil
+    /// Pure. Why a click is refused on the mouse loan, or nil when it may be posted, by the background lane's press
+    /// rules: window controls and menus never; a press that would ask there (confirm words, a sheet's default button)
+    /// is refused while `asksFirst` is on, as the loan has no approval screen, and goes ahead when it is off, as a
+    /// background press does in smooth mode.
+    static func foregroundClickRefusal(_ at: PointPress, asksFirst: Bool, declared: [String] = [],
+                                       warningNoteLabels: [String] = []) -> String? {
+        switch at {
+        case .nothing: return nil
+        case .unreadable: return unreadablePointReason
+        case .control(let el, let inSheet, let inner):
+            for info in [el] + (inner.map { [$0] } ?? []) {
+                switch classifyPress(info, inSheet: inSheet, declared: declared, warningNoteLabels: warningNoteLabels) {
+                case .safe: continue
+                case .forbidden(let why): return why
+                case .confirm(let label): if asksFirst { return "“\(label)” needs the user's approval" }
+                }
+            }
+            return nil
+        }
     }
 
     /// What the model reads after a refusal on the mouse loan.
