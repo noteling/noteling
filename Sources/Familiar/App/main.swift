@@ -46,6 +46,13 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--session"] {
     print(HeadlessRead.json(HeadlessRead.Report(ok: false, exit: HeadlessRead.Exit.usage.rawValue,
                                                 error: "--session takes no other arguments: each command comes on stdin.")))
     exit(HeadlessRead.Exit.usage.rawValue)
+} else if CommandLine.arguments.contains("--scroll-to-visible") {
+    Task.detached {
+        let report = HeadlessScroll.live(Array(CommandLine.arguments.dropFirst()))
+        print(report.json)
+        exit(report.exit)
+    }
+    RunLoop.main.run()
 } else if CommandLine.arguments.contains("--record-synthetic") {
     Task { @MainActor in
         await runRecordSynthetic()

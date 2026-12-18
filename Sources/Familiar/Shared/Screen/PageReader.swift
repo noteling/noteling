@@ -134,6 +134,8 @@ enum PageWalk {
         var seconds: TimeInterval = 1.5
         /// How many of the browser's own controls to look through for the page itself.
         var chrome = 800
+        /// Only for --scroll-to-visible. Retries overwrite the same indices from zero.
+        var capture: ((Int, AXUIElement) -> Void)? = nil
     }
 
     struct Result {
@@ -259,6 +261,9 @@ enum PageWalk {
                 truncated = true
             } else if !(inAtomic && role == "AXStaticText"),
                       let element = element(node, role: role, document: document, visibleArea: visibleArea, hint: hint) {
+                if let capture = budget.capture, let ax = node as? AXPageNode {
+                    capture(elements.count, ax.element)
+                }
                 elements.append(element)
                 if role == "AXStaticText" { hint = element.label }
                 if atomic.contains(role) {
