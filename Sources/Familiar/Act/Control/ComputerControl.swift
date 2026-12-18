@@ -127,6 +127,10 @@ final class ComputerController {
     private var watch: TargetWatch?
     private var warmUp: (target: TargetWindow, state: TargetWindow.AXWarmUp)?
     private var warmingPIDs: Set<pid_t> = []             // apps with a warm-up still in flight
+    /// Seam for tests: the warm-up's AX work. Nil uses `TargetWindow.probeAccessibility`.
+    var probeWarmUp: ((TargetWindow) async -> (warm: TargetWindow.AXWarmUp, degraded: Bool))?
+    /// The longest an AX-reading tool waits for a warm-up still in flight: the warm-up's own wait plus a margin.
+    var warmUpWaitCap: TimeInterval = TargetWindow.webAreaWait + 1
     private var userApp: NSRunningApplication?         // the app the human was in when the job started
     private var expectingActivation = false             // we are raising the target on purpose (peek click)
     private var actionRunning = false
@@ -339,13 +343,15 @@ final class ComputerController {
 
     /// Warm up the ladder's current target's app once, off the action path. The result is kept only if the task is
     /// still on that app when it finishes (WarmUpSwitch.keepFinished); otherwise it is restored at once.
-    private func startWarmUp(_ l: ActionLadder) {
+    func startWarmUp(_ l: ActionLadder) {
         let pid = l.target.pid
         warmingPIDs.insert(pid)
         Task { [weak self, weak l] in
             guard let self, let l, self.ladder === l else { self?.warmingPIDs.remove(pid); return }
             var t = l.target
-            let w = await t.warmUpAccessibility()
+            let (w, degraded): (TargetWindow.AXWarmUp, Bool)
+            if let probe = self.probeWarmUp { (w, degraded) = await probe(t) } else { (w, degraded) = await t.probeAccessibility() }
+            t.axDegraded = degraded
             self.warmingPIDs.remove(pid)
             guard self.active, !self.stopped, self.ladder === l,
                   WarmUpSwitch.keepFinished(warmedPID: t.pid, warmedWindow: t.cgWindowID,
@@ -357,6 +363,19 @@ final class ComputerController {
             l.target.axDegraded = t.axDegraded
             if t.axDegraded { Log.info("control: \(t.appName) exposes no web accessibility tree; coordinates only") }
         }
+    }
+
+    /// #326: the tools that read the target's AX tree (find_on_screen, click_element, do_steps) wait for its app's
+    /// warm-up while it is still in flight, up to `warmUpWaitCap`; in the a-runs the first search ran ~50 ms after
+    /// the warm-up began and found nothing. Past the cap they go on with whatever tree there is.
+    private func awaitWarmUp() async {
+        guard let pid = ladder?.target.pid, warmingPIDs.contains(pid) else { return }
+        let started = Date()
+        while warmingPIDs.contains(pid), Date().timeIntervalSince(started) < warmUpWaitCap, !stopped, !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let ms = Int(Date().timeIntervalSince(started) * 1000)
+        Log.info("control: waited \(ms) ms for the AX warm-up\(warmingPIDs.contains(pid) ? "; still running, going on" : "")")
     }
 
     /// Conflict monitor and window watch for one target; also used when the model switches target mid-job.
@@ -978,6 +997,8 @@ final class ComputerController {
         guard let ladder else { return .text("No target window.", isError: true) }
         guard let id = (input["id"] as? NSNumber)?.intValue else { return .text("Missing id.", isError: true) }
         beginBackgroundTaskIfNeeded(for: "click_element")
+        await awaitWarmUp()
+        if stopped { return .text("Stopped.", isError: true) }
         actionRunning = true
         defer { actionRunning = false }
         let r = await ladder.clickElement(id: id)
@@ -995,6 +1016,8 @@ final class ComputerController {
         guard let ladder else { return .text("No target window.", isError: true) }
         guard let steps = input["steps"] as? [[String: Any]] else { return .text("Missing steps.", isError: true) }
         beginBackgroundTaskIfNeeded(for: "do_steps")
+        await awaitWarmUp()
+        if stopped { return .text("Stopped.", isError: true) }
         actionRunning = true
         defer { actionRunning = false }
         let r = await ladder.doSteps(steps)
@@ -1002,28 +1025,30 @@ final class ComputerController {
     }
 
     /// find_on_screen input: `queries` (background lane, 1-6) or the single `query`, whose result is unchanged.
-    func find(_ input: [String: Any]) -> ToolResult {
+    func find(_ input: [String: Any]) async -> ToolResult {
         if let queries = input["queries"] as? [String] {
             guard lane == .background, !grantActive else {
-                return queries.count == 1 ? find(queries[0]) : .text("Several queries work in the background lane; search one at a time here.", isError: true)
+                return queries.count == 1 ? await find(queries[0]) : .text("Several queries work in the background lane; search one at a time here.", isError: true)
             }
             if target == nil, !active { return .text("No target window. Call target_window to list the windows and pick one.", isError: true) }
             if !active { begin() }
             guard let ladder else { return .text("No target window.", isError: true) }
             beginBackgroundTaskIfNeeded(for: "find_on_screen")
-            return ladder.find(queries: queries)
+            await awaitWarmUp()
+            return stopped ? .text("Stopped.", isError: true) : ladder.find(queries: queries)
         }
-        return find(input["query"] as? String ?? "")
+        return await find(input["query"] as? String ?? "")
     }
 
     /// Accessibility search of the working window; centers reported in screenshot pixels.
-    func find(_ query: String) -> ToolResult {
+    func find(_ query: String) async -> ToolResult {
         if lane == .background, !grantActive {
             if target == nil, !active { return .text("No target window. Call target_window to list the windows and pick one.", isError: true) }
             if !active { begin() }
             guard let ladder else { return .text("No target window.", isError: true) }
             beginBackgroundTaskIfNeeded(for: "find_on_screen")
-            return ladder.find(query)
+            await awaitWarmUp()
+            return stopped ? .text("Stopped.", isError: true) : ladder.find(query)
         }
         if !active { begin() }
         let q = query.lowercased()
