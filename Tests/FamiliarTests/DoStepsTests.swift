@@ -83,18 +83,109 @@ struct DoStepsTests {
 
     // MARK: the guard applies per step
 
+    // A confirm-class press in a batch goes through the same approval as click_element (#381, Quill event-77ccc040):
+    // smooth presses without asking, ask-first asks with the same screen and stops only on a decline or cancel.
+
     @Test
-    func aConfirmClassPressStopsBeforePressingAndNeverAsks() async {
+    func smoothModeRunsABatchWithAGuardedPressToTheEndWithoutAsking() async {
         let f = Fixture(ids: 3)
         f.labels[2] = "Send"
+        let (control, feed) = f.controlled(asksFirst: false)
+        defer { control.end() }
+
+        let result = await f.ladder.doSteps([["press": 1], ["press": 2], ["press": 3]])
+
+        #expect(f.pressed == [1, 2, 3])
+        #expect(feed.approvalRequestID == nil && feed.onGoAhead == nil)   // nothing was asked
+        #expect(!result.isError)
+        #expect(f.logged == ["bg: do_steps n=3 ran=3 end=done"])
+    }
+
+    @Test
+    func askFirstAsksOnceAndADeclineStopsTheBatchWithNothingPressed() async {
+        let f = Fixture(ids: 3)
+        f.labels[2] = "Send"
+        f.labels[3] = "Delete"
+        let (control, feed) = f.controlled(asksFirst: true)
+        defer { control.end() }
+
+        let batch = Task { await f.ladder.doSteps([["press": 1], ["press": 2], ["press": 3]]) }
+        for _ in 0..<400 where feed.onNotNow == nil { await Task.yield() }
+        #expect(feed.onNotNow != nil)        // asked, with the task screen's own buttons
+        #expect(f.pressed == [1])            // and nothing guarded was pressed while asking
+        feed.onNotNow?()
+        let result = await batch.value
+
+        #expect(f.pressed == [1])
+        #expect(feed.approvalRequestID == nil)   // step 3 was never asked: the batch ended at the decline
+        #expect(result.isError)
+        #expect(f.text(result).contains("declined"))
+        #expect(f.text(result).contains("not run"))
+        #expect(f.logged == ["bg: do_steps n=3 ran=2 end=refused at=press"])
+    }
+
+    @Test
+    func askFirstApprovedPressesOnceAndTheBatchGoesOn() async {
+        let f = Fixture(ids: 3)
+        f.labels[2] = "Send"
+        let (control, feed) = f.controlled(asksFirst: true)
+        defer { control.end() }
+
+        let batch = Task { await f.ladder.doSteps([["press": 1], ["press": 2], ["press": 3]]) }
+        for _ in 0..<400 where feed.onGoAhead == nil { await Task.yield() }
+        #expect(f.pressed == [1])
+        feed.onGoAhead?()
+        let result = await batch.value
+
+        #expect(f.pressed == [1, 2, 3])
+        #expect(!result.isError)
+        #expect(f.logged == ["bg: do_steps n=3 ran=3 end=done"])
+    }
+
+    @Test(arguments: [false, true])
+    func aForbiddenPressIsStillRefusedInEitherMode(asksFirst: Bool) async {
+        let f = Fixture(ids: 3)
+        f.roles[2] = "AXMenuItem"
+        let (control, feed) = f.controlled(asksFirst: asksFirst)
+        defer { control.end() }
 
         let result = await f.ladder.doSteps([["press": 1], ["press": 2], ["press": 3]])
 
         #expect(f.pressed == [1])
-        #expect(f.approvals == 0)
-        #expect(f.refusals.isEmpty)     // not a refusal: the model may press it alone with click_element, which asks
+        #expect(feed.onGoAhead == nil)       // never offered for approval
+        #expect(result.isError)
+        #expect(f.logged == ["bg: do_steps n=3 ran=2 end=refused at=press"])
+    }
+
+    // A key that changes nothing is often harmless (End with the caret already at the end): note it and go on.
+    // A press or a typing that changes nothing is a real failure and still stops (#381).
+
+    @Test
+    func aKeyThatChangesNothingIsNotedAndTheBatchGoesOn() async {
+        let f = Fixture(ids: 2)
+        f.verdicts = [.noEffect("nothing changed"), .confirmed("changed")]
+
+        let result = await f.ladder.doSteps([["key": "End"], ["press": 1], ["press": 2]])
+
+        #expect(f.pressed == [1, 2])
         #expect(!result.isError)
-        #expect(f.text(result).contains("click_element"))
+        #expect(f.text(result).contains("key End changed nothing, carried on"))
+        #expect(!f.text(result).contains("not run"))
+        #expect(f.logged == ["bg: do_steps n=3 ran=3 end=done"])
+    }
+
+    @Test
+    func aTypeStepThatChangesNothingStillStopsTheBatch() async {
+        let f = Fixture(ids: 2)
+        f.roles[1] = "AXTextField"
+        f.focusedID = 1
+        f.verdicts = [.confirmed("focused"), .noEffect("keys did not take"), .noEffect("value did not take")]   // both typing rungs
+
+        let result = await f.ladder.doSteps([["type": "Ada Field", "into": 1], ["press": 2]])
+
+        #expect(f.pressed.isEmpty)
+        #expect(f.text(result).contains("not run"))
+        #expect(f.logged == ["bg: do_steps n=2 ran=1 end=stop:no_effect at=type"])
     }
 
     @Test
@@ -219,7 +310,8 @@ struct DoStepsTests {
 
         let h = Fixture(ids: 3)
         h.labels[2] = "Send"
-        #expect(await logLine(h, [["press": 1], ["press": 2]]) == "bg: do_steps n=2 ran=2 end=stop:needs_approval at=press")
+        h.approvalAnswer = .denied
+        #expect(await logLine(h, [["press": 1], ["press": 2]]) == "bg: do_steps n=2 ran=2 end=refused at=press")
 
         let k = Fixture(ids: 2)
         #expect(await logLine(k, [["type": "Ada Field", "into": 1], ["press": 2]]) == "bg: do_steps n=2 ran=1 end=stop:not_text at=type")
@@ -392,6 +484,7 @@ struct DoStepsTests {
         var labels: [Int: String] = [:]
         var roles: [Int: String] = [:]
         var approvals = 0
+        var approvalAnswer: BackgroundActionApproval.Decision = .approved
         var refusals: [String] = []
         var clearAnswers: [Bool] = []
         var clearCalls = 0
@@ -440,8 +533,9 @@ struct DoStepsTests {
             }
             ladder.requestApproval = { [unowned self] _ in
                 approvals += 1
-                return .approved
+                return approvalAnswer
             }
+            ladder.approvalBindingOverride = { _ in true }
             ladder.onRefused = { [unowned self] in refusals.append($0) }
             ladder.makeMainForTyping = { _ in true }
             ladder.captureTypingState = { _ in AXSnapshot() }
@@ -453,6 +547,15 @@ struct DoStepsTests {
             }
             ladder.isStopped = { [unowned self] in stopped }
             ladder.logBatch = { [unowned self] in logged.append($0) }
+        }
+
+        /// The app's own approval path: a controller wires the ladder's requestApproval, smooth or asking first.
+        func controlled(asksFirst: Bool) -> (ComputerController, PeekFeed) {
+            let feed = PeekFeed()
+            let control = ComputerController(backgroundSession: ladder, mouseGranted: false)
+            control.peek = feed
+            control.asksFirst = asksFirst
+            return (control, feed)
         }
 
         func text(_ result: ToolResult) -> String {

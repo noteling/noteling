@@ -232,6 +232,21 @@ final class ComputerController {
             guard let self, let backgroundSession else { return true }
             return !self.active || self.stopped || self.ladder !== backgroundSession
         }
+        wireApproval(backgroundSession)
+    }
+
+    /// The one approval path for a guarded press, single step or do_steps: asking first off presses without asking,
+    /// on asks in the task screen.
+    private func wireApproval(_ l: ActionLadder) {
+        l.requestApproval = { [weak self, weak l] label in
+            guard let self, let l, self.active, !self.stopped, self.ladder === l else { return .cancelled }
+            if !self.asksFirst {
+                self.caption("Pressing “\(label)”")
+                Log.info("control: pressed guarded “\(label)” without asking (smooth)")
+                return .approved
+            }
+            return await self.actionApproval.request(label: label, on: self.peek)
+        }
     }
 
     // MARK: session
@@ -289,15 +304,7 @@ final class ComputerController {
         l.pressRefusal = pressRefusal
         l.onRefused = { [weak self] line in self?.noteRefusal(line) }
         l.asksFirst = asksFirst
-        l.requestApproval = { [weak self, weak l] label in
-            guard let self, let l, self.active, !self.stopped, self.ladder === l else { return .cancelled }
-            if !self.asksFirst {
-                self.caption("Pressing “\(label)”")
-                Log.info("control: pressed guarded “\(label)” without asking (smooth)")
-                return .approved
-            }
-            return await self.actionApproval.request(label: label, on: self.peek)
-        }
+        wireApproval(l)
         if ghostEnabled {
             let g = GhostCursorPanel(hideFromScreenShare: hideFromScreenShare)
             g.attach(targetFrameCG: target.frameCG)

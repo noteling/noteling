@@ -78,6 +78,9 @@ final class ActionLadder {
     /// Tests plant find_on_screen result lines (query, firstID, limit); the walk itself needs a live Accessibility tree.
     var collectOverride: ((String, Int, Int) -> [String])?
     var finalLook: (() async -> ToolResult)?
+    /// Tests stand in for the live checks that bind an approval to the exact control (frame, window, press action);
+    /// planted elements have no Accessibility tree. Nil in the app.
+    var approvalBindingOverride: ((AXUIElement) -> Bool)?
     /// Where do_steps writes its one line per batch (kinds and counts only); tests capture it.
     var logBatch: (String) -> Void = { Log.info($0) }
 
@@ -765,8 +768,15 @@ final class ActionLadder {
             guard let requestApproval else {
                 return (.text("Not pressed: “\(label)” needs approval in the background task screen, which is unavailable in this session.", isError: true), nil)
             }
-            guard let frame = axFrame(el), elementBelongsToTarget(el), axActions(el).contains(kAXPressAction) else {
-                return (staleApproval, nil)
+            let frame: CGRect
+            if let approvalBindingOverride {
+                guard approvalBindingOverride(el) else { return (staleApproval, nil) }
+                frame = axFrame(el) ?? .zero
+            } else {
+                guard let f = axFrame(el), elementBelongsToTarget(el), axActions(el).contains(kAXPressAction) else {
+                    return (staleApproval, nil)
+                }
+                frame = f
             }
             let approval = PressApproval(pid: target.pid, windowID: target.cgWindowID, window: target.axWindow,
                                          windowTitle: target.title, windowFrame: target.frameCG, elementFrame: frame,
@@ -793,6 +803,7 @@ final class ActionLadder {
     }
 
     private func approvalStillValid(_ approval: PressApproval, element: AXUIElement) -> Bool {
+        if let approvalBindingOverride { return approvalBindingOverride(element) }
         guard target.refresh(), target.pid == approval.pid, target.cgWindowID == approval.windowID,
               CFEqual(target.axWindow, approval.window), target.title == approval.windowTitle,
               target.frameCG == approval.windowFrame, axFrame(element) == approval.elementFrame,
