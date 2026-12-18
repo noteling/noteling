@@ -303,14 +303,16 @@ final class ActionLadder {
         }
     }
 
-    /// One step's end inside a batch: go on only after a verified step. A stop carries its kind for the log line.
-    private enum StepEnd { case verified, stop(String, kind: String), refused(String), stopped }
+    /// One step's end inside a batch: go on only after a verified step, or a key that changed nothing (carriedOn,
+    /// noted in the step's line). A stop carries its kind for the log line.
+    private enum StepEnd { case verified, carriedOn(String), stop(String, kind: String), refused(String), stopped }
 
     /// do_steps: 1-6 press / type-into / key steps by #id from the latest find. Every id is checked before step 1.
     /// Steps run in order with the single-step rungs and verifier; the batch stops at the first step that isn't
-    /// verified. The guard runs per step: forbidden stops with the usual refusal, and a confirm-class press stops
-    /// before pressing without asking (the model presses it alone with click_element, which asks). The person's
-    /// input is waited for before every step. Exactly one look is taken at the end, finished or stopped.
+    /// verified, except that a key with no visible effect is noted and the batch goes on (#381). The guard runs per
+    /// step like click_element: forbidden stops with the usual refusal, and a confirm-class press goes through the
+    /// same approval (pressed when asking first is off, asked for when on; a decline or cancel stops the batch).
+    /// The person's input is waited for before every step. Exactly one look is taken at the end, finished or stopped.
     func doSteps(_ steps: [[String: Any]]) async -> ToolResult {
         let rejected = { [logBatch] in logBatch("bg: do_steps n=\(steps.count) ran=0 end=rejected") }
         guard (1...Self.maxSteps).contains(steps.count) else {
@@ -344,6 +346,7 @@ final class ActionLadder {
             let end = await runBatchStep(step)
             switch end {
             case .verified: lines.append("\(n). done (\(describe(step)))"); continue
+            case .carriedOn(let note): lines.append("\(n). \(note)"); continue
             case .stop(let why, let kind): lines.append("\(n). stopped: \(why)"); endKind = "stop:\(kind) at=\(step.kind)"
             case .refused(let why): lines.append("\(n). not done: \(why)"); isError = true; endKind = "refused at=\(step.kind)"
             case .stopped: lines.append("\(n). Stopped."); isError = true; endKind = "stopped at=\(step.kind)"
@@ -393,11 +396,8 @@ final class ActionLadder {
             peek?.step = step
             let info = readPressInfo?(el) ?? axInfo(el)
             if let reason = pressRefusal?(info) { return .refused(reason) }
-            switch IrreversibleGuard.classifyPress(info, inSheet: isInSheet(el), declared: declaredIrreversible, warningNoteLabels: warningNoteLabels) {
-            case .confirm(let label):
-                return .stop("“\(label)” needs the user's approval, so it was not pressed; press it alone with click_element #\(id), which asks", kind: "needs_approval")
-            case .forbidden, .safe: break   // forbidden: press() refuses it with the usual words and onRefused
-            }
+            // press() runs the guard: forbidden is refused, a confirm-class press goes through requestApproval exactly
+            // as click_element's does, and a decline, cancel or timeout comes back as a refusal that ends the batch.
             caption("Pressing “\(plainName(info))”")
             if let frame = axFrame(el) { updateGhost(at: CGPoint(x: frame.midX, y: frame.midY)) }
             let r = await press(el, info: info, then: { nil }, verdict: record)
@@ -413,6 +413,8 @@ final class ActionLadder {
             return end(r)
         case .key(let combo):
             let r = await key(combo, times: 1, hold: nil, verdict: record)
+            // A key often has nothing to change (End with the caret already at the end): say so and go on.
+            if case .noEffect? = verdict, !isStopped(), !Task.isCancelled { return .carriedOn("key \(combo) changed nothing, carried on") }
             return end(r)
         }
     }
