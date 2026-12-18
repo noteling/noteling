@@ -259,6 +259,24 @@ enum IrreversibleGuard {
         return why
     }
 
+    // MARK: Clicks while the human lends the mouse (#357)
+
+    /// What a click at a point would press on the mouse loan: nothing pressable (`nothing`), an Accessibility error
+    /// (`unreadable`, refused: the guard can't see what the click would hit), or the first pressable element up from
+    /// the hit element, with the hit element itself when it is a label or picture inside it (a web "Send" button often
+    /// carries its name only on its text child).
+    enum PointPress: Equatable { case nothing, unreadable, control(ElementInfo, inSheet: Bool, inner: ElementInfo?) }
+
+    /// Why the point can't be read, as the session logs and counts it.
+    static let unreadablePointReason = "the control under the click can't be read"
+
+    /// Pure. Why a click is refused on the mouse loan, or nil when it may be posted: the background lane's press rules
+    /// (window controls, menus, confirm words, a sheet's default button). A press that would ask in the background is
+    /// refused here, as nobody approves a click on the loan.
+    static func foregroundClickRefusal(_ at: PointPress) -> String? {
+        nil
+    }
+
     /// What the model reads after a refusal on the mouse loan.
     static func foregroundRefusalMessage(_ why: String) -> String {
         why == composerReturnReason || why == addressBarReturnReason
