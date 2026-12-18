@@ -43,6 +43,21 @@ struct AskHoldsBrowserTests {
         #expect(f.question?.seen?.pageText?.isEmpty == false)
     }
 
+    /// #388: a page with a sheet over it and no elements is one the question can use (its caller's rule), so a just-held
+    /// browser is read once and not again until `treeWait` is up.
+    @Test func aSheetOnlyPageIsUsedAtOnce() async throws {
+        let log = Log()
+        var sheetOnly = Self.empty
+        sheetOnly.sheet = "Print"
+        let f = Fixture(log: log, pages: [sheetOnly, Self.full])
+        f.assistant.treeWait = 2
+        f.assistant.treeRetry = 0.05
+        defer { f.remove() }
+        try await f.ask()
+        #expect(log.events == ["hold com.google.Chrome", "read", "release \(Self.pid)"])
+        #expect(f.question?.seen?.pageText?.isEmpty == false)
+    }
+
     /// A read that never gets a tree (or times out each time) still lets go, once, and falls back to a picture.
     @Test func aReadThatNeverGetsATreeStillLetsGo() async throws {
         let log = Log()
