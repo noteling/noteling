@@ -102,7 +102,7 @@ struct BubbleControlHoldTests {
 
     @MainActor private func backgroundSession(_ p: BubblePanel) -> ComputerController {
         let c = ComputerController(backgroundSession: ActionLadder(target: target(), maxLongEdge: 800), mouseGranted: false)
-        c.bubble = p
+        c.holdBubble = { [weak p] hold in if hold { p?.holdForControl() } else { p?.releaseControlHold() } }
         p.holdForControl()   // as beginBackground does
         return c
     }
@@ -115,7 +115,7 @@ struct BubbleControlHoldTests {
         c.hudEnabled = false
         c.lane = .background
         c.target = target()
-        c.bubble = p
+        c.holdBubble = { [weak p] hold in if hold { p?.holdForControl() } else { p?.releaseControlHold() } }
         c.begin()
         #expect(c.active)
         #expect(p.hold.isHeld)
@@ -131,7 +131,7 @@ struct BubbleControlHoldTests {
         let c = ComputerController()
         c.hudEnabled = false
         c.lane = .foreground
-        c.bubble = p
+        c.holdBubble = { [weak p] hold in if hold { p?.holdForControl() } else { p?.releaseControlHold() } }
         c.begin()
         defer { c.end() }
         #expect(!p.hold.isHeld)
