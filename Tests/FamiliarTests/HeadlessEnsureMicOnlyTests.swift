@@ -164,8 +164,8 @@ struct HeadlessEnsureMicOnlyTests {
     func aDeadlinePassedAtTheGuardSpendsNothing() {
         let (world, b) = Self.bound()
         var hands = world.hands()
-        let windows = hands.windows
-        hands.windows = { copy in world.clock = world.clock.addingTimeInterval(2.5); return windows(copy) }
+        let windows = hands.anyLayer!   // #368: every window read on these paths
+        hands.anyLayer = { copy in world.clock = world.clock.addingTimeInterval(2.5); return windows(copy) }
         let (code, report, _) = G.run(hands, Self.micOnly("muted", baseline: b))
         #expect(code == Self.refused && report.reason == "deadline_before_press")
         #expect(world.pressed.isEmpty && world.spent.isEmpty)
@@ -175,8 +175,8 @@ struct HeadlessEnsureMicOnlyTests {
     func aDeadlinePassedJustBeforeThePressIsRefusedByName() {
         let (world, b) = Self.bound()
         var hands = world.hands()
-        let windows = hands.windows
-        hands.windows = { copy in world.clock = world.clock.addingTimeInterval(1.5); return windows(copy) }
+        let windows = hands.anyLayer!   // #368: every window read on these paths
+        hands.anyLayer = { copy in world.clock = world.clock.addingTimeInterval(1.5); return windows(copy) }
         let (code, report, _) = G.run(hands, Self.micOnly("muted", baseline: b))
         #expect(code == Self.refused && report.reason == "deadline_before_press")
         #expect(world.pressed.isEmpty)

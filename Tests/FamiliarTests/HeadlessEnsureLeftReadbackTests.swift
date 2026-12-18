@@ -242,7 +242,20 @@ struct HeadlessEnsureLeftReadbackTests {
         world.panels = [Self.popover(81)]
         world.onPress["Leave"] = { w in w.windows = w.windows.map { $0.id == 77 ? Self.unmarked() : $0 } }
         let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        // Since #368 the bind sees that popover too (any layer), as attached to the bound meeting (Quill r1): Leave is
+        // still pressed in the bound window, the old popover's confirm never is, and it blocks exit 0.
         Self.notLeft(code, report)
+        #expect(world.pressed == ["Leave"])
+    }
+
+    @Test func anOldPopoverThatGoesWithTheMeetingIsLeftOnACleanReadback() {
+        // #368 (Quill r1 fixture (a)): the same popover before the press, then Leave closes the meeting and it, helpers gone.
+        let (world, baseline) = T.joined(muted: false)
+        world.helpers = 2
+        world.panels = [Self.popover(81)]
+        world.onPress["Leave"] = { w in w.windows.removeAll { $0.id == 77 }; w.panels = []; w.helpers = 0 }
+        let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
+        #expect(code == 0 && report.ok && report.state_after == "left")
         #expect(world.pressed == ["Leave"])
     }
 
