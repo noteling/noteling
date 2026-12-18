@@ -180,8 +180,8 @@ struct HeadlessEnsureAudioTests {
         let (world, baseline) = Self.notJoined()
         var reads = 0
         var hands = world.hands()
-        let windows = hands.windows
-        hands.windows = { copy in
+        let windows = hands.anyLayer!   // #368: every window read on these paths
+        hands.anyLayer = { copy in
             reads += 1
             // Zoom joins audio on its own after the first read.
             if reads > 1 { world.windows = world.windows.map { $0.id == 77 ? T.window(77, ["Mute audio", "Join Audio", "Leave"]) : $0 } }

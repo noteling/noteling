@@ -84,8 +84,8 @@ struct HeadlessEnsureBoundIdentityTests {
     func exit21DeadlineBeforePressAfterTheBindCarriesTheBoundWindow() {
         let (world, b) = M.bound()
         var hands = world.hands()
-        let windows = hands.windows
-        hands.windows = { copy in world.clock = world.clock.addingTimeInterval(1.5); return windows(copy) }
+        let windows = hands.anyLayer!   // #368: every window read on these paths
+        hands.anyLayer = { copy in world.clock = world.clock.addingTimeInterval(1.5); return windows(copy) }
         let (code, report, _) = G.run(hands, M.micOnly("muted", baseline: b))
         #expect(code == M.refused && report.reason == "deadline_before_press")
         Self.matchesBinding(report, world, b)

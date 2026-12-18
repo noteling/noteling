@@ -242,8 +242,11 @@ struct HeadlessEnsureLeftReadbackTests {
         world.panels = [Self.popover(81)]
         world.onPress["Leave"] = { w in w.windows = w.windows.map { $0.id == 77 ? Self.unmarked() : $0 } }
         let (code, report, _) = T.run(world, T.args("left", baseline: baseline))
-        Self.notLeft(code, report)
-        #expect(world.pressed == ["Leave"])
+        // Since #368 the bind sees that popover too (any layer): a second window with a meeting mark, so the call is
+        // refused before anything is pressed (was: Leave pressed, then no_left_signal). Still never left.
+        #expect(code == HeadlessEnsure.Exit.ambiguous.rawValue && report.reason == "two_meetings")
+        #expect(report.ok == false && report.state_after != "left")
+        #expect(world.pressed.isEmpty)
     }
 
     @Test func clearOnTwoPollsAtLeast300msApartIsLeft() {

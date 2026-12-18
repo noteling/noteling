@@ -107,6 +107,10 @@ struct HeadlessEnsureTests {
                 scan: { copy in
                     HeadlessEnsure.LeftScan(windows: (self.windows + self.panels).filter { $0.pid == copy.pid }, unknown: self.unknown)
                 },
+                // #368: every other path sees the same any-layer view (layer 0 and off it, plus the unknown count).
+                anyLayer: { copy in
+                    HeadlessEnsure.LeftScan(windows: (self.windows + self.panels).filter { $0.pid == copy.pid }, unknown: self.unknown)
+                },
                 profile: profile)
         }
     }
@@ -258,8 +262,8 @@ struct HeadlessEnsureTests {
         let (world, baseline) = Self.joined(muted: false)
         // A slow Accessibility read: each window read takes 1.5 s, so the 2 s deadline passes before the press.
         var hands = world.hands()
-        let windows = hands.windows
-        hands.windows = { copy in world.clock = world.clock.addingTimeInterval(1.5); return windows(copy) }
+        let windows = hands.anyLayer!   // #368: every window read on these paths
+        hands.anyLayer = { copy in world.clock = world.clock.addingTimeInterval(1.5); return windows(copy) }
         var printed = ""
         let code = HeadlessEnsure.run(Self.args("muted", baseline: baseline), hands: hands, stdin: { nil }, print: { printed += $0 })
         #expect(code == HeadlessEnsure.Exit.unknownOutcome.rawValue && printed.contains("\"deadline\""))
@@ -350,8 +354,8 @@ struct HeadlessEnsureTests {
         world.onWait = nil
         var reads = 0
         var hands = world.hands()
-        let windows = hands.windows
-        hands.windows = { copy in
+        let windows = hands.anyLayer!   // #368: every window read on these paths
+        hands.anyLayer = { copy in
             reads += 1
             if reads > 1 { world.windows = [Self.home, Self.meeting(92, muted: false)] }
             return windows(copy)

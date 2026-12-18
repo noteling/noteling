@@ -180,8 +180,8 @@ struct HeadlessEnsureGenericTests {
         let model = Model(); model.answers = ["{\"press\": 2}", "{\"press\": 2}"]
         var h = Self.hands(world, model)
         var pressed = false, readsAfter = 0
-        let windows = h.windows
-        h.windows = { copy in
+        let windows = h.anyLayer!   // #368: every window read on these paths
+        h.anyLayer = { copy in
             if pressed {
                 readsAfter += 1
                 if readsAfter == 2 { world.windows.append(Self.dialog(["Test Microphone", "Got it"])) }
@@ -401,8 +401,8 @@ struct HeadlessEnsureGenericTests {
         let model = Model(); model.answers = ["{\"press\": 1}"]
         h.generic?.ask = model.ask
         var reads = 0
-        let windows = h.windows
-        h.windows = { copy in
+        let windows = h.anyLayer!   // #368: every window read on these paths
+        h.anyLayer = { copy in
             reads += 1
             if reads == 2 { world.windows.removeAll { $0.id == 78 } }   // after recover's own read, before the look
             return windows(copy)
@@ -504,8 +504,8 @@ struct HeadlessEnsureGenericTests {
         world.onPress["Got it"] = { w in w.windows.removeAll { $0.id == 78 }; pressedAt = reads }
         let model = Model(); model.answers = ["{\"press\": 3}", "{\"press\": 3}"]
         var h = Self.hands(world, model)
-        let windows = h.windows
-        h.windows = { copy in
+        let windows = h.anyLayer!   // #368: every window read on these paths
+        h.anyLayer = { copy in
             reads += 1
             if let at = pressedAt, reads == at + 2, !world.windows.contains(where: { $0.id == 79 }) {
                 world.windows.append(T.window(79, ["Test Microphone", "Test Camera", "Okay then"]))

@@ -170,6 +170,16 @@ enum HeadlessEnsure {
         hands.scan?(copy) ?? LeftScan(windows: hands.windows(copy), unknown: 0)
     }
 
+    /// #368: what every other path sees of one copy: each AX window matched on layer 0 as before, else to the one
+    /// window-server window on any layer (a dialog or panel off layer 0), plus the count matched to neither or unread.
+    /// The hands' own when they have one, else the window list with nothing unknown.
+    static func anyLayer(_ hands: Hands, _ copy: Copy) -> LeftScan {
+        hands.anyLayer?(copy) ?? LeftScan(windows: hands.windows(copy), unknown: 0)
+    }
+
+    /// #368: the copy's windows on any layer (`anyLayer`), for reads where the unknown count changes nothing.
+    static func allWindows(_ hands: Hands, _ copy: Copy) -> [Window] { anyLayer(hands, copy).windows }
+
     /// Numbers only for the report: the scan's window layers (sorted) and its unknown count (Quill 12-18 ruling 3).
     static func note(_ scan: LeftScan, in report: inout Report) {
         report.window_layers = scan.windows.map(\.layer).sorted()
@@ -304,6 +314,8 @@ enum HeadlessEnsure {
         /// off layer 0, inferred) plus the count it couldn't match or read. nil: the window list with nothing unknown.
         /// Read only by the `left` readback, so no other path changes.
         var scan: ((Copy) -> LeftScan)? = nil
+        /// #368: every path but the `left` readback: layer 0 first, as before, else any layer; nil: the window list.
+        var anyLayer: ((Copy) -> LeftScan)? = nil
         /// The app profile in use (`--profile zoom`).
         var profile: Profile = .zoom
 
@@ -322,7 +334,8 @@ enum HeadlessEnsure {
             helpers: { LiveZoom.helpers($0) },
             close: { LiveZoom.close($0, $1) },
             generic: .live,
-            scan: { LiveZoom.scan($0) })
+            scan: { LiveZoom.scan($0) },
+            anyLayer: { LiveZoom.anyLayer($0) })
     }
 
     // MARK: - Pure pieces
@@ -502,7 +515,7 @@ enum HeadlessEnsure {
             },
             frontOwner: g.frontOwner,
             turn: EnsureGeneric.modelTurn(goal: goal, look: {
-                let w = pick(hands.windows(copy))
+                let w = pick(allWindows(hands, copy))
                 target = w?.id
                 return w.map(EnsureGeneric.snapshot) ?? EnsureGeneric.Snapshot(controls: [], text: "")
             }, ask: g.ask),
@@ -513,7 +526,11 @@ enum HeadlessEnsure {
                 guard let id = target, let press = hands.press(copy, id, el) else { return .ambiguous }
                 return press() ? .pressed : .failed
             },
-            readback: { readback(hands.windows(copy)) },
+            // #368: an AX window that can't be matched or read never lets the strict reread succeed.
+            readback: {
+                let seen = anyLayer(hands, copy)
+                return seen.unknown > 0 ? .notYet("unknown_windows") : readback(seen.windows)
+            },
             spend: { hands.spend(key) },
             refuse: refuse)
         return EnsureGeneric.run(bound: EnsureGeneric.Owner(pid: copy.pid, bundle: g.bundle(copy)), limits: g.limits, hands: loop)
@@ -665,7 +682,7 @@ enum HeadlessEnsure {
         let copies = hands.copies()
 
         if ask.baseline {
-            let all = copies.flatMap { hands.windows($0) }
+            let all = copies.flatMap { allWindows(hands, $0) }
             if all.contains(where: { isMeeting($0) || isPrompt($0) || isPreflight($0) }) {
                 return fail(Exit.ambiguous.rawValue, "meeting_open")
             }
@@ -746,7 +763,7 @@ enum HeadlessEnsure {
 
         // Bind: which meeting window this call is about, from Noteling's record for B, under the file's lock so two
         // calls can't both make the first bind.
-        var wins = hands.windows(copy)
+        var wins = allWindows(hands, copy)
         var meetings = wins.filter(isMeeting)
         seeing = { seen(copies: copies.count, wins, helpers: helpers(copies, hands)) }
         enum Bound { case window(Window), failed(Int32, String), alreadyLeft(UInt32), unrecognized(Window?), none }
@@ -931,7 +948,7 @@ enum HeadlessEnsure {
         // Continuity, again, just before the press.
         func continuous() -> Window? {
             guard hands.alive(copy), hands.copies() == [copy] else { return nil }
-            wins = hands.windows(copy)
+            wins = allWindows(hands, copy)
             meetings = wins.filter(isMeeting)
             guard meetings.count == 1, let w = meetings.first, w.id == bound.id,
                   identity(w, secret: secret) == identity(bound, secret: secret) else { return nil }
@@ -955,12 +972,12 @@ enum HeadlessEnsure {
             hands.wait(min(0.1, end.timeIntervalSince(hands.now())))
             switch ask.state {
             case .audio, .audio_joined:
-                if let w = hands.windows(copy).first(where: { $0.id == bound.id }), case .joined(let state) = audioState(w) {
+                if let w = allWindows(hands, copy).first(where: { $0.id == bound.id }), case .joined(let state) = audioState(w) {
                     report.ok = true; report.exit = 0; report.audio_state = "joined"; report.state_after = state.rawValue
                     return out()
                 }
             case .muted, .unmuted:
-                if let w = hands.windows(copy).first(where: { $0.id == bound.id }), audio(w) == ask.state {
+                if let w = allWindows(hands, copy).first(where: { $0.id == bound.id }), audio(w) == ask.state {
                     report.ok = true; report.exit = 0; report.state_after = ask.state.rawValue
                     return out()
                 }
@@ -1048,7 +1065,7 @@ enum HeadlessEnsure {
             return report
         }
         let started = hands.now(), end = started.addingTimeInterval(ask.deadline)
-        let windows = copies.map { ($0, hands.windows($0)) }
+        let windows = copies.map { ($0, allWindows(hands, $0)) }
         let read = EnsureBindings.locked(hands.store) { EnsureBindings.read(hands.store, secret: secret) }
         guard let read else { return fail(HeadlessRead.Exit.usage.rawValue, "no_store", "Noteling's ensure binding file can't be locked.") }
         guard case .records(let records) = read else { return fail(Exit.bindingLost.rawValue, "binding_invalid", nil) }
@@ -1058,7 +1075,7 @@ enum HeadlessEnsure {
         func noMeeting() -> Report {
             // Quill 12-17 (#298 r7): finding no meeting is not a readback that one was left; a missed window looks
             // the same. Say what was seen, in counts, and never "left".
-            report.seen = seen(copies: copies.count, copies.flatMap { hands.windows($0) }, helpers: helpers(copies, hands))
+            report.seen = seen(copies: copies.count, copies.flatMap { allWindows(hands, $0) }, helpers: helpers(copies, hands))
             return fail(HeadlessRead.Exit.noWindow.rawValue, "no_meeting", nil)
         }
         guard !found.isEmpty || !dialogs.isEmpty else {
@@ -1138,7 +1155,7 @@ enum HeadlessEnsure {
             guard hands.spend(ask.key) else { return fail(HeadlessClick.Exit.pageChanged.rawValue, "token_used", nil) }
             spent = true
             guard hands.alive(copy), hands.copies().contains(copy) else { return fail(Exit.bindingLost.rawValue, "binding_lost", nil) }
-            let now = hands.windows(copy)
+            let now = allWindows(hands, copy)
             guard let w = now.first(where: { $0.id == dialog.window.id }), isPreflight(w),
                   identity(w, secret: secret) == identity(dialog.window, secret: secret), dismissers(w).count == 1 else {
                 return fail(Exit.bindingLost.rawValue, "binding_lost", nil)
@@ -1152,11 +1169,13 @@ enum HeadlessEnsure {
             while hands.now() < end {
                 hands.wait(min(0.1, end.timeIntervalSince(hands.now())))
                 guard hands.alive(copy) else { return fail(Exit.unknownOutcome.rawValue, "app_gone", nil) }
-                if !hands.windows(copy).contains(where: isPreflight) { gone = true; break }
+                // #368: gone only when no window is unknown; one that stopped matching is not a readback that it went.
+                let seen = anyLayer(hands, copy)
+                if seen.unknown == 0, !seen.windows.contains(where: isPreflight) { gone = true; break }
             }
             guard gone else { return fail(Exit.unknownOutcome.rawValue, "preflight_stayed", nil) }
             // Which meeting is under it, by the same records; none is no_meeting, never left.
-            let after = hands.windows(copy)
+            let after = allWindows(hands, copy)
             guard after.contains(where: isMeeting) else { return noMeeting() }
             let again = candidates(records, windows: [(copy, after)], now: started, secret: secret)
             guard again.count == 1, after.filter(isMeeting).count == 1, let only = again.first,
@@ -1182,7 +1201,7 @@ enum HeadlessEnsure {
         }
         // Continuity just before the press: the same copy, the same window, still the only meeting on it, no dialog.
         guard hands.alive(copy), hands.copies().contains(copy) else { return fail(Exit.bindingLost.rawValue, "binding_lost", nil) }
-        let now = hands.windows(copy)
+        let now = allWindows(hands, copy)
         guard now.filter(isMeeting).map(\.id) == [bound.id], !now.contains(where: isPreflight),
               let w = now.first(where: { $0.id == bound.id }),
               identity(w, secret: secret) == identity(bound, secret: secret),
@@ -1463,6 +1482,35 @@ enum LiveZoom {
     }
 
     static func windows(_ copy: HeadlessEnsure.Copy) -> [HeadlessEnsure.Window] { read(copy, cgWindows(copy.pid)) }
+
+    /// #368: the one window-server window for this frame: the one on layer 0 as `windowID` finds it, else the one on any
+    /// layer as `match` finds it (a dialog or panel off layer 0); nil when neither finds exactly one. Every window the
+    /// layer-0 list found is still found the same way.
+    static func matchAnyLayer(_ frame: CGRect?, in cg: [CGWin]) -> CGWin? {
+        let zero = cg.filter { $0.layer == 0 }
+        if let id = windowID(frame, in: zero.map { ($0.id, $0.bounds) }) { return zero.first { $0.id == id } }
+        return match(frame, in: cg)
+    }
+
+    /// #368: every path's view of the copy but the `left` readback's, in one pass: each AX window matched by
+    /// `matchAnyLayer` (its layer recorded), and the count matched to none or unread (an unreadable list counts as one).
+    static func anyLayer(_ copy: HeadlessEnsure.Copy) -> HeadlessEnsure.LeftScan {
+        let axApp = AXUIElementCreateApplication(copy.pid)
+        AXUIElementSetMessagingTimeout(axApp, 0.5)
+        var v: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &v)
+        guard status == .success || status == .noValue else { return HeadlessEnsure.LeftScan(windows: [], unknown: 1) }
+        let ax = (v as? [AXUIElement]) ?? []
+        let cg = cgAll(copy.pid)
+        var windows: [HeadlessEnsure.Window] = [], unknown = 0
+        for window in ax {
+            guard let hit = matchAnyLayer(AXPageNode(element: window).frame, in: cg),
+                  var w = readOne(copy, window, hit.id) else { unknown += 1; continue }
+            w.layer = hit.layer
+            windows.append(w)
+        }
+        return HeadlessEnsure.LeftScan(windows: windows, unknown: unknown)
+    }
 
     /// #367: the `left` readback's scan, in one pass: every AX window of the copy matched to exactly one window-server
     /// window on any layer (its layer recorded), and the count that matched none or several, or couldn't be read (an
