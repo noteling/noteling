@@ -293,38 +293,80 @@ struct TargetWindow {
 
     // MARK: Accessibility warm-up (Chromium/Electron)
 
-    struct AXWarmUp { var manual: Bool?; var enhanced: Bool? }   // previous values, to restore
+    /// The attributes the warm-up tried to turn on, in order; only these are turned back off, in reverse.
+    struct AXWarmUp { var attempted: [String] = [] }
 
     private static let manualAttr = "AXManualAccessibility", enhancedAttr = "AXEnhancedUserInterface"
 
     /// Chromium builds its AX tree lazily: setting these app attributes asks for the full tree, then the web area
     /// takes a moment to appear. Sets axDegraded when none appears. No-op for other toolkits.
     mutating func warmUpAccessibility() async -> AXWarmUp {
-        let (previous, degraded) = await probeAccessibility()
+        let (warm, degraded) = await probeAccessibility()
         axDegraded = degraded
-        return previous
+        return warm
     }
 
     /// Non-mutating form of `warmUpAccessibility` (same reason as `fetchSCWindow`); the owner stores `degraded`
     /// into `axDegraded` itself.
     func probeAccessibility() async -> (warm: AXWarmUp, degraded: Bool) {
         guard toolkit == .chromium || toolkit == .electron else { return (AXWarmUp(), false) }
-        let previous = AXWarmUp(manual: Self.bool(axApp, Self.manualAttr), enhanced: Self.bool(axApp, Self.enhancedAttr))
-        for attr in [Self.manualAttr, Self.enhancedAttr] {
-            let r = AXUIElementSetAttributeValue(axApp, attr as CFString, kCFBooleanTrue)
-            if Self.warmUpSetFailed(r) { Log.info("target: set \(attr) failed \(r.rawValue)") }
-        }
+        let app = axApp
+        let warm = Self.setWarmUpFlags(get: { Self.flag(app, $0) }, set: { Self.setFlag(app, $0, $1) })
         let window = axWindow
         let found = await Self.waitForWebArea { Self.hasWebArea(under: window) }
         if !found { Log.info("target: no AXWebArea in \(appName) after warm-up; AX degraded") }
-        return (previous, !found)
+        return (warm, !found)
     }
 
     func restoreAccessibility(_ w: AXWarmUp) {
         guard toolkit == .chromium || toolkit == .electron else { return }
-        // Unreadable before means we turned it on; back to off so the app stops paying for the full tree.
-        AXUIElementSetAttributeValue(axApp, Self.manualAttr as CFString, (w.manual ?? false) ? kCFBooleanTrue : kCFBooleanFalse)
-        AXUIElementSetAttributeValue(axApp, Self.enhancedAttr as CFString, (w.enhanced ?? false) ? kCFBooleanTrue : kCFBooleanFalse)
+        let app = axApp
+        Self.unwindWarmUpFlags(w, set: { Self.setFlag(app, $0, $1) })
+    }
+
+    /// The warm-up attributes, in the order they are set.
+    static let warmUpAttrs = [manualAttr, enhancedAttr]
+
+    /// A warm-up flag's value; nil unless it reads as a real boolean (as NativeFlags reads it).
+    private static func flag(_ el: AXUIElement, _ attr: String) -> Bool? {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success, let v,
+              CFGetTypeID(v) == CFBooleanGetTypeID() else { return nil }
+        return v as? Bool
+    }
+
+    private static func setFlag(_ el: AXUIElement, _ attr: String, _ on: Bool) -> AXError {
+        AXUIElementSetAttributeValue(el, attr as CFString, on ? kCFBooleanTrue : kCFBooleanFalse)
+    }
+
+    /// Pure core of the warm-up writes; `get`/`set` are seams for tests. Same rules as HeadlessRead's NativeFlags:
+    /// read both before changing either, and set only a flag that reads off. An already-on flag is left alone, and
+    /// an unreadable one is never written: another assistive tool may own it, and we have no safe value to restore.
+    static func setWarmUpFlags(get: (String) -> Bool?, set: (String, Bool) -> AXError) -> AXWarmUp {
+        let original = warmUpAttrs.map(get)
+        Log.info(warmUpReadLine(manual: original[0], enhanced: original[1]))
+        var w = AXWarmUp()
+        for (attr, was) in zip(warmUpAttrs, original) where was == false {
+            // A failed set can be a timed-out reply that still lands, so it is recorded and unwound too.
+            w.attempted.append(attr)
+            let r = set(attr, true)
+            if warmUpSetFailed(r) { Log.info("target: set \(attr) failed \(r.rawValue)") }
+        }
+        return w
+    }
+
+    /// What the warm-up read, for the debug log: what Chromium/Electron really return decides the rule for unknown.
+    static func warmUpReadLine(manual: Bool?, enhanced: Bool?) -> String {
+        func state(_ b: Bool?) -> String { b.map { $0 ? "on" : "off" } ?? "unknown" }
+        return "target: warm-up flags manual=\(state(manual)) enhanced=\(state(enhanced))"
+    }
+
+    /// Pure core of the restore writes: turns off only what the warm-up tried to turn on, in reverse order.
+    static func unwindWarmUpFlags(_ w: AXWarmUp, set: (String, Bool) -> AXError) {
+        for attr in w.attempted.reversed() {
+            let r = set(attr, false)
+            if warmUpSetFailed(r) { Log.info("target: restore \(attr) failed \(r.rawValue)") }
+        }
     }
 
     /// Whether a set of a warm-up attribute failed in a way worth logging. Older Chromium builds lack one of the two
