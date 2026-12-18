@@ -109,6 +109,27 @@ struct TitleDirtyRecheckTests {
         #expect(f.logged == ["stale view: title re-check region_changed"])
     }
 
+    @Test func atScaleTwoATenByTenPointChangeRefuses() async {
+        // Quill r1 (PR #373): the per-mille count is in pixels, so at 2x the region is 480x480 px and the limit 230 px.
+        // A 10x10 pt change is 20x20 = 400 px there: refused. The same image unchanged still passes at 2x.
+        let f = Fixture()
+        f.scale = 2
+        await f.look(Self.image(1280, 960))
+        f.control.targetEvent(.titleChanged("Inbox (5)"))
+        f.shots = [Self.image(1280, 960, black: [CGRect(x: 300, y: 300, width: 20, height: 20)])]
+        let text = await f.click(100, 100)
+        #expect(text.contains(Self.refusal), "\(text)")
+        #expect(f.logged == ["stale view: title re-check region_changed"])
+
+        let g = Fixture()
+        g.scale = 2
+        await g.look(Self.image(1280, 960))
+        g.control.targetEvent(.titleChanged("Inbox (5)"))
+        g.shots = [Self.image(1280, 960)]
+        #expect(!(await g.click(100, 100)).contains(Self.refusal))
+        #expect(g.logged == ["stale view: title re-check unchanged"])
+    }
+
     @Test func aFailedCaptureRefuses() async {
         let f = Fixture()
         await f.look()

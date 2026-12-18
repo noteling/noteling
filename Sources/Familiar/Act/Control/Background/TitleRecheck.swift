@@ -35,8 +35,10 @@ enum TitleRecheck {
     static let halfSidePt: CGFloat = 120
     /// A pixel counts as changed when any channel moves by more than this (of 255): antialiasing noise stays below.
     static let channelDelta = 24
-    /// The click goes on only while at most 1 in 1000 of the square's pixels changed (57 of a 240x240 square): room
-    /// for a blinking caret, never for a moved or new control (a 10x10 change already refuses).
+    /// The click goes on only while at most 1 in 1000 of the square's pixels changed. The square is in pixels, so the
+    /// count scales with pixelsPerPoint: 57 px of a 240x240 px square at 1x, 230 px of 480x480 px at 2x (both about
+    /// 57 pt²). Room for a blinking caret, never for a moved or new control: a 10x10 pt change (100 px at 1x, 400 px
+    /// at 2x) already refuses at either scale.
     static let maxChangedPerMille = 1
 
     enum Outcome: String, Equatable {
