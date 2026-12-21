@@ -39,7 +39,7 @@ func runBackgroundClick() async -> Int32 {
         warm = await target.warmUpAccessibility()
         print("accessibility warmed up\(target.axDegraded ? " (no web tree: pixels only)" : "")")
     }
-    defer { if let warm { target.restoreAccessibility(warm) } }
+    defer { if let warm { TargetWindow.unresolvedLines(target.restoreAccessibility(warm)).forEach { print($0) } } }
 
     guard let (element, frame) = BackgroundClickProbe.find(label: label, under: target.axWindow) else {
         print("no control whose name contains “\(label)” in that window")

@@ -308,20 +308,25 @@ struct TargetWindow {
 
     /// Non-mutating form of `warmUpAccessibility` (same reason as `fetchSCWindow`); the owner stores `degraded`
     /// into `axDegraded` itself.
-    func probeAccessibility() async -> (warm: AXWarmUp, degraded: Bool) {
+    func probeAccessibility(blocks: WarmUpBlocks = .shared) async -> (warm: AXWarmUp, degraded: Bool) {
         guard toolkit == .chromium || toolkit == .electron else { return (AXWarmUp(), false) }
         let app = axApp
-        let warm = Self.setWarmUpFlags(get: { Self.flag(app, $0) }, set: { Self.setFlag(app, $0, $1) })
+        let blocked = blocks.isBlocked(pid)
+        let warm = Self.warmUp(pid: pid, blocks: blocks, get: { Self.flag(app, $0) }, set: { Self.setFlag(app, $0, $1) })
         let window = axWindow
-        let found = await Self.waitForWebArea { Self.hasWebArea(under: window) }
+        // A blocked app got no writes, so there is nothing to wait for: look once.
+        let found = blocked ? Self.hasWebArea(under: window) : await Self.waitForWebArea { Self.hasWebArea(under: window) }
         if !found { Log.info("target: no AXWebArea in \(appName) after warm-up; AX degraded") }
         return (warm, !found)
     }
 
-    func restoreAccessibility(_ w: AXWarmUp) {
-        guard toolkit == .chromium || toolkit == .electron else { return }
+    /// Turns off what `w` turned on. Returns the flags it could not confirm off; see `restore(_:pid:bundle:blocks:set:)`.
+    @discardableResult
+    func restoreAccessibility(_ w: AXWarmUp, blocks: WarmUpBlocks = .shared,
+                              set: ((String, Bool) -> AXError)? = nil) -> [UnresolvedRestore] {
+        guard toolkit == .chromium || toolkit == .electron else { return [] }
         let app = axApp
-        Self.unwindWarmUpFlags(w, set: { Self.setFlag(app, $0, $1) })
+        return Self.restore(w, pid: pid, bundle: bundleID, blocks: blocks, set: set ?? { Self.setFlag(app, $0, $1) })
     }
 
     /// The warm-up attributes, in the order they are set.
@@ -361,12 +366,81 @@ struct TargetWindow {
         return "target: warm-up flags manual=\(state(manual)) enhanced=\(state(enhanced))"
     }
 
-    /// Pure core of the restore writes: turns off only what the warm-up tried to turn on, in reverse order.
-    static func unwindWarmUpFlags(_ w: AXWarmUp, set: (String, Bool) -> AXError) {
+    /// What one unwind did: the flags confirmed off, and those whose restore did not return success.
+    struct WarmUpUnwind: Equatable {
+        struct Failure: Equatable { var flag: String; var error: Int32 }
+        var restored: [String] = []
+        var failed: [Failure] = []
+    }
+
+    /// One warm-up flag a restore could not confirm off. Codable: it goes into results as it is.
+    struct UnresolvedRestore: Codable, Equatable, Sendable {
+        var pid: Int32
+        var bundle: String
+        var flag: String
+        var error: Int32   // the AXError raw value of the failed restore
+    }
+
+    /// Pure core of the restore writes: turns off only what the warm-up tried to turn on, in reverse order. Every
+    /// attempted flag gets its one restore even when an earlier one failed. Any result other than success counts as
+    /// failed here, including the attributeUnsupported/notImplemented that the log filter leaves out (#393 r2).
+    @discardableResult
+    static func unwindWarmUpFlags(_ w: AXWarmUp, set: (String, Bool) -> AXError) -> WarmUpUnwind {
+        var out = WarmUpUnwind()
         for attr in w.attempted.reversed() {
             let r = set(attr, false)
+            if r == .success { out.restored.append(attr); continue }
+            out.failed.append(.init(flag: attr, error: r.rawValue))
             if warmUpSetFailed(r) { Log.info("target: restore \(attr) failed \(r.rawValue)") }
         }
+        return out
+    }
+
+    /// Apps (by pid) whose warm-up restore failed in this run (this Noteling process). Such an app may be left
+    /// changed, so it is not warmed again and no set is retried until it relaunches with a new pid (#393 r2).
+    final class WarmUpBlocks: @unchecked Sendable {
+        static let shared = WarmUpBlocks()
+        private var pids: Set<pid_t> = []
+        private let lock = NSLock()
+        func block(_ pid: pid_t) { lock.lock(); pids.insert(pid); lock.unlock() }
+        func isBlocked(_ pid: pid_t) -> Bool { lock.lock(); defer { lock.unlock() }; return pids.contains(pid) }
+    }
+
+    /// The warm-up writes for one app, unless an earlier restore in this run failed for it: then nothing is written.
+    static func warmUp(pid: pid_t, blocks: WarmUpBlocks, get: (String) -> Bool?,
+                       set: (String, Bool) -> AXError) -> AXWarmUp {
+        if blocks.isBlocked(pid) {
+            Log.info("target: warm-up skipped for pid \(pid): an earlier restore failed in this run")
+            return AXWarmUp()
+        }
+        return setWarmUpFlags(get: get, set: set)
+    }
+
+    /// The restore writes for one app. Any unresolved restore is logged, returned, and blocks the app's warm-up for
+    /// the rest of the run. Nothing here sets a flag again.
+    @discardableResult
+    static func restore(_ w: AXWarmUp, pid: pid_t, bundle: String, blocks: WarmUpBlocks,
+                        set: (String, Bool) -> AXError) -> [UnresolvedRestore] {
+        let unresolved = unwindWarmUpFlags(w, set: set).failed.map {
+            UnresolvedRestore(pid: pid, bundle: bundle, flag: $0.flag, error: $0.error)
+        }
+        if !unresolved.isEmpty {
+            blocks.block(pid)
+            let list = unresolved.map { "\($0.flag)(\($0.error))" }.joined(separator: ",")
+            Log.info("target: unresolved restore \(list) in \(bundle) pid \(pid); no more warm-up for it this run")
+        }
+        return unresolved
+    }
+
+    /// What `--background-click` prints for unresolved restores: one line each, then one machine line
+    /// `unresolved_restores: [{"bundle","error","flag","pid"}]`. Nothing when every restore succeeded.
+    static func unresolvedLines(_ unresolved: [UnresolvedRestore]) -> [String] {
+        guard !unresolved.isEmpty else { return [] }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let json = (try? encoder.encode(unresolved)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        return unresolved.map { "unresolved restore: \($0.flag) error \($0.error) in \($0.bundle) pid \($0.pid)" }
+            + ["unresolved_restores: \(json)"]
     }
 
     /// Whether a set of a warm-up attribute failed in a way worth logging. Older Chromium builds lack one of the two

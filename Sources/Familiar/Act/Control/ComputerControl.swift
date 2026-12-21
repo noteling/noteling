@@ -133,6 +133,15 @@ final class ComputerController {
     private var taskBrowser: pid_t?
     /// Seam for tests: the warm-up's AX work. Nil uses `TargetWindow.probeAccessibility`.
     var probeWarmUp: ((TargetWindow) async -> (warm: TargetWindow.AXWarmUp, degraded: Bool))?
+    /// Seam for tests: the AX write a restore makes (target, flag, on). Nil writes to the target's app.
+    var restoreSet: ((TargetWindow, String, Bool) -> AXError)?
+    /// Apps whose warm-up restore failed: not warmed again (#393 r2). Process-wide unless a test swaps it.
+    var warmUpBlocks = TargetWindow.WarmUpBlocks.shared
+    /// Every warm-up flag a restore in this task could not confirm off (pid, bundle, flag, AXError).
+    private(set) var unresolvedRestores: [TargetWindow.UnresolvedRestore] = []
+    /// The app whose finished warm-up is stored for restore at the end of the task, if any.
+    var storedWarmUpPID: pid_t? { warmUp?.target.pid }
+    var warmUpInFlight: Bool { !warmingPIDs.isEmpty }
     /// The longest an AX-reading tool waits for a warm-up still in flight: the warm-up's own wait plus a margin.
     var warmUpWaitCap: TimeInterval = TargetWindow.webAreaWait + 1
     private var userApp: NSRunningApplication?         // the app the human was in when the job started
@@ -346,22 +355,51 @@ final class ComputerController {
         Log.info("control: began background on \(target.appName) “\(target.title.prefix(60))” \(Int(target.frameCG.width))x\(Int(target.frameCG.height))pt \(target.toolkit.rawValue)\(target.sharedWithHuman ? " shared-with-human" : "")")
     }
 
+    /// Restores one warm-up and keeps whatever it could not confirm off in `unresolvedRestores`.
+    @discardableResult
+    func restoreWarmUp(_ t: TargetWindow, _ w: TargetWindow.AXWarmUp) -> [TargetWindow.UnresolvedRestore] {
+        let set = restoreSet.map { s in { (flag: String, on: Bool) in s(t, flag, on) } }
+        let unresolved = t.restoreAccessibility(w, blocks: warmUpBlocks, set: set)
+        unresolvedRestores += unresolved
+        return unresolved
+    }
+
+    /// The warm-up part of a target_window switch (#356): restore the old app's stored warm-up when it is a
+    /// different app, make `t` the ladder's target, and warm its app if the plan says so (never a blocked app).
+    /// Returns what the restore could not confirm off.
+    func switchWarmUp(_ ladder: ActionLadder, to t: TargetWindow) -> [TargetWindow.UnresolvedRestore] {
+        var t = t
+        let plan = WarmUpSwitch.onSelect(stored: warmUp?.target.pid, pending: warmingPIDs,
+                                         oldPID: ladder.target.pid, newPID: t.pid,
+                                         newNeedsWarm: t.toolkit == .chromium || t.toolkit == .electron)
+        var unresolved: [TargetWindow.UnresolvedRestore] = []
+        if plan.restoreStored, let w = warmUp { unresolved = restoreWarmUp(w.target, w.state); warmUp = nil }
+        if plan.carryDegraded { t.axDegraded = ladder.target.axDegraded }
+        ladder.target = t
+        if plan.warmNew { startWarmUp(ladder) }   // its Task runs after the caller finishes binding the target
+        return unresolved
+    }
+
     /// Warm up the ladder's current target's app once, off the action path. The result is kept only if the task is
     /// still on that app when it finishes (WarmUpSwitch.keepFinished); otherwise it is restored at once.
     func startWarmUp(_ l: ActionLadder) {
         let pid = l.target.pid
+        if warmUpBlocks.isBlocked(pid) {
+            Log.info("control: no warm-up for \(l.target.appName): an earlier restore failed in this run")
+            return
+        }
         warmingPIDs.insert(pid)
         Task { [weak self, weak l] in
             guard let self, let l, self.ladder === l else { self?.warmingPIDs.remove(pid); return }
             var t = l.target
             let (w, degraded): (TargetWindow.AXWarmUp, Bool)
-            if let probe = self.probeWarmUp { (w, degraded) = await probe(t) } else { (w, degraded) = await t.probeAccessibility() }
+            if let probe = self.probeWarmUp { (w, degraded) = await probe(t) } else { (w, degraded) = await t.probeAccessibility(blocks: self.warmUpBlocks) }
             t.axDegraded = degraded
             self.warmingPIDs.remove(pid)
             guard self.active, !self.stopped, self.ladder === l,
                   WarmUpSwitch.keepFinished(warmedPID: t.pid, warmedWindow: t.cgWindowID,
                                             currentPID: l.target.pid, currentWindow: l.target.cgWindowID) else {
-                t.restoreAccessibility(w)
+                self.restoreWarmUp(t, w)
                 return
             }
             self.warmUp = (t, w)
@@ -486,7 +524,7 @@ final class ComputerController {
         conflict?.remove(); conflict = nil
         watch?.stop(); watch = nil
         ghost?.hide(); ghost = nil
-        if let w = warmUp { w.target.restoreAccessibility(w.state) }
+        if let w = warmUp { restoreWarmUp(w.target, w.state) }
         warmUp = nil
         if let pid = taskBrowser { taskBrowser = nil; browserHold.release(pid) }   // after the restore: the book decides off
         if let peek, lane == .background, ladder != nil { peek.phase = stopped ? .stopped : .done }
@@ -876,25 +914,25 @@ final class ComputerController {
             case .failure(let e): return .text(e.localizedDescription, isError: true)
             case .success(var t):
                 t.sharedWithHuman = Self.humanInAnotherWindow(of: t)
+                var restoreNote = ""
                 if active, lane == .background, let ladder {
-                    let plan = WarmUpSwitch.onSelect(stored: warmUp?.target.pid, pending: warmingPIDs,
-                                                     oldPID: ladder.target.pid, newPID: t.pid,
-                                                     newNeedsWarm: t.toolkit == .chromium || t.toolkit == .electron)
-                    if plan.restoreStored, let w = warmUp { w.target.restoreAccessibility(w.state); warmUp = nil }
-                    if plan.carryDegraded { t.axDegraded = ladder.target.axDegraded }
-                    ladder.target = t
+                    let unresolved = switchWarmUp(ladder, to: t)
+                    t = ladder.target
+                    if !unresolved.isEmpty {
+                        let app = unresolved.first.map { $0.bundle } ?? ""
+                        restoreNote = " Note: I couldn't confirm \(unresolved.map(\.flag).joined(separator: " and ")) turned back off in \(app); I won't change its accessibility settings again this run."
+                    }
                     ladder.windowPlacementChanged()
                     ghost?.attach(targetFrameCG: t.frameCG)
                     bindTarget(t)
                     peek?.appName = t.appName
                     peek?.windowTitle = t.title
                     space = ladder.space
-                    if plan.warmNew { startWarmUp(ladder) }
                 } else {
                     target = t
                 }
                 Log.info("control: target switched to \(t.appName) “\(t.title.prefix(60))”")
-                return .text("Now working in \(t.appName) — “\(t.title)”. Take a screenshot.")
+                return .text("Now working in \(t.appName) — “\(t.title)”. Take a screenshot.\(restoreNote)")
             }
         }
         let current = ladder?.target.cgWindowID ?? target?.cgWindowID
