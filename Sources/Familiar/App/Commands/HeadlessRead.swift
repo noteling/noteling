@@ -84,6 +84,10 @@ enum HeadlessRead {
         var heldNow: Bool?
         /// Only for --warm-ax: manual then enhanced, including restore outcome.
         var warmAX: [String]?
+        /// Only for --warm-ax, and then always present ([] when every restore succeeded or nothing was written): each
+        /// flag this call could not confirm off, with the raw AXError of its restore. A caller must not call
+        /// --warm-ax on that pid again in the run (#393 r2).
+        var unresolvedRestores: [TargetWindow.UnresolvedRestore]?
         /// With `--app`: the pid of the copy this call bound to (#281), so a caller can check it is its own copy.
         var pid: Int32?
         /// "app_ambiguous" (exit 12) only: the pids of the copies a person could use, ascending; pass one as `--pid`.
@@ -251,38 +255,48 @@ enum HeadlessRead {
     /// Every way out settles the browser, so none is left in enhanced-UI mode after the process exits.
     static func run(_ args: [String], browser: Browser = .live, print say: (String) -> Void = { print($0) }) -> Int32 {
         defer { browser.settle() }
+        let warm = args.contains("--warm-ax")
+        // Under --warm-ax every report says what it left unresolved, [] when nothing (#393 r2).
+        func emit(_ report: Report) {
+            var r = report
+            if warm && r.unresolvedRestores == nil { r.unresolvedRestores = [] }
+            say(json(r))
+        }
         let contains = value(after: "--contains", in: args), app = value(after: "--app", in: args)
         let find = value(after: "--find", in: args), role = value(after: "--role", in: args)
         for case .some(nil) in [contains, app, find, role] {
-            say(json(Report(ok: false, exit: Exit.usage.rawValue, error: "A flag is missing its value.")))
+            emit(Report(ok: false, exit: Exit.usage.rawValue, error: "A flag is missing its value."))
             return Exit.usage.rawValue
         }
         let pid: pid_t?
         switch pidArgument(args, app: app ?? nil) {
-        case .refused(let report): say(json(report)); return report.exit
+        case .refused(let report): emit(report); return report.exit
         case .pid(let given): pid = given
         }
         let native = isNative(app ?? nil) ? app ?? nil : nil
-        let warm = args.contains("--warm-ax")
         guard !warm || native != nil else {
-            say(json(Report(ok: false, exit: Exit.usage.rawValue, error: "--warm-ax requires a native --app.")))
+            emit(Report(ok: false, exit: Exit.usage.rawValue, error: "--warm-ax requires a native --app."))
             return Exit.usage.rawValue
         }
         var warmStatus: [String]?
+        var unresolved: [TargetWindow.UnresolvedRestore]?
         let trusted = browser.trusted()
         var page: PageSnapshot?, seen: Seen?, bound: NSRunningApplication?, boundPid: pid_t?
         if trusted {
             switch bind(app: app ?? nil, pid: pid, browser: browser) {
-            case .refused(let report): say(json(report)); return report.exit
+            case .refused(let report): emit(report); return report.exit
             case .copy(let copy, let pid): bound = copy; boundPid = pid
             }
         }
         if let running = bound {
             if native != nil {
                 if warm {
-                    (page, warmStatus) = browser.nativeFlags(running).read(wait: browser.wait) {
+                    let failed: [(flag: String, error: Int32)]
+                    (page, warmStatus, failed) = browser.nativeFlags(running).readReporting(wait: browser.wait) {
                         browser.readWindow(running)
                     }
+                    let bundle = running.bundleIdentifier ?? native ?? ""
+                    unresolved = failed.map { .init(pid: running.processIdentifier, bundle: bundle, flag: $0.flag, error: $0.error) }
                 } else {
                     page = browser.readWindow(running)
                 }
@@ -295,8 +309,9 @@ enum HeadlessRead {
         var report = report(page, trusted: trusted, full: args.contains("--full"), contains: contains ?? nil,
                             find: find ?? nil, role: role ?? nil, seen: seen, native: native)
         report.warmAX = warmStatus
+        if warm { report.unresolvedRestores = unresolved ?? [] }
         if app != nil { report.pid = boundPid }
-        say(json(report))
+        emit(report)
         return report.exit
     }
 }
@@ -305,7 +320,18 @@ enum HeadlessRead {
 /// has no safe restore value. A failed write can be a timed-out reply, so unwind attempts too.
 struct NativeFlags {
     var get: (String) -> Bool?
-    var set: (String, Bool) -> Bool
+    /// The raw write: the AXError of each set, so a failed restore keeps its real code (#393 r2).
+    var write: (String, Bool) -> AXError
+
+    init(get: @escaping (String) -> Bool?, write: @escaping (String, Bool) -> AXError) {
+        self.get = get
+        self.write = write
+    }
+
+    /// The Bool form: true is success; false is reported as AXError.failure.
+    init(get: @escaping (String) -> Bool?, set: @escaping (String, Bool) -> Bool) {
+        self.init(get: get, write: { set($0, $1) ? .success : .failure })
+    }
 
     static func live(_ app: NSRunningApplication) -> NativeFlags {
         let element = AXUIElementCreateApplication(app.processIdentifier)
@@ -316,30 +342,41 @@ struct NativeFlags {
                   AXUIElementCopyAttributeValue(element, name as CFString, &raw) == .success,
                   let raw, CFGetTypeID(raw) == CFBooleanGetTypeID() else { return nil }
             return raw as? Bool
-        }, set: { name, on in
-            !app.isTerminated && AXUIElementSetAttributeValue(element, name as CFString,
-                                                              on ? kCFBooleanTrue : kCFBooleanFalse) == .success
+        }, write: { name, on in
+            app.isTerminated ? .invalidUIElement
+                : AXUIElementSetAttributeValue(element, name as CFString, on ? kCFBooleanTrue : kCFBooleanFalse)
         })
     }
 
     func read(wait: (TimeInterval) -> Void, window: () -> PageSnapshot?) -> (PageSnapshot?, [String]) {
+        let (page, status, _) = readReporting(wait: wait, window: window)
+        return (page, status)
+    }
+
+    /// `read`, plus each flag whose restore did not return success, with its raw AXError, in restore order. Any
+    /// non-success counts, attributeUnsupported and notImplemented included.
+    func readReporting(wait: (TimeInterval) -> Void,
+                       window: () -> PageSnapshot?) -> (PageSnapshot?, [String], [(flag: String, error: Int32)]) {
         let names = ["AXManualAccessibility", "AXEnhancedUserInterface"]
         let original = names.map(get)
         let off = names.indices.filter { original[$0] == false }
         var status = original.map { $0 == nil ? "unknown" : "already_on" }
         for i in off {
-            status[i] = set(names[i], true) ? "set" : "set_failed"
+            status[i] = write(names[i], true) == .success ? "set" : "set_failed"
         }
         if !off.isEmpty { wait(0.5) }
         let page = window()
+        var unresolved: [(flag: String, error: Int32)] = []
         for i in off.reversed() {
-            let restored = set(names[i], false)
+            let r = write(names[i], false)
+            let restored = r == .success
+            if !restored { unresolved.append((names[i], r.rawValue)) }
             if status[i] == "set" {
                 status[i] = restored ? "restored" : "restore_failed"
             } else if !restored {
                 status[i] = "set_and_restore_failed"
             }
         }
-        return (page, status)
+        return (page, status, unresolved)
     }
 }

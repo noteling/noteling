@@ -279,6 +279,12 @@ build/Noteling.app/Contents/MacOS/Noteling --find "Join" --app BUNDLE --pid PID 
 # set_and_restore_failed. Status reflects AX replies, not tree readiness. Check both statuses
 # separately from read exit; restoration is best effort (timeouts, termination, concurrent changes).
 # Run exclusively, without interrupting the command. No warm-up carries into later actions.
+# unresolvedRestores: always present with --warm-ax ([] when clean), absent without it. One
+# {pid, bundle, flag, error} per flag whose restore did not return success; error is the raw
+# AXError number (attributeUnsupported -25205 and notImplemented -25208 count too). Contract:
+# a non-empty list means the app may be left changed; do not call --warm-ax on that pid again
+# in the run. The caller enforces this across calls; within one Noteling process the
+# background warm-up blocks such an app itself. warmAX is unchanged.
 build/Noteling.app/Contents/MacOS/Noteling --click "Add to cart" [--role button] --json --token T --prepare   # for a program with a person's approval (Synthetics screen_click): one exact, unique, visible, enabled control on the front browser page; presses nothing, reports the host, the guard word and two tokens keyed by T (64 lowercase hex)
 build/Noteling.app/Contents/MacOS/Noteling --click "Add to cart" [--role button] [--app BUNDLE] --json --token T --prepare --resolve-check   # as --prepare, and on a prepare that succeeded also runs the press's own re-find read-only (#336): resolve_stage "ok" or a #331 stage code (no_frame, point_lookup_miss + resolve_ax_status, no_pressable, role_mismatch, name_mismatch, disabled); never presses, never spends the token, posts nothing, no focus change; ok/exit/tokens unchanged, so the caller decides not to fire; usage error (exit 2) with --fire, --click-at or --type
 # On resolve_stage "role_mismatch" only: resolve_role "unavailable" (no role read) or "differing", and resolve_source "direct" (point hit) or "ancestor". These describe the first pressable element; stop, never retry or skip to its parent.
