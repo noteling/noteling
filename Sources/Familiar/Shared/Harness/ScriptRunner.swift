@@ -55,7 +55,7 @@ final class ScriptRunner {
         }
         let r = try await Subprocess.run(exe, args, env: networkEnv, timeout: 120)
         guard let json = Self.lastJSONLine(r.stdout) else {
-            throw ScriptRunnerError(message: "introspect failed for \(script.lastPathComponent): \(r.stderr.suffix(300))")
+            throw ScriptRunnerError(message: "introspect failed for \(script.lastPathComponent): \(SecretScrub.scrub(r.stderr).suffix(300))")
         }
         if let err = json["error"] as? String { throw ScriptRunnerError(message: err) }
         return ScriptSchema(description: json["description"] as? String ?? script.lastPathComponent,
@@ -88,7 +88,7 @@ final class ScriptRunner {
     func result(_ tool: ScriptTool, args: [String: Any] = [:], function: String? = nil, context: ScreenContext? = nil, secrets: [String] = [],
                 timeout: TimeInterval = 90, toolDir: URL? = nil, env: [String: String] = [:], scrubResult: Bool = true) async throws -> Any {
         try await execute(tool, args: args, function: function, context: context, secrets: secrets, timeout: timeout, stopsWithCaller: true,
-                          toolDir: toolDir, env: env)["result"] ?? NSNull()
+                          toolDir: toolDir, env: env, scrubResult: scrubResult)["result"] ?? NSNull()
     }
 
     /// The values a script's required secrets hand its child, by handle, each resolved as the child starts (#395).
@@ -100,7 +100,7 @@ final class ScriptRunner {
 
     private func execute(_ tool: ScriptTool, args: [String: Any], function: String? = nil, context: ScreenContext?, secrets: [String],
                          timeout: TimeInterval = 90, stopsWithCaller: Bool = false, toolDir home: URL? = nil,
-                         env own: [String: String] = [:]) async throws -> [String: Any] {
+                         env own: [String: String] = [:], scrubResult: Bool = true) async throws -> [String: Any] {
         guard let (exe, cmdArgs) = command(helper: "run_tool.py", script: tool.path, deps: tool.dependencies, function: function) else {
             throw ScriptRunnerError(message: "no Python runtime")
         }
@@ -125,13 +125,17 @@ final class ScriptRunner {
                                          stopsWithCaller: stopsWithCaller)
         Log.info("script \(tool.id) exited \(r.code) in \(String(format: "%.1f", Date().timeIntervalSince(started)))s\(r.timedOut ? " (timed out)" : "")")
         if r.timedOut { throw ScriptRunnerError(message: "\(tool.fileName) timed out after \(Int(timeout))s", timedOut: true) }
-        guard let json = Self.lastJSONLine(r.stdout) else {
-            throw ScriptRunnerError(message: "\(tool.fileName) produced no result. stderr: \(r.stderr.suffix(500))")
+        // The choke point (#395): a value handed out by handle never leaves here as itself, in what the script printed,
+        // returned or raised. The parsed result is scrubbed too, so a value JSON wrote escaped is caught as well.
+        guard let parsed = Self.lastJSONLine(r.stdout) else {
+            throw ScriptRunnerError(message: "\(tool.fileName) produced no result. stderr: \(SecretScrub.scrub(r.stderr).suffix(500))")
         }
-        if let err = json["error"] as? String {
-            let tb = json["traceback"] as? String ?? ""
-            throw ScriptRunnerError(message: "\(tool.fileName) failed: \(err)\n\(tb.suffix(800))", raised: err)
+        if let err = parsed["error"] as? String {
+            let raised = SecretScrub.scrub(err), tb = SecretScrub.scrub(parsed["traceback"] as? String ?? "")
+            throw ScriptRunnerError(message: "\(tool.fileName) failed: \(raised)\n\(tb.suffix(800))", raised: raised)
         }
+        var json = SecretScrub.scrub(any: parsed) as? [String: Any] ?? parsed
+        if !scrubResult { json["result"] = parsed["result"] }
         return json
     }
 

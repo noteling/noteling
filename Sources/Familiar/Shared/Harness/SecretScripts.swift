@@ -186,6 +186,7 @@ final class ScriptedSecrets: ObservableObject {
             let started = now()
             do {
                 let (value, keep) = try await run(reference, config: config)
+                SecretScrub.remember(name, value)   // a made value is scrubbed from every other output (#395)
                 let made = Made(value: value, until: started.addingTimeInterval(keep))
                 kept[key] = keep > 0 ? made : nil
                 failedAt[key] = nil
@@ -218,7 +219,10 @@ final class ScriptedSecrets: ObservableObject {
                               dependencies: await dependencies(of: file, runner: runner))
         let requires = (try? String(contentsOf: packDir.appendingPathComponent("SKILL.md"), encoding: .utf8))
             .map { ToolRegistry.list(ToolRegistry.parseFrontmatter($0).0["requires"]) } ?? []
-        let result = try await runner.result(tool, secrets: requires.filter { $0 != LinkedTools.tokenKey }, timeout: Self.timeout)
+        // The one caller that takes a script's result as is: it's the secret, for a header. What the script prints or
+        // raises is still scrubbed (#395, Quill's ruling on PR 2).
+        let result = try await runner.result(tool, secrets: requires.filter { $0 != LinkedTools.tokenKey }, timeout: Self.timeout,
+                                             scrubResult: false)
         return try SecretScripts.value(of: result)
     }
 

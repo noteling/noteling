@@ -100,9 +100,10 @@ struct Config: Codable {
     func resolvedApiKey(source: Secrets.Source = Secrets.currentSource, secret: (String) -> String?) -> String? {
         guard source != .withheld else { return nil }
         let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
+        // config.json's key and the environment's are scrubbed like a resolved one (ruling g).
+        if !trimmed.isEmpty { SecretScrub.remember("ANTHROPIC_API_KEY", trimmed); return trimmed }
         if let k = secret("ANTHROPIC_API_KEY") { return k }
-        if let env = ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"], !env.isEmpty { return env }
+        if let env = ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"], !env.isEmpty { SecretScrub.remember("ANTHROPIC_API_KEY", env); return env }
         return nil
     }
 

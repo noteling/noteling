@@ -57,7 +57,8 @@ final class MemoryLog {
         do {
             var data = Data()
             for fields in lines {
-                var line = fields
+                // Every row passes here, so a value handed out by handle is never written as itself (#395).
+                var line = SecretScrub.scrub(any: fields) as? [String: Any] ?? fields
                 line["t"] = stamp
                 data += try JSONSerialization.data(withJSONObject: line, options: [.sortedKeys, .withoutEscapingSlashes])
                 data += Data("\n".utf8)
