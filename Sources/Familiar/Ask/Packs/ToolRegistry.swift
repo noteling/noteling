@@ -504,9 +504,10 @@ final class ToolRegistry {
     }
 
     /// Required secrets that are not in the Keychain, per pack.
-    func missingRequirements(for packs: [ToolPack]) -> [(pack: ToolPack, keys: [String])] {
+    func missingRequirements(for packs: [ToolPack], environment: [String: String] = ProcessInfo.processInfo.environment)
+        -> [(pack: ToolPack, keys: [String])] {
         packs.compactMap { p in
-            let missing = p.requires.filter { !Secrets.has($0) && ProcessInfo.processInfo.environment[$0] == nil }
+            let missing = p.requires.filter { !Secrets.has($0) && !Secrets.launcherHas($0, environment: environment) }
             return missing.isEmpty ? nil : (p, missing)
         }
     }

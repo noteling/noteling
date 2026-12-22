@@ -24,7 +24,7 @@ final class FolderJobButtons: ObservableObject {
     private let now: () -> Date
     /// Folders a job.py may import from, asked at each press.
     var importPaths: () -> [URL] = { [] }
-    var hasSecret: (String) -> Bool = { Secrets.has($0) || ProcessInfo.processInfo.environment[$0] != nil }
+    var hasSecret: (String) -> Bool = { Secrets.has($0) || Secrets.launcherHas($0) }
     /// What a press came to, for whoever shows the finding and for the log.
     var record: ((FolderJob, FindingRow, FolderJobAction, FindingPress) -> Void)?
 

@@ -97,13 +97,14 @@ struct Config: Codable {
     /// environment. A home set by the environment that withholds secrets has no key at all, not even config.json's (#395).
     var resolvedApiKey: String? { resolvedApiKey(secret: { Secrets.resolve($0, for: "the Anthropic key") }) }
 
-    func resolvedApiKey(source: Secrets.Source = Secrets.currentSource, secret: (String) -> String?) -> String? {
+    func resolvedApiKey(source: Secrets.Source = Secrets.currentSource, environment: [String: String] = ProcessInfo.processInfo.environment,
+                        secret: (String) -> String?) -> String? {
         guard source != .withheld else { return nil }
         let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         // config.json's key and the environment's are scrubbed like a resolved one (ruling g).
         if !trimmed.isEmpty { SecretScrub.remember("ANTHROPIC_API_KEY", trimmed); return trimmed }
         if let k = secret("ANTHROPIC_API_KEY") { return k }
-        if let env = ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"], !env.isEmpty { SecretScrub.remember("ANTHROPIC_API_KEY", env); return env }
+        if let env = environment["ANTHROPIC_API_KEY"], !env.isEmpty { SecretScrub.remember("ANTHROPIC_API_KEY", env); return env }
         return nil
     }
 

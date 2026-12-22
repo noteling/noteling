@@ -91,6 +91,9 @@ final class ScriptRunner {
                           toolDir: toolDir, env: env, scrubResult: scrubResult)["result"] ?? NSNull()
     }
 
+    /// config.json's `env` as a script gets it.
+    static func configEnv(_ extra: [String: String], rule: LauncherEnvironment.Rule = LauncherEnvironment.current) -> [String: String] { extra }
+
     /// The values a script's required secrets hand its child, by handle, each resolved as the child starts (#395).
     static func secretEnv(_ names: [String], for tool: String) -> [String: String] {
         var env: [String: String] = [:]
@@ -105,7 +108,7 @@ final class ScriptRunner {
             throw ScriptRunnerError(message: "no Python runtime")
         }
         let stdin = try JSONSerialization.data(withJSONObject: args)
-        var env = networkEnv.merging(extraEnv) { _, configured in configured }
+        var env = networkEnv.merging(Self.configEnv(extraEnv)) { _, configured in configured }
         let toolDir = (home ?? tool.path.deletingLastPathComponent().deletingLastPathComponent()).path
         // Python never writes its cache beside a script: a team's linked copy is replaced whole on each update, and a
         // pack folder may be shared or watched for changes.

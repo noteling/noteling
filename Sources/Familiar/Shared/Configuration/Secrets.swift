@@ -64,6 +64,11 @@ enum Secrets {
     /// Whether a handle resolves, for the "needs secret" checks.
     static func has(_ key: String) -> Bool { resolve(key, for: "a needs-secret check") != nil }
 
+    /// Whether the environment Noteling was started with sets a handle, for the "needs secret" checks.
+    static func launcherHas(_ key: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        environment[key] != nil
+    }
+
     /// The one line a withheld home with a secrets.json logs at launch, so the reason its packs need secrets is plain.
     static func sourceNotice(source: Source, secretsFileExists: Bool) -> String? {
         guard source == .withheld, secretsFileExists else { return nil }

@@ -21,6 +21,10 @@ final class SettingsModel: ObservableObject {
                                     turn: { on in if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } })
     }
 
+    /// What Settings says in a home set by the environment that withholds secrets (#395): what's typed is saved, but
+    /// this home doesn't use it, so it shouldn't look lost. Nil anywhere else.
+    static func secretsNotice(source: Secrets.Source) -> String? { nil }
+
     private let secrets: SecretStore
     private let loginItem: LoginItem
     private let writeConfig: (Config) -> Void
