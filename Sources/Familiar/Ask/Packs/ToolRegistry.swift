@@ -267,6 +267,7 @@ final class ToolRegistry {
                 pack.description = fm["description"] as? String ?? ""
                 pack.body = body.trimmingCharacters(in: .whitespacesAndNewlines)
                 pack.requires = Self.list(fm["requires"]).filter { $0 != LinkedTools.tokenKey }   // that token is Noteling's own
+                SecretHandles.add(pack.requires)   // before any of its scripts can run (#395)
                 pack.irreversible = Self.list(fm["irreversible"])
                 pack.sources = Self.list(fm["sources"])
                 pack.brief = Self.list(fm["brief"]).first

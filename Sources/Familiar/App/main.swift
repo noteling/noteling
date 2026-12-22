@@ -17,6 +17,11 @@ func runApp() {
 // straight after their last timing line; without this, those lines could be lost with the queue.
 atexit { Log.flush() }
 
+// #395: every entry point below, the app and each headless command, uses the store and source its home allows, and in a
+// home set by the environment no child inherits a secret's handle. This runs before any of them can read a secret or
+// start a child; the app does it again for its own config at launch, with the same result.
+Secrets.begin(Secrets.prepareLaunch(config: Config.peek(), isDeveloperID: Signing.isDeveloperID))
+
 #if DEBUG
 if CommandLine.arguments.contains("--probe-watch-keep") {
     MainActor.assumeIsolated { WatchKeepLayoutProbe.run() }

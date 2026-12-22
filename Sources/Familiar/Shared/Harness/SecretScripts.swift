@@ -148,6 +148,11 @@ final class ScriptedSecrets: ObservableObject {
         var made: [String: String] = [:]
         for name in GatewayHeaders.secretNames(config.apiHeaders) {
             guard let reference = scripts[name] else { continue }
+            // A home set by the environment that withholds secrets never runs one: it could make a real token (#395).
+            guard Secrets.currentSource != .withheld else {
+                throw ClaudeError(message: "\(name), which your Claude settings send, comes from the script \(reference), and this home doesn't run it: "
+                                  + #"it is set by the environment. Add "secretsSource": "fixture" to its config.json to run it."#)
+            }
             made[name] = try await value(name, reference: reference, config: config, secret: secret, fresh: fresh)
         }
         let resolved = GatewayHeaders.resolve(config.apiHeaders, secret: { made[$0] ?? secret($0) })
@@ -219,6 +224,7 @@ final class ScriptedSecrets: ObservableObject {
                               dependencies: await dependencies(of: file, runner: runner))
         let requires = (try? String(contentsOf: packDir.appendingPathComponent("SKILL.md"), encoding: .utf8))
             .map { ToolRegistry.list(ToolRegistry.parseFrontmatter($0).0["requires"]) } ?? []
+        SecretHandles.add(requires)   // #395
         // The one caller that takes a script's result as is: it's the secret, for a header. What the script prints or
         // raises is still scrubbed (#395, Quill's ruling on PR 2).
         let result = try await runner.result(tool, secrets: requires.filter { $0 != LinkedTools.tokenKey }, timeout: Self.timeout,

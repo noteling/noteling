@@ -91,8 +91,14 @@ final class ScriptRunner {
                           toolDir: toolDir, env: env, scrubResult: scrubResult)["result"] ?? NSNull()
     }
 
-    /// config.json's `env` as a script gets it.
-    static func configEnv(_ extra: [String: String], rule: LauncherEnvironment.Rule = LauncherEnvironment.current) -> [String: String] { extra }
+    /// config.json's `env` as a script gets it: in a home set by the environment, without a secret's handle, each one
+    /// dropped logged once (#395).
+    static func configEnv(_ extra: [String: String], rule: LauncherEnvironment.Rule = LauncherEnvironment.current) -> [String: String] {
+        for name in LauncherEnvironment.dropped(extra, rule: rule) where rule.firstReport("config env " + name) {
+            Log.info("secrets: \(name) in config.json env isn't passed to scripts (this home is set by the environment)")
+        }
+        return LauncherEnvironment.stripped(extra, rule: rule)
+    }
 
     /// The values a script's required secrets hand its child, by handle, each resolved as the child starts (#395).
     static func secretEnv(_ names: [String], for tool: String) -> [String: String] {

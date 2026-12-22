@@ -41,10 +41,10 @@ package enum Subprocess {
     }
 
     /// What every child starts from, before its own overlay: the launcher's environment, with the usual tool folders
-    /// on PATH.
+    /// on PATH, and in a home set by the environment without the secrets' handles (`LauncherEnvironment`).
     package static func baseEnvironment(_ source: [String: String] = ProcessInfo.processInfo.environment,
                                         rule: LauncherEnvironment.Rule = LauncherEnvironment.current) -> [String: String] {
-        var env = source
+        var env = LauncherEnvironment.stripped(source, rule: rule)   // #395: no handle from the launcher in an override home
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         env["PATH"] = [env["PATH"] ?? "", "/usr/local/bin", "/opt/homebrew/bin", "\(home)/.local/bin", "/usr/bin", "/bin"].joined(separator: ":")
         return env

@@ -15,9 +15,9 @@ enum Secrets {
     /// the app) always uses its own file store, so it never reads the person's Keychain, whatever the signing or its
     /// config.json says (#340). Otherwise config.json's `secretsStore` ("file" or "keychain") wins, else ("auto" or
     /// anything unknown) the Keychain for Developer ID builds and the file for dev builds.
-    static func chooseStore(configValue: String, isDeveloperID: Bool, environment: [String: String]) -> Store {
+    static func chooseStore(configValue: String, isDeveloperID: @autoclosure () -> Bool, environment: [String: String]) -> Store {
         if Config.overrideDir(environment) != nil { return .file }
-        return Store(rawValue: configValue) ?? (isDeveloperID ? .keychain : .file)
+        return Store(rawValue: configValue) ?? (isDeveloperID() ? .keychain : .file)
     }
     static var fileURL: URL { Config.dir.appendingPathComponent("secrets.json") }
 
@@ -65,8 +65,9 @@ enum Secrets {
     static func has(_ key: String) -> Bool { resolve(key, for: "a needs-secret check") != nil }
 
     /// Whether the environment Noteling was started with sets a handle, for the "needs secret" checks.
+    /// Only the default home counts it: a home set by the environment doesn't pass it on (#395).
     static func launcherHas(_ key: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
-        environment[key] != nil
+        currentSource == .store && environment[key] != nil
     }
 
     /// The one line a withheld home with a secrets.json logs at launch, so the reason its packs need secrets is plain.

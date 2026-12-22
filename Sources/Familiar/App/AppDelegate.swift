@@ -105,11 +105,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Log.info("Noteling launching (bundle: \(Bundle.main.bundleIdentifier ?? "none"), config: \(Config.file.path))")
         seedToolsIfMissing()
         MascotStyle.current = MascotStyle(rawValue: config.mascotStyle) ?? .innocent
-        Secrets.store = Secrets.chooseStore(configValue: config.secretsStore, isDeveloperID: Signing.isDeveloperID,
-                                             environment: ProcessInfo.processInfo.environment)
+        Secrets.begin(Secrets.prepareLaunch(config: config, isDeveloperID: Signing.isDeveloperID))   // as main.swift did, for this config
         Log.info("signing: \(Signing.description); secrets: \(Secrets.store.rawValue)"
                  + (Config.overrideDir(ProcessInfo.processInfo.environment) != nil ? " (home set by the environment)" : ""))
-        Secrets.source = Secrets.chooseSource(configValue: config.secretsSource, environment: ProcessInfo.processInfo.environment)
         if let line = Secrets.sourceNotice(source: Secrets.source, secretsFileExists: FileManager.default.fileExists(atPath: Secrets.fileURL.path)) {
             Log.info(line)
         }
@@ -428,6 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.settings.model.message = message
             }
             self.linkedTools.settingsSaved()   // a changed address, branch or token is checked right away
+            SecretHandles.register(self.config)   // a header or secret script saved now is a handle too (#395)
             self.assistant.reconfigure(self.effectiveConfig)
             self.runner.extraEnv = self.config.env
             MascotStyle.current = MascotStyle(rawValue: self.config.mascotStyle) ?? .innocent

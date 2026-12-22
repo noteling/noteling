@@ -104,7 +104,8 @@ struct Config: Codable {
         // config.json's key and the environment's are scrubbed like a resolved one (ruling g).
         if !trimmed.isEmpty { SecretScrub.remember("ANTHROPIC_API_KEY", trimmed); return trimmed }
         if let k = secret("ANTHROPIC_API_KEY") { return k }
-        if let env = environment["ANTHROPIC_API_KEY"], !env.isEmpty { SecretScrub.remember("ANTHROPIC_API_KEY", env); return env }
+        // The environment's key counts only in the default home: a home set by the environment doesn't pass it on (#395).
+        if source == .store, let env = environment["ANTHROPIC_API_KEY"], !env.isEmpty { SecretScrub.remember("ANTHROPIC_API_KEY", env); return env }
         return nil
     }
 
@@ -235,8 +236,14 @@ struct Config: Codable {
         }
     }
 
-    /// Stub.
-    static func peek(file: URL = Config.file) -> Config { Config() }
+    /// config.json as `read` would decode it, without writing or copying anything, or creating its folder: for a step
+    /// that only needs to know the settings, before any command runs (#395). Defaults when it's missing or unreadable.
+    static func peek(file: URL = Config.file) -> Config {
+        guard let data = try? Data(contentsOf: file), !data.isEmpty else { return Config() }
+        let decoder = JSONDecoder()
+        decoder.userInfo[skippedKeys] = SkippedKeys()
+        return (try? decoder.decode(Config.self, from: data)) ?? Config()
+    }
 
     /// Puts the original bytes at `bad`, owner-only (they may hold a key), replacing any older copy. False if it couldn't.
     static func keepCopy(_ data: Data, at bad: URL) -> Bool {
