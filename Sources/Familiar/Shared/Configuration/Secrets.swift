@@ -37,9 +37,19 @@ enum Secrets {
         return configValue == "fixture" ? .fixture : .withheld
     }
 
+    /// What `resolve` uses in place of this launch's source and store, for the current task and its children only.
+    /// Tests set it (`Secrets.$scope.withValue`), so a call site's own default runs without the real store.
+    struct Scope: Sendable { var source: Source; var file: URL }
+    @TaskLocal static var scope: Scope?
+    /// The source in effect here: the task's scope, else this launch's.
+    static var currentSource: Source { scope?.source ?? source }
+
     /// The only way a secret's value leaves the store: named by its handle, for the consumer about to use it (a
     /// script, a header, Settings, the linked tools). Withheld, it reads nothing and logs the handle once per consumer.
-    static func resolve(_ name: String, for consumer: String) -> String? { resolve(name, for: consumer, source: source) { get($0) } }
+    static func resolve(_ name: String, for consumer: String) -> String? {
+        if let scope { return resolve(name, for: consumer, source: scope.source) { fileValue($0, in: scope.file) } }
+        return resolve(name, for: consumer, source: source) { get($0) }
+    }
 
     static func resolve(_ name: String, for consumer: String, source: Source, read: (String) -> String?) -> String? {
         guard source != .withheld else {
@@ -49,12 +59,8 @@ enum Secrets {
         return read(name)
     }
 
-    /// Whether a handle would resolve, for the "needs secret" checks.
-    static func has(_ key: String) -> Bool { has(key, source: source) { get($0) } }
-
-    static func has(_ key: String, source: Source, read: (String) -> String?) -> Bool {
-        source != .withheld && read(key) != nil
-    }
+    /// Whether a handle resolves, for the "needs secret" checks.
+    static func has(_ key: String) -> Bool { resolve(key, for: "a needs-secret check") != nil }
 
     /// The one line a withheld home with a secrets.json logs at launch, so the reason its packs need secrets is plain.
     static func sourceNotice(source: Source, secretsFileExists: Bool) -> String? {
@@ -71,6 +77,12 @@ enum Secrets {
             lock.lock(); defer { lock.unlock() }
             return seen.insert(name + "\u{0}" + consumer).inserted
         }
+    }
+
+    /// A key's value in a file store, trimmed; nil when it's missing or empty.
+    private static func fileValue(_ key: String, in url: URL) -> String? {
+        let v = loadFile(url)[key]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (v?.isEmpty ?? true) ? nil : v
     }
 
     private static func loadFile(_ url: URL = fileURL) -> [String: String] {
@@ -118,7 +130,7 @@ enum Secrets {
     private static let legacyServices = ["com.isought.familiar", "com.familiar.app", "com.sidekick.app"]   // pre-rename entries are copied over on first read
 
     private static func get(_ key: String) -> String? {
-        if store == .file { let v = loadFile()[key]?.trimmingCharacters(in: .whitespacesAndNewlines); return (v?.isEmpty ?? true) ? nil : v }
+        if store == .file { return fileValue(key, in: fileURL) }
         if let v = read(key, service: service) { return v }
         // A dev build may have left the value in the file store; adopt it into the Keychain first (no prompt),
         // and only then look at entries written under older bundle ids (those can prompt once).

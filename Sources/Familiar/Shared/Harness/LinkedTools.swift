@@ -10,6 +10,8 @@ enum LinkedTools {
     /// The token's name among the secrets: kept like the others (the Keychain in signed builds), never written to
     /// config.json or the log, and never handed to a script.
     static let tokenKey = "NOTELING_TOOLS_REPO_TOKEN"
+    /// The token as the updater reads it by default, through `Secrets.resolve` (#395).
+    static let storedToken: @Sendable () -> String? = { Secrets.resolve(tokenKey, for: "the team tools") }
     static let checkInterval: TimeInterval = 600
     /// Opening Jobs checks again only after this long.
     static let openCheckInterval: TimeInterval = 60
@@ -393,7 +395,7 @@ final class LinkedToolsUpdater: ObservableObject {
     private var checkedSettings: Int?   // the address, branch and token the last check used, hashed
 
     init(folder: LinkedToolsFolder = LinkedToolsFolder(home: Config.dir), session: URLSession = LinkedTools.session,
-         token: @escaping () -> String? = { Secrets.resolve(LinkedTools.tokenKey, for: "the team tools") }, config: @escaping () -> Config) {
+         token: @escaping () -> String? = LinkedTools.storedToken, config: @escaping () -> Config) {
         self.folder = folder
         self.session = session
         self.token = token

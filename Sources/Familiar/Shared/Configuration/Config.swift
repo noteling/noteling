@@ -97,7 +97,7 @@ struct Config: Codable {
     /// environment. A home set by the environment that withholds secrets has no key at all, not even config.json's (#395).
     var resolvedApiKey: String? { resolvedApiKey(secret: { Secrets.resolve($0, for: "the Anthropic key") }) }
 
-    func resolvedApiKey(source: Secrets.Source = Secrets.source, secret: (String) -> String?) -> String? {
+    func resolvedApiKey(source: Secrets.Source = Secrets.currentSource, secret: (String) -> String?) -> String? {
         guard source != .withheld else { return nil }
         let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }

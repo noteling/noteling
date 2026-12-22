@@ -39,28 +39,45 @@ struct SecretsSourceTests {
         #expect(value == nil)
         #expect(reads.isEmpty)
         #expect(Secrets.resolve(LinkedTools.tokenKey, for: "linked tools", source: .withheld) { _ in "github_pat_x" } == nil)
-        #expect(!Secrets.has("SHOP_API_KEY", source: .withheld) { _ in "k1-value" })
     }
 
     @Test(arguments: [Secrets.Source.store, .fixture])
     func storeAndFixtureResolveFromTheStore(source: Secrets.Source) {
         #expect(Secrets.resolve("SHOP_API_KEY", for: "test", source: source) { $0 == "SHOP_API_KEY" ? "k1-value" : nil } == "k1-value")
         #expect(Secrets.resolve("OTHER", for: "test", source: source) { $0 == "SHOP_API_KEY" ? "k1-value" : nil } == nil)
-        #expect(Secrets.has("SHOP_API_KEY", source: source) { _ in "k1-value" })
-        #expect(!Secrets.has("SHOP_API_KEY", source: source) { _ in nil })
     }
 
-    /// Every value leaves the store through `Secrets.resolve`: no other file in Sources calls `Secrets.get`.
-    @Test func onlySecretsSwiftReadsTheStore() throws {
+    /// The "needs secret" checks ask `resolve` too, so a withheld home reports a stored value missing.
+    @Test func hasFollowsTheSource() throws {
+        try SecretsCallSiteTests.inScope(.withheld) { #expect(!Secrets.has("SHOP_API_KEY")) }
+        try SecretsCallSiteTests.inScope(.fixture) {
+            #expect(Secrets.has("SHOP_API_KEY"))
+            #expect(!Secrets.has("NOT_IN_THE_FIXTURE"))
+        }
+    }
+
+    /// Every value leaves the store through `Secrets.resolve`: no file in Sources calls `Secrets.get(`, and inside
+    /// Secrets.swift the store's `get(` is called from the body of `resolve(_:for:)` only.
+    @Test func onlyResolveReadsTheStore() throws {
         let root = #filePath.replacingOccurrences(of: "Tests/FamiliarTests/SecretsSourceTests.swift", with: "Sources/")
         let files = try #require(FileManager.default.enumerator(atPath: root)).compactMap { $0 as? String }
             .filter { $0.hasSuffix(".swift") }
         #expect(files.count > 50)
-        #expect(files.contains("Familiar/Shared/Configuration/Secrets.swift"))
-        for file in files where !file.hasSuffix("/Secrets.swift") {
+        let own = "Familiar/Shared/Configuration/Secrets.swift"
+        #expect(files.contains(own))
+        for file in files {
             let src = try String(contentsOfFile: root + file, encoding: .utf8)
             #expect(!src.contains("Secrets.get("), "\(file) uses Secrets.get(")
         }
+        let src = try String(contentsOfFile: root + own, encoding: .utf8)
+        let start = try #require(src.range(of: "    static func resolve(_ name: String, for consumer: String) -> String? {\n"))
+        let end = try #require(src.range(of: "\n    }\n", range: start.upperBound..<src.endIndex))
+        let calls = try NSRegularExpression(pattern: #"(?<![A-Za-z0-9_.])get\("#)
+            .matches(in: src, range: NSRange(src.startIndex..., in: src))
+            .compactMap { Range($0.range, in: src) }
+            .filter { !src[src.lineRange(for: $0)].contains("func get(") }   // the definition isn't a call
+        #expect(calls.count == 1, "Secrets.swift calls get( \(calls.count) times")
+        for call in calls { #expect(call.lowerBound > start.upperBound && call.upperBound < end.lowerBound, "get( called outside resolve(_:for:)") }
     }
 
     // MARK: - config.json apiKey (ruling g)

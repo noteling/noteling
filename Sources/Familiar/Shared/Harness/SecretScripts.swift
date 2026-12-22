@@ -118,6 +118,8 @@ struct SecretScriptFailure: LocalizedError {
 @MainActor
 final class ScriptedSecrets: ObservableObject {
     static let shared = ScriptedSecrets()
+    /// The saved secrets the headers name, as `warm` reads them by default, through `Secrets.resolve` (#395).
+    static let storedSecret: @Sendable (String) -> String? = { Secrets.resolve($0, for: "Claude headers") }
     nonisolated static let defaultKeep: TimeInterval = 60
     nonisolated static let longestKeep: TimeInterval = 3600
     /// A sign-in tool reads a file or renews over the network; one that hangs ends here, not with the turn.
@@ -155,7 +157,7 @@ final class ScriptedSecrets: ObservableObject {
 
     /// Makes the scripted secrets ahead of the first question, at launch and when Settings opens, so a failing script
     /// shows in Settings before anyone asks anything.
-    func warm(_ config: Config, secret: @escaping (String) -> String? = { Secrets.resolve($0, for: "Claude headers") }) {
+    func warm(_ config: Config, secret: @escaping (String) -> String? = ScriptedSecrets.storedSecret) {
         guard config.connectionMode != "claudeCode", !ConversationBackend.scriptedSecrets(config).isEmpty else { return }
         Task { _ = try? await headers(for: config, secret: secret) }
     }
