@@ -10,7 +10,7 @@ final class SettingsModel: ObservableObject {
     struct SecretStore {
         var get: (String) -> String?
         var set: (String, String) -> Bool
-        static let live = SecretStore(get: { Secrets.get($0) }, set: { Secrets.set($0, $1) })
+        static let live = SecretStore(get: { Secrets.resolve($0, for: "Settings") }, set: { Secrets.set($0, $1) })
     }
 
     /// Start at login. Tests pass their own, so nothing reaches SMAppService.

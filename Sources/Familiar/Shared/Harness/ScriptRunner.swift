@@ -89,6 +89,13 @@ final class ScriptRunner {
                           toolDir: toolDir, env: env)["result"] ?? NSNull()
     }
 
+    /// The values a script's required secrets hand its child, by handle, each resolved as the child starts (#395).
+    static func secretEnv(_ names: [String], for tool: String) -> [String: String] {
+        var env: [String: String] = [:]
+        for key in names { if let v = Secrets.resolve(key, for: "script \(tool)") { env[key] = v } }
+        return env
+    }
+
     private func execute(_ tool: ScriptTool, args: [String: Any], function: String? = nil, context: ScreenContext?, secrets: [String],
                          timeout: TimeInterval = 90, stopsWithCaller: Bool = false, toolDir home: URL? = nil,
                          env own: [String: String] = [:]) async throws -> [String: Any] {
@@ -103,7 +110,7 @@ final class ScriptRunner {
         if env["PYTHONDONTWRITEBYTECODE"] == nil { env["PYTHONDONTWRITEBYTECODE"] = "1" }
         env["NOTELING_TOOL_DIR"] = toolDir
         env["FAMILIAR_TOOL_DIR"] = toolDir   // earlier name, kept for existing packs
-        for key in secrets { if let v = Secrets.get(key) { env[key] = v } }
+        env.merge(Self.secretEnv(secrets, for: tool.id)) { _, secret in secret }
         if let context, let d = try? JSONSerialization.data(withJSONObject: context.json), let s = String(data: d, encoding: .utf8) {
             env["NOTELING_CONTEXT"] = s
             env["FAMILIAR_CONTEXT"] = s   // earlier name, kept for existing packs

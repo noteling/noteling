@@ -109,6 +109,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                              environment: ProcessInfo.processInfo.environment)
         Log.info("signing: \(Signing.description); secrets: \(Secrets.store.rawValue)"
                  + (Config.overrideDir(ProcessInfo.processInfo.environment) != nil ? " (home set by the environment)" : ""))
+        Secrets.source = Secrets.chooseSource(configValue: config.secretsSource, environment: ProcessInfo.processInfo.environment)
+        if let line = Secrets.sourceNotice(source: Secrets.source, secretsFileExists: FileManager.default.fileExists(atPath: Secrets.fileURL.path)) {
+            Log.info(line)
+        }
         setupHarness()
         setupAsk()
         setupAct()

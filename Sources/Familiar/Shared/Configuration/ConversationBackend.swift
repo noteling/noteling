@@ -6,7 +6,7 @@ import FamiliarRuntime
 /// before selecting a provider. Runtime providers do not depend on app services.
 enum ConversationBackend {
     /// `config` is the configuration in effect: your own, with what the team's tools set (`Config.applying`).
-    static func make(config: Config) -> (any ConversationClient)? { make(config: config, secret: { Secrets.get($0) }) }
+    static func make(config: Config) -> (any ConversationClient)? { make(config: config, secret: { Secrets.resolve($0, for: "Claude headers") }) }
 
     /// `secret` finds the secrets that header values name (`$NAME`); without one of them there is no client, and
     /// `setupMessage` says which is missing. A secret a script makes (`secretScripts`) is made right before each
@@ -45,7 +45,7 @@ enum ConversationBackend {
         return URLComponents(string: config.apiBaseURL)?.host?.lowercased() == "api.anthropic.com"
     }
 
-    static func setupMessage(config: Config) -> String { setupMessage(config: config, secret: { Secrets.get($0) }) }
+    static func setupMessage(config: Config) -> String { setupMessage(config: config, secret: { Secrets.resolve($0, for: "Claude headers") }) }
 
     static func setupMessage(config: Config, secret: (String) -> String?) -> String {
         if config.connectionMode == "claudeCode" {

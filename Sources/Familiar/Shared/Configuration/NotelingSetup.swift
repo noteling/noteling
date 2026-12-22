@@ -148,8 +148,13 @@ struct NotelingSetup: Equatable {
     /// Links the team's tools, saves the secrets and keeps its Claude settings (`SetupClaudeFile`, in `home`: never in
     /// config.json). `setSecret` is the Keychain (or a test's stand-in); an empty value removes a secret, so a repository
     /// given without a token drops one kept for an earlier repository. A file without a claude block leaves one kept
-    /// from an earlier file as it is.
-    func apply(to config: inout Config, home: URL = Config.dir, setSecret: (String, String) -> Bool) throws {
+    /// from an earlier file as it is. A home set by the environment (`source` isn't `store`) takes no secrets from a
+    /// setup file, the repository's token included: the file is refused before anything changes (#395).
+    func apply(to config: inout Config, home: URL = Config.dir, source: Secrets.Source = Secrets.currentSource,
+               setSecret: (String, String) -> Bool) throws {
+        if source != .store, !secrets.isEmpty || toolsRepo?.token != nil {
+            throw NotelingSetupError("This home is set by the environment, so a setup file's secrets aren't saved here. Nothing was changed.")
+        }
         var failed: [String] = []
         var claudeProblem: String?
         if let claudeJSON, claude != nil {
