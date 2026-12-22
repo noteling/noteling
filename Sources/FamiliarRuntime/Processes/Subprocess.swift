@@ -40,6 +40,24 @@ package enum Subprocess {
         }
     }
 
+    /// What every child starts from, before its own overlay: the launcher's environment, with the usual tool folders
+    /// on PATH, and in a home set by the environment without the secrets' handles (`LauncherEnvironment`).
+    package static func baseEnvironment(_ source: [String: String] = ProcessInfo.processInfo.environment,
+                                        rule: LauncherEnvironment.Rule = LauncherEnvironment.current) -> [String: String] {
+        var env = LauncherEnvironment.stripped(source, rule: rule)   // #395: no handle from the launcher in an override home
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        env["PATH"] = [env["PATH"] ?? "", "/usr/local/bin", "/opt/homebrew/bin", "\(home)/.local/bin", "/usr/bin", "/bin"].joined(separator: ":")
+        return env
+    }
+
+    /// A child's whole environment: the base, then what this run alone gets on top, which wins.
+    package static func environment(_ source: [String: String] = ProcessInfo.processInfo.environment, overlay: [String: String],
+                                    rule: LauncherEnvironment.Rule = LauncherEnvironment.current) -> [String: String] {
+        var env = baseEnvironment(source, rule: rule)
+        for (k, v) in overlay { env[k] = v }
+        return env
+    }
+
     private static func launch(_ exe: String, _ args: [String], stdin: Data?, cwd: URL?,
                                env extra: [String: String], timeout: TimeInterval, handle: Handle) async throws -> SubprocessResult {
         try await withCheckedThrowingContinuation { cont in
@@ -47,11 +65,7 @@ package enum Subprocess {
             p.executableURL = URL(fileURLWithPath: exe)
             p.arguments = args
             p.currentDirectoryURL = cwd
-            var env = ProcessInfo.processInfo.environment
-            let home = FileManager.default.homeDirectoryForCurrentUser.path
-            env["PATH"] = [env["PATH"] ?? "", "/usr/local/bin", "/opt/homebrew/bin", "\(home)/.local/bin", "/usr/bin", "/bin"].joined(separator: ":")
-            for (k, v) in extra { env[k] = v }
-            p.environment = env
+            p.environment = environment(overlay: extra)
 
             let outPipe = Pipe(), errPipe = Pipe(), inPipe = Pipe()
             p.standardOutput = outPipe

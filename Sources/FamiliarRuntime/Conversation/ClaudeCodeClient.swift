@@ -280,8 +280,9 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
 
     /// Preserve the CLI's normal login while excluding API/gateway/provider and
     /// nested-session overrides inherited from an app launcher or development shell.
-    static func environment(_ source: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
-        var env = source.filter {
+    static func environment(_ source: [String: String] = ProcessInfo.processInfo.environment,
+                            rule: LauncherEnvironment.Rule = LauncherEnvironment.current) -> [String: String] {
+        var env = LauncherEnvironment.stripped(source, rule: rule).filter {   // #395: and no handle in an override home
             !$0.key.hasPrefix("ANTHROPIC_") && !$0.key.hasPrefix("CLAUDE_CODE_") && $0.key != "CLAUDECODE"
         }
         let home = FileManager.default.homeDirectoryForCurrentUser.path

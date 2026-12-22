@@ -97,13 +97,15 @@ struct Config: Codable {
     /// environment. A home set by the environment that withholds secrets has no key at all, not even config.json's (#395).
     var resolvedApiKey: String? { resolvedApiKey(secret: { Secrets.resolve($0, for: "the Anthropic key") }) }
 
-    func resolvedApiKey(source: Secrets.Source = Secrets.currentSource, secret: (String) -> String?) -> String? {
+    func resolvedApiKey(source: Secrets.Source = Secrets.currentSource, environment: [String: String] = ProcessInfo.processInfo.environment,
+                        secret: (String) -> String?) -> String? {
         guard source != .withheld else { return nil }
         let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         // config.json's key and the environment's are scrubbed like a resolved one (ruling g).
         if !trimmed.isEmpty { SecretScrub.remember("ANTHROPIC_API_KEY", trimmed); return trimmed }
         if let k = secret("ANTHROPIC_API_KEY") { return k }
-        if let env = ProcessInfo.processInfo.environment["ANTHROPIC_API_KEY"], !env.isEmpty { SecretScrub.remember("ANTHROPIC_API_KEY", env); return env }
+        // The environment's key counts only in the default home: a home set by the environment doesn't pass it on (#395).
+        if source == .store, let env = environment["ANTHROPIC_API_KEY"], !env.isEmpty { SecretScrub.remember("ANTHROPIC_API_KEY", env); return env }
         return nil
     }
 
@@ -232,6 +234,15 @@ struct Config: Codable {
             log("config: \(file.lastPathComponent) couldn't be read (\(describe(error))); using defaults, the file was left as it is" + (kept ? " and copied to \(bad.lastPathComponent)" : "; copying it to \(bad.lastPathComponent) failed"))
             return ConfigRead(config: Config(), problem: .unreadable(kept: kept))
         }
+    }
+
+    /// config.json as `read` would decode it, without writing or copying anything, or creating its folder: for a step
+    /// that only needs to know the settings, before any command runs (#395). Defaults when it's missing or unreadable.
+    static func peek(file: URL = Config.file) -> Config {
+        guard let data = try? Data(contentsOf: file), !data.isEmpty else { return Config() }
+        let decoder = JSONDecoder()
+        decoder.userInfo[skippedKeys] = SkippedKeys()
+        return (try? decoder.decode(Config.self, from: data)) ?? Config()
     }
 
     /// Puts the original bytes at `bad`, owner-only (they may hold a key), replacing any older copy. False if it couldn't.

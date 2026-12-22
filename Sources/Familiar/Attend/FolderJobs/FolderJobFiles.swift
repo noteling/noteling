@@ -151,6 +151,7 @@ enum FolderJobFiles {
             var seen = Set<String>()
             requires = list.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty && $0 != LinkedTools.tokenKey && seen.insert($0).inserted }   // that token is Noteling's own
+            SecretHandles.add(requires)   // before the job can run (#395)
         }
         var contributors: [String] = []
         if let raw = object["contributor"], !(raw is NSNull) {

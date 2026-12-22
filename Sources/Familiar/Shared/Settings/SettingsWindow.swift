@@ -21,6 +21,14 @@ final class SettingsModel: ObservableObject {
                                     turn: { on in if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } })
     }
 
+    /// What Settings says in a home set by the environment that withholds secrets (#395): what's typed is saved, but
+    /// this home doesn't use it, so it shouldn't look lost. Nil anywhere else.
+    static func secretsNotice(source: Secrets.Source) -> String? {
+        guard source == .withheld else { return nil }
+        return "This home is set by the environment and doesn't use saved secrets: what you save here is kept, but no pack, job "
+            + #"or Claude connection gets it. Add "secretsSource": "fixture" to its config.json to use them."#
+    }
+
     private let secrets: SecretStore
     private let loginItem: LoginItem
     private let writeConfig: (Config) -> Void
@@ -473,6 +481,9 @@ struct SettingsView: View {
                 }.font(.caption)
             }
             Section("Tool packs") {
+                if let notice = SettingsModel.secretsNotice(source: Secrets.source) {
+                    Text(notice).font(.caption).foregroundStyle(.orange)
+                }
                 if model.packSecrets.isEmpty {
                     Text("No pack or job needs a secret. Add `requires: [NAME]` to a pack's SKILL.md or a job's job.json and it will appear here.")
                         .font(.caption).foregroundStyle(.secondary)

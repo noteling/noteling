@@ -267,6 +267,7 @@ final class ToolRegistry {
                 pack.description = fm["description"] as? String ?? ""
                 pack.body = body.trimmingCharacters(in: .whitespacesAndNewlines)
                 pack.requires = Self.list(fm["requires"]).filter { $0 != LinkedTools.tokenKey }   // that token is Noteling's own
+                SecretHandles.add(pack.requires)   // before any of its scripts can run (#395)
                 pack.irreversible = Self.list(fm["irreversible"])
                 pack.sources = Self.list(fm["sources"])
                 pack.brief = Self.list(fm["brief"]).first
@@ -504,9 +505,10 @@ final class ToolRegistry {
     }
 
     /// Required secrets that are not in the Keychain, per pack.
-    func missingRequirements(for packs: [ToolPack]) -> [(pack: ToolPack, keys: [String])] {
+    func missingRequirements(for packs: [ToolPack], environment: [String: String] = ProcessInfo.processInfo.environment)
+        -> [(pack: ToolPack, keys: [String])] {
         packs.compactMap { p in
-            let missing = p.requires.filter { !Secrets.has($0) && ProcessInfo.processInfo.environment[$0] == nil }
+            let missing = p.requires.filter { !Secrets.has($0) && !Secrets.launcherHas($0, environment: environment) }
             return missing.isEmpty ? nil : (p, missing)
         }
     }

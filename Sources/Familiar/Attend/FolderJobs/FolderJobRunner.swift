@@ -58,7 +58,7 @@ final class FolderJobRunner: ObservableObject {
     var memory: MemoryLog?
     /// Folders a job.py may import from, asked at each run.
     var importPaths: () -> [URL] = { [] }
-    var hasSecret: (String) -> Bool = { Secrets.has($0) || ProcessInfo.processInfo.environment[$0] != nil }
+    var hasSecret: (String) -> Bool = { Secrets.has($0) || Secrets.launcherHas($0) }
 
     static let tickSeconds: Double = 30
     static let afterWakeSeconds: Double = 10

@@ -12,6 +12,7 @@ enum ConversationBackend {
     /// `setupMessage` says which is missing. A secret a script makes (`secretScripts`) is made right before each
     /// request instead (`ScriptedSecrets`), so a short-lived token stays current however long the client lives.
     static func make(config: Config, secret: @escaping (String) -> String?) -> (any ConversationClient)? {
+        SecretHandles.register(config)   // the team's headers too, before any client can start a child (#395)
         if config.connectionMode == "claudeCode" {
             guard ClaudeCodeClient.executable(config: config) != nil else { return nil }
             return ClaudeCodeClient(config: config)
