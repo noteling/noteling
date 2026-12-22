@@ -149,7 +149,8 @@ struct NotelingSetup: Equatable {
     /// config.json). `setSecret` is the Keychain (or a test's stand-in); an empty value removes a secret, so a repository
     /// given without a token drops one kept for an earlier repository. A file without a claude block leaves one kept
     /// from an earlier file as it is.
-    func apply(to config: inout Config, home: URL = Config.dir, setSecret: (String, String) -> Bool) throws {
+    func apply(to config: inout Config, home: URL = Config.dir, source: Secrets.Source = Secrets.source,
+               setSecret: (String, String) -> Bool) throws {
         var failed: [String] = []
         var claudeProblem: String?
         if let claudeJSON, claude != nil {

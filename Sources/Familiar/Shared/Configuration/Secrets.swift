@@ -21,6 +21,19 @@ enum Secrets {
     }
     static var fileURL: URL { Config.dir.appendingPathComponent("secrets.json") }
 
+    enum Source: Equatable, Sendable { case store, withheld, fixture }
+    nonisolated(unsafe) static var source: Source = .store
+
+    static func chooseSource(configValue: String, environment: [String: String]) -> Source { .store }
+
+    static func resolve(_ name: String, for consumer: String) -> String? { resolve(name, for: consumer, source: source) { get($0) } }
+
+    static func resolve(_ name: String, for consumer: String, source: Source, read: (String) -> String?) -> String? { read(name) }
+
+    static func has(_ key: String, source: Source, read: (String) -> String?) -> Bool { read(key) != nil }
+
+    static func sourceNotice(source: Source, secretsFileExists: Bool) -> String? { nil }
+
     private static func loadFile(_ url: URL = fileURL) -> [String: String] {
         guard let data = try? Data(contentsOf: url), let d = try? JSONSerialization.jsonObject(with: data) as? [String: String] else { return [:] }
         return d

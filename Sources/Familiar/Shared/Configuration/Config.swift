@@ -48,6 +48,7 @@ struct Config: Codable {
     var memosHidden: Bool = false             // your notes, off the screen from Noteling's menu until shown again
     var pokeHintsShown: Int = 0               // the "double-click to chat" callout shows on the first few pokes
     var secretsStore: String = "auto"         // "auto": Keychain for Developer ID builds, file for dev builds; or "file" / "keychain"
+    var secretsSource: String = ""
     var watchMaxImages: Int = 60              // Watch me: most images sent to Claude when writing a recording up
     var watchCropWidth: Int = 900             // Watch me: crop around each click, in screen points
     var watchCropHeight: Int = 560
@@ -95,7 +96,7 @@ struct Config: Codable {
     /// An explicit key in config.json wins (a deliberate dev override), then the Keychain (what Settings saves), then the environment.
     var resolvedApiKey: String? { resolvedApiKey(secret: { Secrets.get($0) }) }
 
-    func resolvedApiKey(secret: (String) -> String?) -> String? {
+    func resolvedApiKey(source: Secrets.Source = Secrets.source, secret: (String) -> String?) -> String? {
         let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
         if let k = secret("ANTHROPIC_API_KEY") { return k }
