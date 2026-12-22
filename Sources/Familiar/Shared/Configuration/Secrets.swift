@@ -56,7 +56,9 @@ enum Secrets {
             if Withheld.shared.first(name, consumer) { Log.info("secrets: \(name) not resolved for \(consumer) (this home is set by the environment)") }
             return nil
         }
-        return read(name)
+        guard let value = read(name) else { return nil }
+        SecretScrub.remember(name, value)   // whatever leaves the store is scrubbed from what scripts and the log say
+        return value
     }
 
     /// Whether a handle resolves, for the "needs secret" checks.
