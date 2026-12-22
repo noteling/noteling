@@ -87,7 +87,7 @@ struct SecretScrubTests {
         let root: URL
         var tools: URL { root.appendingPathComponent("tools") }
 
-        init(_ name: String, script body: String) throws {
+        init(_ name: String, script body: String, valueFrom variable: String = "SCRUB_TEST_VALUE") throws {
             root = FileManager.default.temporaryDirectory.appendingPathComponent("\(name)-\(UUID().uuidString)")
             try SecretScriptsTests.Place.write("---\nname: Shop\n---\nShop tools.", to: tools.appendingPathComponent("shop/SKILL.md"))
             try SecretScriptsTests.Place.write("""
@@ -95,7 +95,7 @@ struct SecretScrubTests {
 
             def run():
                 \"\"\"Prints, returns or raises the value it's given.\"\"\"
-                value = os.environ["SCRUB_TEST_VALUE"]
+                value = os.environ["\(variable)"]
             \(body)
             """, to: tools.appendingPathComponent("shop/scripts/orders.py"))
         }
@@ -166,21 +166,64 @@ struct SecretScrubTests {
 
     @Test func theSecretMakingCallGetsItsResultAsIsButNotItsErrors() async throws {
         let pack = try Pack("scrub-made", script: "    return value")
-        let raises = try Pack("scrub-made-raises", script: "    raise RuntimeError(\"refused \" + value)")
-        defer { try? FileManager.default.removeItem(at: pack.root); try? FileManager.default.removeItem(at: raises.root) }
+        defer { try? FileManager.default.removeItem(at: pack.root) }
         try await Self.scoped {
             let value = Self.unique("sv")
             SecretScrub.remember("GATEWAY_TOKEN", value)
             let runner = ScriptRunner(config: Config())
-            #expect(try await runner.result(pack.tool, env: ["SCRUB_TEST_VALUE": value], scrubsResult: false) as? String == value)
-            #expect(try await runner.result(pack.tool, env: ["SCRUB_TEST_VALUE": value]) as? String == "‹secret GATEWAY_TOKEN›")
-            do {
-                _ = try await runner.result(raises.tool, env: ["SCRUB_TEST_VALUE": value], scrubsResult: false)
-                Issue.record("should have failed")
-            } catch let failure as ScriptRunnerError {
-                #expect(!failure.message.contains(value) && failure.message.contains("‹secret GATEWAY_TOKEN›"))
+            let asIs = try await runner.result(pack.tool, env: ["SCRUB_TEST_VALUE": value], scrubResult: false)
+            let scrubbed = try await runner.result(pack.tool, env: ["SCRUB_TEST_VALUE": value])
+            #expect(asIs as? String == value)
+            #expect(scrubbed as? String == "‹secret GATEWAY_TOKEN›")
+        }
+    }
+
+    /// Quill's condition 2: with the opt-out, a secret script's error, traceback and stderr holding a secret its pack
+    /// requires still come back scrubbed. The value reaches the script as a required secret, resolved from a fixture.
+    @Test func underTheOptOutARequiredSecretInAnErrorTracebackOrStderrIsScrubbed() async throws {
+        let raises = try Pack("scrub-optout-raises", script: "    raise RuntimeError(\"refused \" + value)", valueFrom: "SHOP_GW")
+        let dies = try Pack("scrub-optout-dies", script: "    print(\"stderr \" + value, file=sys.stderr); sys.stderr.flush(); os._exit(3)",
+                            valueFrom: "SHOP_GW")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("scrub-optout-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { for url in [raises.root, dies.root, dir] { try? FileManager.default.removeItem(at: url) } }
+        let value = Self.unique("gw-required")
+        let file = dir.appendingPathComponent("secrets.json")
+        try JSONSerialization.data(withJSONObject: ["SHOP_GW": value]).write(to: file)
+        try await Self.scoped {
+            try await Secrets.$scope.withValue(Secrets.Scope(source: .fixture, file: file)) {
+                let runner = ScriptRunner(config: Config())
+                for pack in [raises, dies] {
+                    do {
+                        _ = try await runner.result(pack.tool, secrets: ["SHOP_GW"], scrubResult: false)
+                        Issue.record("\(pack.root.lastPathComponent) should have failed")
+                    } catch let failure as ScriptRunnerError {
+                        #expect(!failure.message.contains(value), "\(pack.root.lastPathComponent)")
+                        #expect(failure.message.contains("‹secret SHOP_GW›"), "\(pack.root.lastPathComponent)")
+                        #expect(!(failure.raised ?? "").contains(value))
+                        if pack.root == raises.root {   // the error and the traceback's last line both held it
+                            #expect(failure.message.components(separatedBy: "‹secret SHOP_GW›").count >= 3)
+                        }
+                    }
+                }
             }
         }
+    }
+
+    /// Quill's condition 1: only SecretScripts.swift opts out of the result scrub.
+    @Test func onlySecretScriptsOptsOutOfTheResultScrub() throws {
+        let root = #filePath.replacingOccurrences(of: "Tests/FamiliarTests/SecretScrubTests.swift", with: "Sources/")
+        let files = try #require(FileManager.default.enumerator(atPath: root)).compactMap { $0 as? String }
+            .filter { $0.hasSuffix(".swift") }
+        #expect(files.count > 50)
+        let own = "Familiar/Shared/Harness/SecretScripts.swift", runner = "Familiar/Shared/Harness/ScriptRunner.swift"
+        #expect(files.contains(own) && files.contains(runner))
+        for file in files where file != own && file != runner {
+            let src = try String(contentsOfFile: root + file, encoding: .utf8)
+            #expect(!src.contains("scrubResult"), "\(file) mentions scrubResult")
+        }
+        let src = try String(contentsOfFile: root + own, encoding: .utf8)
+        #expect(src.components(separatedBy: "scrubResult: false").count == 2, "SecretScripts.swift should opt out exactly once")
     }
 
     // A made secret joins the set, and its header still carries the real value.
@@ -192,6 +235,11 @@ struct SecretScrubTests {
             let headers = try await place.secrets().headers(for: place.config, secret: { _ in nil })
             #expect(headers["Authorization"] == "Bearer \(made)")
             #expect(SecretScrub.scrub("sent Bearer \(made)") == "sent ‹secret GATEWAY_TOKEN›")
+            // Quill's condition 3: another tool's later output holding it is scrubbed.
+            let other = try Pack("scrub-made-later", script: "    return {\"echo\": value}")
+            defer { try? FileManager.default.removeItem(at: other.root) }
+            let echoed = try await ScriptRunner(config: Config()).result(other.tool, env: ["SCRUB_TEST_VALUE": "Bearer \(made)"]) as? [String: Any]
+            #expect(echoed?["echo"] as? String == "‹secret GATEWAY_TOKEN›")
         }
     }
 
