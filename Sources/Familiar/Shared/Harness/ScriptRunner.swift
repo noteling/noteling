@@ -103,7 +103,7 @@ final class ScriptRunner {
         if env["PYTHONDONTWRITEBYTECODE"] == nil { env["PYTHONDONTWRITEBYTECODE"] = "1" }
         env["NOTELING_TOOL_DIR"] = toolDir
         env["FAMILIAR_TOOL_DIR"] = toolDir   // earlier name, kept for existing packs
-        for key in secrets { if let v = Secrets.get(key) { env[key] = v } }
+        for key in secrets { if let v = Secrets.resolve(key, for: "script \(tool.id)") { env[key] = v } }
         if let context, let d = try? JSONSerialization.data(withJSONObject: context.json), let s = String(data: d, encoding: .utf8) {
             env["NOTELING_CONTEXT"] = s
             env["FAMILIAR_CONTEXT"] = s   // earlier name, kept for existing packs

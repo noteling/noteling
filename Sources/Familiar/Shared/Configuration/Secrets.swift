@@ -21,18 +21,57 @@ enum Secrets {
     }
     static var fileURL: URL { Config.dir.appendingPathComponent("secrets.json") }
 
+    /// Where a handle's value may come from this launch (#395).
+    /// - `store`: the default home's store (Keychain or file), as always.
+    /// - `withheld`: a home named by `$NOTELING_HOME` / `$FAMILIAR_HOME` resolves nothing, so a pack or job that needs a
+    ///   secret shows it's missing and doesn't run, and the team-tools token is unresolved too.
+    /// - `fixture`: that home said `"secretsSource": "fixture"` in its config.json, so its own secrets.json is read.
+    ///   Its values are test values by declaration; Noteling can't check that.
     enum Source: Equatable, Sendable { case store, withheld, fixture }
     nonisolated(unsafe) static var source: Source = .store
 
-    static func chooseSource(configValue: String, environment: [String: String]) -> Source { .store }
+    /// The default home always uses its store, whatever config.json says. A home set by the environment is withheld
+    /// unless config.json's `secretsSource` is exactly "fixture".
+    static func chooseSource(configValue: String, environment: [String: String]) -> Source {
+        guard Config.overrideDir(environment) != nil else { return .store }
+        return configValue == "fixture" ? .fixture : .withheld
+    }
 
+    /// The only way a secret's value leaves the store: named by its handle, for the consumer about to use it (a
+    /// script, a header, Settings, the linked tools). Withheld, it reads nothing and logs the handle once per consumer.
     static func resolve(_ name: String, for consumer: String) -> String? { resolve(name, for: consumer, source: source) { get($0) } }
 
-    static func resolve(_ name: String, for consumer: String, source: Source, read: (String) -> String?) -> String? { read(name) }
+    static func resolve(_ name: String, for consumer: String, source: Source, read: (String) -> String?) -> String? {
+        guard source != .withheld else {
+            if Withheld.shared.first(name, consumer) { Log.info("secrets: \(name) not resolved for \(consumer) (this home is set by the environment)") }
+            return nil
+        }
+        return read(name)
+    }
 
-    static func has(_ key: String, source: Source, read: (String) -> String?) -> Bool { read(key) != nil }
+    /// Whether a handle would resolve, for the "needs secret" checks.
+    static func has(_ key: String) -> Bool { has(key, source: source) { get($0) } }
 
-    static func sourceNotice(source: Source, secretsFileExists: Bool) -> String? { nil }
+    static func has(_ key: String, source: Source, read: (String) -> String?) -> Bool {
+        source != .withheld && read(key) != nil
+    }
+
+    /// The one line a withheld home with a secrets.json logs at launch, so the reason its packs need secrets is plain.
+    static func sourceNotice(source: Source, secretsFileExists: Bool) -> String? {
+        guard source == .withheld, secretsFileExists else { return nil }
+        return #"secrets: this home is set by the environment; its secrets.json is not read. Add "secretsSource": "fixture" to use it"#
+    }
+
+    /// Handles already logged as withheld, by consumer, so a script run in a loop logs its handle once.
+    private final class Withheld: @unchecked Sendable {
+        static let shared = Withheld()
+        private let lock = NSLock()
+        private var seen: Set<String> = []
+        func first(_ name: String, _ consumer: String) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            return seen.insert(name + "\u{0}" + consumer).inserted
+        }
+    }
 
     private static func loadFile(_ url: URL = fileURL) -> [String: String] {
         guard let data = try? Data(contentsOf: url), let d = try? JSONSerialization.jsonObject(with: data) as? [String: String] else { return [:] }
@@ -78,7 +117,7 @@ enum Secrets {
 
     private static let legacyServices = ["com.isought.familiar", "com.familiar.app", "com.sidekick.app"]   // pre-rename entries are copied over on first read
 
-    static func get(_ key: String) -> String? {
+    private static func get(_ key: String) -> String? {
         if store == .file { let v = loadFile()[key]?.trimmingCharacters(in: .whitespacesAndNewlines); return (v?.isEmpty ?? true) ? nil : v }
         if let v = read(key, service: service) { return v }
         // A dev build may have left the value in the file store; adopt it into the Keychain first (no prompt),
@@ -135,5 +174,4 @@ enum Secrets {
         return items.compactMap { $0[kSecAttrAccount as String] as? String }.sorted()
     }
 
-    static func has(_ key: String) -> Bool { get(key) != nil }
 }

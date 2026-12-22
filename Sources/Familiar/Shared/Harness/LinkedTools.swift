@@ -393,7 +393,7 @@ final class LinkedToolsUpdater: ObservableObject {
     private var checkedSettings: Int?   // the address, branch and token the last check used, hashed
 
     init(folder: LinkedToolsFolder = LinkedToolsFolder(home: Config.dir), session: URLSession = LinkedTools.session,
-         token: @escaping () -> String? = { Secrets.get(LinkedTools.tokenKey) }, config: @escaping () -> Config) {
+         token: @escaping () -> String? = { Secrets.resolve(LinkedTools.tokenKey, for: "the team tools") }, config: @escaping () -> Config) {
         self.folder = folder
         self.session = session
         self.token = token

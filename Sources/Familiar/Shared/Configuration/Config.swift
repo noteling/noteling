@@ -48,7 +48,7 @@ struct Config: Codable {
     var memosHidden: Bool = false             // your notes, off the screen from Noteling's menu until shown again
     var pokeHintsShown: Int = 0               // the "double-click to chat" callout shows on the first few pokes
     var secretsStore: String = "auto"         // "auto": Keychain for Developer ID builds, file for dev builds; or "file" / "keychain"
-    var secretsSource: String = ""
+    var secretsSource: String = ""            // a home set by $NOTELING_HOME only: "fixture" reads its own secrets.json; anything else resolves no secret (`Secrets.chooseSource`)
     var watchMaxImages: Int = 60              // Watch me: most images sent to Claude when writing a recording up
     var watchCropWidth: Int = 900             // Watch me: crop around each click, in screen points
     var watchCropHeight: Int = 560
@@ -93,10 +93,12 @@ struct Config: Codable {
         return target
     }
 
-    /// An explicit key in config.json wins (a deliberate dev override), then the Keychain (what Settings saves), then the environment.
-    var resolvedApiKey: String? { resolvedApiKey(secret: { Secrets.get($0) }) }
+    /// An explicit key in config.json wins (a deliberate dev override), then the Keychain (what Settings saves), then the
+    /// environment. A home set by the environment that withholds secrets has no key at all, not even config.json's (#395).
+    var resolvedApiKey: String? { resolvedApiKey(secret: { Secrets.resolve($0, for: "the Anthropic key") }) }
 
     func resolvedApiKey(source: Secrets.Source = Secrets.source, secret: (String) -> String?) -> String? {
+        guard source != .withheld else { return nil }
         let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { return trimmed }
         if let k = secret("ANTHROPIC_API_KEY") { return k }
@@ -178,6 +180,7 @@ struct Config: Codable {
         memosHidden = value(Bool.self, .memosHidden) ?? d.memosHidden
         pokeHintsShown = value(Int.self, .pokeHintsShown) ?? 0
         secretsStore = value(String.self, .secretsStore) ?? d.secretsStore
+        secretsSource = value(String.self, .secretsSource) ?? d.secretsSource
         watchMaxImages = value(Int.self, .watchMaxImages) ?? d.watchMaxImages
         watchCropWidth = value(Int.self, .watchCropWidth) ?? d.watchCropWidth
         watchCropHeight = value(Int.self, .watchCropHeight) ?? d.watchCropHeight
