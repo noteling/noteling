@@ -664,12 +664,22 @@ struct HeadlessEnsureTests {
     }
 
     /// The unified log: `ensure` writes none, so nothing there can carry the number or the token.
+    /// Every file `ensure` lives in since the split (each read with `try`, so a missing or renamed one fails).
+    static let ensureFiles = ["HeadlessEnsure.swift", "HeadlessEnsure+Model.swift", "HeadlessEnsure+Pure.swift",
+                              "HeadlessEnsure+Arguments.swift", "HeadlessEnsure+Recovery.swift", "EnsureBindings.swift",
+                              "LiveZoom.swift"]
+
     @Test func ensureWritesNoLog() throws {
-        let src = try String(contentsOfFile: #filePath.replacingOccurrences(of: "Tests/FamiliarTests/HeadlessEnsureTests.swift",
-                                                                             with: "Sources/Familiar/App/Commands/HeadlessEnsure.swift"), encoding: .utf8)
-        for call in ["Logger(", "os_log", "NSLog", "standardError", "stderr", "Timing.", "debugPrint", "dump("] {
-            #expect(!src.contains(call), "HeadlessEnsure.swift uses \(call)")
+        let dir = #filePath.replacingOccurrences(of: "Tests/FamiliarTests/HeadlessEnsureTests.swift",
+                                                 with: "Sources/Familiar/App/Commands/")
+        for file in Self.ensureFiles {
+            let src = try String(contentsOfFile: dir + file, encoding: .utf8)
+            for call in ["Logger(", "os_log", "NSLog", "standardError", "stderr", "Timing.", "debugPrint", "dump("] {
+                #expect(!src.contains(call), "\(file) uses \(call)")
+            }
         }
+        let prefixed = try FileManager.default.contentsOfDirectory(atPath: dir).filter { $0.hasPrefix("HeadlessEnsure") }
+        #expect(Set(prefixed) == Set(Self.ensureFiles.filter { $0.hasPrefix("HeadlessEnsure") }))
     }
 
     // MARK: - The key file (Quill review r1 F1): what carries a binding between separate processes
