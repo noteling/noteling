@@ -235,6 +235,9 @@ struct Config: Codable {
         }
     }
 
+    /// Stub.
+    static func peek(file: URL = Config.file) -> Config { Config() }
+
     /// Puts the original bytes at `bad`, owner-only (they may hold a key), replacing any older copy. False if it couldn't.
     static func keepCopy(_ data: Data, at bad: URL) -> Bool {
         let fm = FileManager.default

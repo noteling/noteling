@@ -103,6 +103,95 @@ struct LauncherEnvTests {
         }
     }
 
+    /// Quill's condition c: the collision is logged, once per name.
+    @Test func anEssentialNameNamedAsASecretIsLoggedOnce() {
+        let rule = LauncherEnvironment.Rule(strips: true)
+        let lines = SecretHandles.add(["HOME", "SHOP_API_KEY"], to: rule)
+        #expect(lines.count == 1 && lines.first?.contains("HOME") == true)
+        #expect(SecretHandles.add(["HOME"], to: rule).isEmpty)
+        #expect(rule.handles.contains("SHOP_API_KEY"))
+    }
+
+    // MARK: - Headless commands (Quill's ruling on the PR 1 gap)
+
+    /// A home set by the environment, with a secrets.json and the launcher's own copies of the same names.
+    struct Home {
+        let dir: URL
+        var secrets: URL { dir.appendingPathComponent("secrets.json") }
+        var environment: [String: String] { LauncherEnvTests.launcher.merging(["NOTELING_HOME": dir.path]) { _, home in home } }
+        init() throws {
+            dir = FileManager.default.temporaryDirectory.appendingPathComponent("launcher-env-home-\(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: ["SHOP_GW": "home-gw", "GATEWAY_TOKEN": "home-tok", "ANTHROPIC_API_KEY": "sk-home"])
+                .write(to: secrets)
+        }
+    }
+
+    /// What headless --ask reads, through prepareLaunch: the Claude client its headers need and the Anthropic key.
+    static func asks(_ config: Config, in home: Home, rule: LauncherEnvironment.Rule) throws -> (Secrets.Launch, Bool, String?) {
+        let launch = Secrets.prepareLaunch(config: config, environment: home.environment, isDeveloperID: true, rule: rule)
+        return try LauncherEnvironment.$scope.withValue(rule) {
+            try Secrets.$scope.withValue(Secrets.Scope(source: launch.source, file: home.secrets)) {
+                var plain = Config()
+                plain.connectionMode = "api"
+                return (launch, ConversationBackend.make(config: config) != nil, plain.resolvedApiKey(environment: home.environment, secret: {
+                    Secrets.resolve($0, for: "the Anthropic key")
+                }))
+            }
+        }
+    }
+
+    @Test func headlessAskInAnOverrideHomeWithoutASecretsSourceReadsNothingAndStrips() throws {
+        let home = try Home()
+        defer { try? FileManager.default.removeItem(at: home.dir) }
+        var config = Self.gatewayConfig
+        config.apiSecretScripts = [:]   // the token is a saved secret here, so only the home's file could supply it
+        let rule = LauncherEnvironment.Rule()
+        let (launch, madeClient, key) = try Self.asks(config, in: home, rule: rule)
+        #expect(launch == Secrets.Launch(store: .file, source: .withheld))
+        #expect(!madeClient && key == nil)
+        let base = Subprocess.baseEnvironment(home.environment, rule: rule)
+        #expect(base["SHOP_GW"] == nil && base["GATEWAY_TOKEN"] == nil && base["ANTHROPIC_API_KEY"] == nil && base[LinkedTools.tokenKey] == nil)
+    }
+
+    @Test func headlessAskInAFixtureHomeReadsItsOwnFile() throws {
+        let home = try Home()
+        defer { try? FileManager.default.removeItem(at: home.dir) }
+        var config = Self.gatewayConfig
+        config.apiSecretScripts = [:]
+        config.secretsSource = "fixture"
+        let rule = LauncherEnvironment.Rule()
+        let (launch, madeClient, key) = try Self.asks(config, in: home, rule: rule)
+        #expect(launch == Secrets.Launch(store: .file, source: .fixture))
+        #expect(madeClient && key == "sk-home")
+        #expect(rule.strips && Subprocess.baseEnvironment(home.environment, rule: rule)["SHOP_GW"] == nil)
+    }
+
+    @Test func aDefaultHomesLaunchIsUnchanged() {
+        var config = Self.gatewayConfig
+        let rule = LauncherEnvironment.Rule()
+        #expect(Secrets.prepareLaunch(config: config, environment: Self.launcher, isDeveloperID: true, rule: rule)
+                == Secrets.Launch(store: .keychain, source: .store))
+        config.secretsStore = "file"
+        #expect(Secrets.prepareLaunch(config: config, environment: Self.launcher, isDeveloperID: true, rule: rule).store == .file)
+        #expect(!rule.strips)
+    }
+
+    /// main.swift reads config.json for every entry point, so that read must never write, copy or create anything.
+    @Test func peekingAtConfigNeverWrites() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("launcher-env-peek-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("config.json")
+        #expect(Config.peek(file: file).secretsSource == "")
+        #expect(!FileManager.default.fileExists(atPath: dir.path))
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let bytes = Data(#"{"secretsSource": "fixture", "hotkey": 7}"#.utf8)   // hotkey of the wrong kind: read would rewrite
+        try bytes.write(to: file)
+        #expect(Config.peek(file: file).secretsSource == "fixture")
+        #expect(try Data(contentsOf: file) == bytes)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["config.json"])
+    }
+
     // MARK: - The launcher's environment
 
     @Test func aDefaultHomeKeepsTheLaunchersEnvironment() {
