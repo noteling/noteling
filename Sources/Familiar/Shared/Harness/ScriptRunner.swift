@@ -83,8 +83,10 @@ final class ScriptRunner {
     /// itself: its folder is a person's, or the team's copy, which Noteling never writes into.
     /// `env` is what this run alone gets besides, such as a job's input and output folders; a PYTHONPATH in it comes
     /// before one from Settings. `function` calls one the script defines instead of run(), as a finding's button does.
+    /// `scrubsResult: false` is for the one caller whose result is a secret it made (`ScriptedSecrets`): the value goes
+    /// into a header, so it comes back as is, while what the script printed or raised is still scrubbed (#395).
     func result(_ tool: ScriptTool, args: [String: Any] = [:], function: String? = nil, context: ScreenContext? = nil, secrets: [String] = [],
-                timeout: TimeInterval = 90, toolDir: URL? = nil, env: [String: String] = [:]) async throws -> Any {
+                timeout: TimeInterval = 90, toolDir: URL? = nil, env: [String: String] = [:], scrubsResult: Bool = true) async throws -> Any {
         try await execute(tool, args: args, function: function, context: context, secrets: secrets, timeout: timeout, stopsWithCaller: true,
                           toolDir: toolDir, env: env)["result"] ?? NSNull()
     }
