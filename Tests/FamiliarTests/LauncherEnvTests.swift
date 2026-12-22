@@ -36,8 +36,10 @@ struct LauncherEnvTests {
     // MARK: - Which names are handles
 
     @Test func configsHandlesAreItsHeadersItsScriptedSecretsTheTokenAndTheKey() {
-        let names = SecretHandles.names(in: Self.gatewayConfig)
-        #expect(names == ["SHOP_GW", "GATEWAY_TOKEN", LinkedTools.tokenKey, "ANTHROPIC_API_KEY"])
+        #expect(SecretHandles.names(in: Self.gatewayConfig) == ["SHOP_GW", "GATEWAY_TOKEN", LinkedTools.tokenKey, "ANTHROPIC_API_KEY"])
+        var config = Self.gatewayConfig   // a scripted secret no header names yet is a handle too
+        config.apiSecretScripts["SIGNIN_TOKEN"] = "gateway-auth/signin"
+        #expect(SecretHandles.names(in: config).contains("SIGNIN_TOKEN"))
     }
 
     @Test func registeringAddsToTheRuleItsGivenOnly() {
@@ -88,6 +90,8 @@ struct LauncherEnvTests {
         #expect(env["SHOP_API_KEY"] == "fixture-handed")
         #expect(!env.values.contains("launcher-k"))
         #expect(Subprocess.environment(Self.launcher, overlay: [:], rule: rule)["SHOP_API_KEY"] == nil)
+        // And a name that isn't a handle: the overlay wins over the launcher's value there too.
+        #expect(Subprocess.environment(Self.launcher, overlay: ["PLAIN": "overlay"], rule: rule)["PLAIN"] == "overlay")
     }
 
     @Test func aPacksAndAJobsRequiresAreHandles() async throws {
