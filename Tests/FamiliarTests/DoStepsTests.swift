@@ -11,16 +11,27 @@ import Testing
 struct DoStepsTests {
     // MARK: whole-call checks before any step
 
-    @Test(arguments: [0, 7])
-    func batchSizeOutsideOneToSixIsRejectedBeforeAnyStep(count: Int) async {
-        let f = Fixture(ids: 7)
-        let steps: [[String: Any]] = (0..<count).map { ["press": NSNumber(value: $0 % 7 + 1)] }
+    @Test(arguments: [0, 13])
+    func batchSizeOutsideOneToTwelveIsRejectedBeforeAnyStep(count: Int) async {
+        let f = Fixture(ids: 13)
+        let steps: [[String: Any]] = (0..<count).map { ["press": NSNumber(value: $0 % 13 + 1)] }
 
         let result = await f.ladder.doSteps(steps)
 
         #expect(result.isError)
         #expect(f.pressed.isEmpty)
         #expect(f.looks == 0)
+    }
+
+    @Test
+    func twelveStepsRunInOneBatch() async {   // an 11-field form and its Save button in one call (slice 3)
+        let f = Fixture(ids: 12)
+
+        let result = await f.ladder.doSteps((1...12).map { ["press": NSNumber(value: $0)] })
+
+        #expect(!result.isError)
+        #expect(f.pressed == Array(1...12))
+        #expect(f.looks == 1)
     }
 
     @Test
@@ -392,8 +403,8 @@ struct DoStepsTests {
         #expect(single.isError == multi.isError)
     }
 
-    @Test(arguments: [0, 7])
-    func queriesOutsideOneToSixAreRejected(count: Int) {
+    @Test(arguments: [0, 13])
+    func queriesOutsideOneToTwelveAreRejected(count: Int) {
         let f = Fixture(ids: 0)
 
         let result = f.ladder.find(queries: (0..<count).map { "q\($0)" })
@@ -405,8 +416,8 @@ struct DoStepsTests {
 
     /// Plants `hits[query]` result lines per query; the walk itself needs a live Accessibility tree.
     private func plantFind(_ f: Fixture, _ hits: [String: Int]) {
-        f.ladder.collectOverride = { query, firstID, limit in
-            (0..<min(hits[query] ?? 0, limit)).map { "#\(firstID + $0) Button “\(query) \($0)”" }
+        f.ladder.matchOverride = { query, limit in
+            (0..<min(hits[query] ?? 0, limit)).map { (AXUIElementCreateApplication(pid_t(-40000 - $0)), "Button “\(query) \($0)”") }
         }
     }
 
@@ -438,10 +449,133 @@ struct DoStepsTests {
         plantFind(f, ["Save": 1])
 
         _ = f.ladder.find("")
-        _ = f.ladder.find(queries: (0..<7).map { "q\($0)" })
+        _ = f.ladder.find(queries: (0..<13).map { "q\($0)" })
         _ = f.ladder.find(queries: ["Save", ""])
 
         #expect(f.logged.isEmpty)
+    }
+
+    // MARK: hits per query: more queries never leave a label fewer hits than before (slice 3)
+
+    /// Every query has `available` matches; returns how many ids each query's section got.
+    private func hitsPerQuery(_ f: Fixture, queries n: Int, available: Int) -> [Int] {
+        f.ladder.matchOverride = { query, limit in
+            (0..<min(available, limit)).map { (AXUIElementCreateApplication(pid_t(-41000 - $0)), "Button “\(query) \($0)”") }
+        }
+        let text = f.text(f.ladder.find(queries: (0..<n).map { "q\($0)" }))
+        var counts: [Int] = []
+        for line in text.split(separator: "\n") {
+            if line.hasPrefix("“") { counts.append(0) } else if line.hasPrefix("#") { counts[counts.count - 1] += 1 }
+        }
+        return counts
+    }
+
+    @Test(arguments: [2, 3, 4, 6, 7, 9, 12])
+    func eachQueryKeepsAtLeastTheOldShareAndFourHits(queries n: Int) {
+        let f = Fixture(ids: 0)
+
+        let counts = hitsPerQuery(f, queries: n, available: 20)
+
+        #expect(counts.count == n)
+        let oldShare = n <= 6 ? 24 / n : 4   // 24 ids over 1-6 queries before slice 3
+        #expect(counts.allSatisfy { $0 >= max(4, oldShare) }, "\(counts)")
+        #expect(counts.allSatisfy { $0 <= 12 }, "\(counts)")   // never more than a single-query find
+        #expect(counts.reduce(0, +) <= ActionLadder.maxMultiHits)
+    }
+
+    @Test
+    func twelveQueriesGiveFourHitsEach() {
+        let f = Fixture(ids: 0)
+
+        #expect(hitsPerQuery(f, queries: 12, available: 20) == Array(repeating: 4, count: 12))
+    }
+
+    // MARK: ids: an id from an earlier find in the task never names a different element (slice 3)
+
+    /// Plants one distinct element per query, named by its query; returns the planted elements.
+    @discardableResult
+    private func plantOne(_ f: Fixture, _ labels: [String]) -> [String: AXUIElement] {
+        var els: [String: AXUIElement] = [:]
+        for (i, l) in labels.enumerated() { els[l] = AXUIElementCreateApplication(pid_t(-42000 - i)) }
+        f.ladder.matchOverride = { query, _ in els[query].map { [($0, "TextField “\(query)”")] } ?? [] }
+        return els
+    }
+
+    /// The #id the result line for `label` carries.
+    private func id(of label: String, in result: ToolResult, _ f: Fixture) -> Int? {
+        for line in f.text(result).split(separator: "\n") where line.contains("“\(label)”") && line.hasPrefix("#") {
+            return Int(line.dropFirst().prefix(while: \.isNumber))
+        }
+        return nil
+    }
+
+    @Test
+    func anIdFromTheFirstOfTwoFindsStillPressesItsOwnElement() async {
+        let f = Fixture(ids: 0)
+        let els = plantOne(f, ["Name", "Email"])
+
+        let first = f.ladder.find("Name")
+        let second = f.ladder.find("Email")
+        let nameID = id(of: "Name", in: first, f), emailID = id(of: "Email", in: second, f)
+        #expect(nameID != nil && emailID != nil)
+        #expect(nameID != emailID)
+
+        let result = await f.ladder.doSteps([["press": NSNumber(value: nameID ?? -1)]])
+
+        #expect(!result.isError, "\(f.text(result))")
+        #expect(f.pressedElements.count == 1)
+        #expect(f.pressedElements.first.map { CFEqual($0, els["Name"]!) } == true)
+    }
+
+    @Test
+    func twoParallelMultiQueryFindsKeepEveryIdOnItsOwnElement() async {
+        let f = Fixture(ids: 0)
+        let labels = (1...11).map { "Field \($0)" }
+        let els = plantOne(f, labels)
+
+        let a = f.ladder.find(queries: Array(labels[0..<6]))
+        let b = f.ladder.find(queries: Array(labels[6...]))
+        let ids = labels.enumerated().map { i, l in id(of: l, in: i < 6 ? a : b, f) ?? -1 }
+        #expect(Set(ids).count == 11, "\(ids)")
+
+        let result = await f.ladder.doSteps(ids.map { ["press": NSNumber(value: $0)] })
+
+        #expect(!result.isError, "\(f.text(result))")
+        #expect(f.pressedElements.count == 11)
+        for (i, l) in labels.enumerated() where i < f.pressedElements.count {
+            #expect(CFEqual(f.pressedElements[i], els[l]!), "\(l)")
+        }
+    }
+
+    @Test
+    func clickElementWithAnEarlierFindsIdPressesItsOwnElement() async {
+        let f = Fixture(ids: 0)
+        let els = plantOne(f, ["Name", "Email"])
+
+        let first = f.ladder.find("Name")
+        _ = f.ladder.find("Email")
+        _ = await f.ladder.clickElement(id: id(of: "Name", in: first, f) ?? -1)
+
+        #expect(f.pressedElements.count == 1)
+        #expect(f.pressedElements.first.map { CFEqual($0, els["Name"]!) } == true)
+    }
+
+    @Test
+    func anIdFromBeforeTheWindowMovedIsRefusedNotReused() async {
+        let f = Fixture(ids: 0)
+        plantOne(f, ["Name", "Email"])
+
+        let first = f.ladder.find("Name")
+        f.ladder.windowPlacementChanged()
+        let second = f.ladder.find("Email")
+        let nameID = id(of: "Name", in: first, f) ?? -1
+        #expect(id(of: "Email", in: second, f) != nameID)   // numbering goes on; the old number is never handed out again
+
+        let result = await f.ladder.doSteps([["press": NSNumber(value: nameID)]])
+
+        #expect(result.isError)
+        #expect(f.pressedElements.isEmpty)
+        #expect(f.text(result).contains("find_on_screen"))
     }
 
     // MARK: prompt: say plainly to fill forms with find_on_screen queries + do_steps (#324, variant P)
@@ -450,7 +584,7 @@ struct DoStepsTests {
     func theBackgroundPromptSaysToFillFormsWithOneFindAndDoSteps(smooth: Bool) {
         let lane = Prompt.background(smooth: smooth)
 
-        #expect(lane.contains("To fill a form or do several known steps: call find_on_screen once with queries for every label you need (up to 6), then do them with do_steps (up to 6 steps per call)."))
+        #expect(lane.contains("To fill a form or do several known steps: call find_on_screen once with queries for every label you need (up to 12), then do them with do_steps (up to 12 steps per call)."))
         #expect(lane.contains("Don't fill a form field by field with click and type."))
         #expect(lane.contains("Use single actions only when do_steps stopped or nothing has a label."))
         #expect(!lane.contains("For several known steps in one go"))
@@ -470,6 +604,15 @@ struct DoStepsTests {
     }
 
     @Test
+    func theToolSchemasCarryTheTwelveCaps() {
+        let find = (ComputerController.findDefinition["input_schema"] as? [String: Any])?["properties"] as? [String: Any]
+        let steps = (ComputerController.doStepsDefinition["input_schema"] as? [String: Any])?["properties"] as? [String: Any]
+        #expect((find?["queries"] as? [String: Any])?["maxItems"] as? Int == 12)
+        #expect((steps?["steps"] as? [String: Any])?["maxItems"] as? Int == 12)
+        #expect(ActionLadder.maxQueries == 12 && ActionLadder.maxSteps == 12)
+    }
+
+    @Test
     func handbackNamesDoStepsInPlainWords() {
         #expect(TaskHandback.plainStep("do_steps") == "A few steps in a row")
     }
@@ -480,6 +623,7 @@ struct DoStepsTests {
     private final class Fixture {
         let ladder: ActionLadder
         var pressed: [Int] = []
+        var pressedElements: [AXUIElement] = []
         var verdicts: [Verdict] = []
         var labels: [Int: String] = [:]
         var roles: [Int: String] = [:]
@@ -517,6 +661,7 @@ struct DoStepsTests {
             ladder.capturePressState = { _ in AXSnapshot() }
             ladder.performPress = { [unowned self] el in
                 pressed.append(idOf(el))
+                pressedElements.append(el)
                 if let n = stopAfterPresses, pressed.count >= n { stopped = true }
             }
             ladder.verifyOverride = { [unowned self] _ in

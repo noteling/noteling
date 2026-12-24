@@ -21,7 +21,7 @@ struct WarmUpAwaitTests {
                                   scWindow: nil, frameCG: CGRect(x: 20, y: 20, width: 800, height: 600), title: "Form")
         let ladder = ActionLadder(target: target, maxLongEdge: 800)
         ladder.refreshWindow = { _ in true }
-        ladder.collectOverride = { _, _, _ in probe.seenByFind.append(probe.done); return [] }
+        ladder.matchOverride = { _, _ in probe.seenByFind.append(probe.done); return [] }
         let control = ComputerController(backgroundSession: ladder, mouseGranted: false)
         control.probeWarmUp = { _ in
             try? await Task.sleep(nanoseconds: delay)

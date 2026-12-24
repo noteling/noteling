@@ -75,8 +75,9 @@ final class ActionLadder {
     // one look at the end of a batch.
     var verifyOverride: ((ActionVerifier.Expectation) async -> Verdict)?
     var clearOverride: (() async -> Bool)?
-    /// Tests plant find_on_screen result lines (query, firstID, limit); the walk itself needs a live Accessibility tree.
-    var collectOverride: ((String, Int, Int) -> [String])?
+    /// Tests plant find_on_screen matches (query, limit) -> element and the result text after its #id; the walk itself
+    /// needs a live Accessibility tree. Ids are given by find as for the walk's matches.
+    var matchOverride: ((String, Int) -> [(AXUIElement, String)])?
     var finalLook: (() async -> ToolResult)?
     /// Tests stand in for the live checks that bind an approval to the exact control (frame, window, press action);
     /// planted elements have no Accessibility tree. Nil in the app.
@@ -262,29 +263,38 @@ final class ActionLadder {
 
     /// Walks the target window for elements whose text contains `query`, giving each hit the next id from `firstID`.
     private func collectHits(_ query: String, firstID: Int, limit: Int) -> [String] {
-        if let collectOverride { return collectOverride(query, firstID, limit) }
-        let q = query.lowercased()
         var lines: [String] = []
+        for (el, text) in matches(query, limit: limit) {
+            let id = firstID + lines.count
+            hits[id] = el
+            lines.append("#\(id) \(text)")
+        }
+        return lines
+    }
+
+    /// The target window's elements whose text contains `query` (at most `limit`), each with its result text.
+    private func matches(_ query: String, limit: Int) -> [(AXUIElement, String)] {
+        if let matchOverride { return Array(matchOverride(query, limit).prefix(limit)) }
+        let q = query.lowercased()
+        var found: [(AXUIElement, String)] = []
         var stack: [AXUIElement] = [target.axWindow]
         var visited = 0
-        while let el = stack.popLast(), visited < 3000, lines.count < limit {
+        while let el = stack.popLast(), visited < 3000, found.count < limit {
             visited += 1
             let title = AX.string(el, kAXTitleAttribute), desc = AX.string(el, kAXDescriptionAttribute)
             let texts = [title, desc, AX.string(el, kAXValueAttribute), AX.string(el, kAXPlaceholderValueAttribute), AX.string(el, "AXDOMIdentifier")]
                 .compactMap { $0 }.filter { !$0.isEmpty }
             if let t = texts.first(where: { $0.lowercased().contains(q) }), let frame = axFrame(el), frame.width > 0, frame.height > 0,
                desc != "Address and search bar" {   // Chrome's omnibox is the first text field in the tree; never the page's
-                let id = firstID + lines.count
-                hits[id] = el
                 let center = CGPoint(x: frame.midX, y: frame.midY)
                 let (x, y) = space.model(fromCG: center)
                 let role = (AX.string(el, kAXRoleAttribute) ?? "").replacingOccurrences(of: "AX", with: "")
                 let pressable = axActions(el).contains(kAXPressAction)
-                lines.append("#\(id) \(role) “\(t.prefix(60))” center=[\(x), \(y)] size=\(Int(frame.width))x\(Int(frame.height))\(pressable ? " pressable" : "")\(space.contains(cg: center) ? "" : " (off the visible window)")")
+                found.append((el, "\(role) “\(t.prefix(60))” center=[\(x), \(y)] size=\(Int(frame.width))x\(Int(frame.height))\(pressable ? " pressable" : "")\(space.contains(cg: center) ? "" : " (off the visible window)")"))
             }
             for k in AX.children(el).reversed() { stack.append(k) }
         }
-        return lines
+        return found
     }
 
     /// Tests plant find results without an Accessibility tree.
