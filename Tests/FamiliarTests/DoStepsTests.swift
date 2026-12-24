@@ -360,8 +360,8 @@ struct DoStepsTests {
         let y = Fixture(ids: 2)
         #expect(await logLine(y, [["press": 1], ["scroll": 2]]) == "bg: do_steps n=2 ran=0 end=rejected")
 
-        let z = Fixture(ids: 7)
-        #expect(await logLine(z, (0..<7).map { ["press": NSNumber(value: $0 % 7 + 1)] }) == "bg: do_steps n=7 ran=0 end=rejected")
+        let z = Fixture(ids: 13)
+        #expect(await logLine(z, (0..<13).map { ["press": NSNumber(value: $0 % 13 + 1)] }) == "bg: do_steps n=13 ran=0 end=rejected")
 
         let gone = Fixture(ids: 2)
         gone.ladder.refreshWindow = { _ in false }

@@ -185,7 +185,7 @@ enum Prompt {
     - Press controls by name: find_on_screen, then click_element with the #id. Clicking by coordinates presses whatever \
     control is under the point. Type into a field after clicking into it. Results say what was verified.
     - To fill a form or do several known steps: call find_on_screen once with queries for every label you need (up \
-    to 6), then do them with do_steps (up to 6 steps per call). Don't fill a form field by field with click and type. \
+    to 12), then do them with do_steps (up to 12 steps per call). Don't fill a form field by field with click and type. \
     Use single actions only when do_steps stopped or nothing has a label. do_steps runs press / type-into / key steps \
     by #id and returns one screenshot; it stops at the first step it can't verify, so look before going on.
     - Some menus, ⌘ shortcuts, drags, context menus and hover need the real mouse. If there is no other way, call \
