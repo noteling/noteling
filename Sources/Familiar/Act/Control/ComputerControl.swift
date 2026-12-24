@@ -12,15 +12,15 @@ final class ComputerController {
         "description": "Find UI elements in the task window by their visible text (button labels, field names, menu items, link text) via Accessibility. Offscreen input permission still searches the task window. Only a full desktop-control grant searches the frontmost window. Returns each match's #id, role and center in screenshot pixel coordinates; in the background lane press it with click_element by id. Finds nothing in canvas-like content.",
         "input_schema": ["type": "object", "properties": [
             "query": ["type": "string", "description": "Text to look for, case-insensitive substring"],
-            "queries": ["type": "array", "items": ["type": "string"], "minItems": 1, "maxItems": 6,
-                        "description": "Background lane: up to 6 texts at once instead of query, e.g. every field label of a form; one shared #id list (at most 24 ids)"],
+            "queries": ["type": "array", "items": ["type": "string"], "minItems": 1, "maxItems": ActionLadder.maxQueries,
+                        "description": "Background lane: up to 12 texts at once instead of query, e.g. every field label of a form; at most 48 #ids in all"],
         ]],
     ]
     static let doStepsDefinition: [String: Any] = [
         "name": "do_steps",
-        "description": "Background lane: run 1 to 6 steps in a row on controls from the latest find_on_screen result, then get one screenshot. Each step is {\"press\": id}, {\"type\": text, \"into\": id} (focus that field, then type) or {\"key\": combo}. Every step is verified like click_element and typing; the batch stops at the first step that isn't verified and says which steps did not run. A control that needs the user's approval is handled as in click_element, and the batch stops if the user declines. A key that changes nothing is noted and the batch goes on.",
+        "description": "Background lane: run 1 to 12 steps in a row on controls by #id from find_on_screen, then get one screenshot. Each step is {\"press\": id}, {\"type\": text, \"into\": id} (focus that field, then type) or {\"key\": combo}. Every step is verified like click_element and typing; the batch stops at the first step that isn't verified and says which steps did not run. A control that needs the user's approval is handled as in click_element, and the batch stops if the user declines. A key that changes nothing is noted and the batch goes on.",
         "input_schema": ["type": "object", "properties": [
-            "steps": ["type": "array", "minItems": 1, "maxItems": 6, "items": ["type": "object", "properties": [
+            "steps": ["type": "array", "minItems": 1, "maxItems": ActionLadder.maxSteps, "items": ["type": "object", "properties": [
                 "press": ["type": "integer", "description": "#id to press"],
                 "type": ["type": "string", "description": "Text to type into the field named by into"],
                 "into": ["type": "integer", "description": "#id of the text field for type"],
@@ -35,7 +35,7 @@ final class ComputerController {
     ]
     static let clickElementDefinition: [String: Any] = [
         "name": "click_element",
-        "description": "Background lane: press a control by the #id from the latest find_on_screen result. More reliable than clicking by pixels, and verified against the app's state.",
+        "description": "Background lane: press a control by its #id from find_on_screen. More reliable than clicking by pixels, and verified against the app's state.",
         "input_schema": ["type": "object", "properties": ["id": ["type": "integer", "description": "#id from find_on_screen"]], "required": ["id"]],
     ]
     static let sendMessageDefinition: [String: Any] = [
@@ -1049,7 +1049,7 @@ final class ComputerController {
         return stopped ? .text("Stopped.", isError: true) : r
     }
 
-    /// Background lane: 1-6 press/type/key steps by id, one look at the end (handback slice 2).
+    /// Background lane: 1-12 press/type/key steps by id, one look at the end (handback slice 2).
     func doSteps(_ input: [String: Any]) async -> ToolResult {
         if Task.isCancelled || stopped { return .text("Stopped.", isError: true) }
         guard lane == .background else { return .text("do_steps works in the background lane.", isError: true) }
@@ -1068,7 +1068,7 @@ final class ComputerController {
         return stopped ? .text("Stopped.", isError: true) : r
     }
 
-    /// find_on_screen input: `queries` (background lane, 1-6) or the single `query`, whose result is unchanged.
+    /// find_on_screen input: `queries` (background lane, 1-12) or the single `query`, whose result is unchanged.
     func find(_ input: [String: Any]) async -> ToolResult {
         if let queries = input["queries"] as? [String] {
             guard lane == .background, !grantActive else {

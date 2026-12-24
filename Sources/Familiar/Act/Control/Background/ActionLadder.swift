@@ -43,7 +43,12 @@ final class ActionLadder {
     private var shotFrameSize: CGSize?
     private var captureGeneration: UInt64 = 0
     private(set) var step = 0
+    /// find_on_screen's ids for this task: every find adds its hits under new ids, and earlier ids keep naming their
+    /// own elements, so an id never names a different element. A window move or target switch drops them all.
     private var hits: [Int: AXUIElement] = [:]
+    /// The next id a find hands out. Never reset within a task, not even when hits are dropped, so an old id can't
+    /// come back naming a different element; it is refused instead.
+    private var nextHitID = 1
     private(set) var ghostCG: CGPoint
 
     static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField"]
@@ -75,8 +80,9 @@ final class ActionLadder {
     // one look at the end of a batch.
     var verifyOverride: ((ActionVerifier.Expectation) async -> Verdict)?
     var clearOverride: (() async -> Bool)?
-    /// Tests plant find_on_screen result lines (query, firstID, limit); the walk itself needs a live Accessibility tree.
-    var collectOverride: ((String, Int, Int) -> [String])?
+    /// Tests plant find_on_screen matches (query, limit) -> element and the result text after its #id; the walk itself
+    /// needs a live Accessibility tree. Ids are given by find as for the walk's matches.
+    var matchOverride: ((String, Int) -> [(AXUIElement, String)])?
     var finalLook: (() async -> ToolResult)?
     /// Tests stand in for the live checks that bind an approval to the exact control (frame, window, press action);
     /// planted elements have no Accessibility tree. Nil in the app.
@@ -217,21 +223,27 @@ final class ActionLadder {
 
     // MARK: find / click by element
 
-    /// Accessibility search of the target window; every hit gets an id for click_element.
+    /// Accessibility search of the target window; every hit gets a new id for click_element and do_steps.
     func find(_ query: String) -> ToolResult {
         let q = query.lowercased()
         guard !q.isEmpty else { return .text("Empty query.", isError: true) }
         if let gone = refreshTarget() { return gone }
-        hits.removeAll()
-        let lines = collectHits(query, firstID: 1, limit: 12)
+        let lines = collectHits(query, limit: Self.maxHitsPerQuery)
         logFind(queries: 1, hits: lines.count, empty: lines.isEmpty ? 1 : 0)
         return .text(lines.isEmpty ? "No element with text matching “\(query)”. Try a screenshot or zoom." : lines.joined(separator: "\n"))
     }
 
-    static let maxQueries = 6
-    static let maxMultiHits = 24
+    /// Slice 2 (#318) set 6 queries / 6 steps / 24 ids with no measured reason; every a-run then split an 11-field
+    /// form into find(6)+find(5) and two batches. 12 covers such a form and its Save in one find and one batch.
+    static let maxQueries = 12
+    static let maxMultiHits = 48
+    /// A single-query find's limit, and the most any one query of a multi-query find gets.
+    static let maxHitsPerQuery = 12
 
-    /// find_on_screen with several queries (1-6): one shared id space, at most 24 ids in all (24 / n per query).
+    /// Hits per query for n queries: 48 / n, at most 12. Never fewer than slice 2's 24 / n, and 4 at 12 queries.
+    static func hitsPerQuery(_ n: Int) -> Int { min(maxHitsPerQuery, maxMultiHits / max(1, n)) }
+
+    /// find_on_screen with several queries (1-12): at most 48 new ids in all (hitsPerQuery each).
     /// One query gives exactly the single-query result.
     func find(queries: [String]) -> ToolResult {
         guard (1...Self.maxQueries).contains(queries.count) else {
@@ -240,12 +252,11 @@ final class ActionLadder {
         if queries.count == 1 { return find(queries[0]) }
         guard !queries.contains(where: { $0.isEmpty }) else { return .text("Empty query.", isError: true) }
         if let gone = refreshTarget() { return gone }
-        hits.removeAll()
-        let per = Self.maxMultiHits / queries.count
+        let per = Self.hitsPerQuery(queries.count)
         var out: [String] = []
         var found = 0, empty = 0
         for query in queries {
-            let lines = collectHits(query, firstID: hits.count + 1, limit: per)
+            let lines = collectHits(query, limit: per)
             found += lines.count
             if lines.isEmpty { empty += 1 }
             out.append("“\(query)”:")
@@ -260,37 +271,47 @@ final class ActionLadder {
         logBatch("bg: find q=\(queries) hits=\(hits) empty=\(empty)")
     }
 
-    /// Walks the target window for elements whose text contains `query`, giving each hit the next id from `firstID`.
-    private func collectHits(_ query: String, firstID: Int, limit: Int) -> [String] {
-        if let collectOverride { return collectOverride(query, firstID, limit) }
-        let q = query.lowercased()
+    /// Walks the target window for elements whose text contains `query`, giving each hit the task's next new id.
+    private func collectHits(_ query: String, limit: Int) -> [String] {
         var lines: [String] = []
+        for (el, text) in matches(query, limit: limit) {
+            let id = nextHitID
+            nextHitID += 1
+            hits[id] = el
+            lines.append("#\(id) \(text)")
+        }
+        return lines
+    }
+
+    /// The target window's elements whose text contains `query` (at most `limit`), each with its result text.
+    private func matches(_ query: String, limit: Int) -> [(AXUIElement, String)] {
+        if let matchOverride { return Array(matchOverride(query, limit).prefix(limit)) }
+        let q = query.lowercased()
+        var found: [(AXUIElement, String)] = []
         var stack: [AXUIElement] = [target.axWindow]
         var visited = 0
-        while let el = stack.popLast(), visited < 3000, lines.count < limit {
+        while let el = stack.popLast(), visited < 3000, found.count < limit {
             visited += 1
             let title = AX.string(el, kAXTitleAttribute), desc = AX.string(el, kAXDescriptionAttribute)
             let texts = [title, desc, AX.string(el, kAXValueAttribute), AX.string(el, kAXPlaceholderValueAttribute), AX.string(el, "AXDOMIdentifier")]
                 .compactMap { $0 }.filter { !$0.isEmpty }
             if let t = texts.first(where: { $0.lowercased().contains(q) }), let frame = axFrame(el), frame.width > 0, frame.height > 0,
                desc != "Address and search bar" {   // Chrome's omnibox is the first text field in the tree; never the page's
-                let id = firstID + lines.count
-                hits[id] = el
                 let center = CGPoint(x: frame.midX, y: frame.midY)
                 let (x, y) = space.model(fromCG: center)
                 let role = (AX.string(el, kAXRoleAttribute) ?? "").replacingOccurrences(of: "AX", with: "")
                 let pressable = axActions(el).contains(kAXPressAction)
-                lines.append("#\(id) \(role) “\(t.prefix(60))” center=[\(x), \(y)] size=\(Int(frame.width))x\(Int(frame.height))\(pressable ? " pressable" : "")\(space.contains(cg: center) ? "" : " (off the visible window)")")
+                found.append((el, "\(role) “\(t.prefix(60))” center=[\(x), \(y)] size=\(Int(frame.width))x\(Int(frame.height))\(pressable ? " pressable" : "")\(space.contains(cg: center) ? "" : " (off the visible window)")"))
             }
             for k in AX.children(el).reversed() { stack.append(k) }
         }
-        return lines
+        return found
     }
 
     /// Tests plant find results without an Accessibility tree.
     func setHitsForTesting(_ planted: [Int: AXUIElement]) { hits = planted }
 
-    static let maxSteps = 6
+    static let maxSteps = 12
 
     private enum BatchStep {
         case press(Int), type(String, into: Int), key(String)
@@ -307,7 +328,7 @@ final class ActionLadder {
     /// noted in the step's line). A stop carries its kind for the log line.
     private enum StepEnd { case verified, carriedOn(String), stop(String, kind: String), refused(String), stopped }
 
-    /// do_steps: 1-6 press / type-into / key steps by #id from the latest find. Every id is checked before step 1.
+    /// do_steps: 1-12 press / type-into / key steps by #id from this task's finds. Every id is checked before step 1.
     /// Steps run in order with the single-step rungs and verifier; the batch stops at the first step that isn't
     /// verified, except that a key with no visible effect is noted and the batch goes on (#381). The guard runs per
     /// step like click_element: forbidden stops with the usual refusal, and a confirm-class press goes through the
@@ -331,7 +352,7 @@ final class ActionLadder {
         }
         if let stale = parsed.flatMap(\.ids).first(where: { hits[$0] == nil }) {
             rejected()
-            return .text("Not done: no element #\(stale). Call find_on_screen first; ids are only valid for its latest result. Nothing was done.", isError: true)
+            return .text("Not done: no element #\(stale). \(Self.unknownIDAdvice) Nothing was done.", isError: true)
         }
         if let gone = refreshTarget() { logBatch("bg: do_steps n=\(parsed.count) ran=0 end=no_target"); return gone }
         var lines: [String] = []
@@ -419,8 +440,10 @@ final class ActionLadder {
         }
     }
 
+    static let unknownIDAdvice = "Call find_on_screen again; ids last until the window moves or another window is chosen."
+
     func clickElement(id: Int) async -> ToolResult {
-        guard let el = hits[id] else { return .text("No element #\(id). Call find_on_screen first; ids are only valid for its latest result.", isError: true) }
+        guard let el = hits[id] else { return .text("No element #\(id). \(Self.unknownIDAdvice)", isError: true) }
         if let gone = refreshTarget() { return gone }
         return await pressElement(el)
     }
