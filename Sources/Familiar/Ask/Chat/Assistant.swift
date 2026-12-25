@@ -686,6 +686,8 @@ final class Assistant: ObservableObject {
     /// listens may have no tree yet: read again every `treeRetry` until the read is `usable` or `treeWait` is up. A hold
     /// that gave nothing (not a browser that needs it, or already on) reads once, as before, and lets nothing go.
     func readHeldPage(_ bundle: String) async -> PageSnapshot? {
+        PageReads.shared.begin()   // for the Claude Code start line only (log-only)
+        defer { PageReads.shared.end() }
         let held = browserHold.hold(bundle)
         defer { if let held { browserHold.release(held) } }
         let wait = held != nil && PageReader.treeWhenListened.contains(bundle) ? treeWait : 0

@@ -526,8 +526,14 @@ final class ActionLadder {
         guard !isStopped(), !Task.isCancelled else { return .text("Stopped before pressing the control.", isError: true) }
         // Capturing is asynchronous too. Check again immediately before AXPress, with no suspension between
         // validation and the action, so a target switch or changed control cannot inherit the human's answer.
-        if let approval = permission.approval, !approvalStillValid(approval, element: el) { return staleApproval }
-        if let reason = pressRefusal?(readPressInfo?(el) ?? axInfo(el)) { return .text(reason, isError: true) }
+        if let approval = permission.approval, let check = approvalMismatch(approval, element: el) {
+            logApprovedRefusal(approval, at: "press", check: check)
+            return staleApproval
+        }
+        if let reason = pressRefusal?(readPressInfo?(el) ?? axInfo(el)) {
+            if let approval = permission.approval { logApprovedRefusal(approval, at: "press", check: "press_refusal") }
+            return .text(reason, isError: true)
+        }
         performPress(el)
         ghost?.pulse(count: 1)
         peek?.pulse += 1
@@ -777,6 +783,15 @@ final class ActionLadder {
         let elementFrame: CGRect
         let info: IrreversibleGuard.ElementInfo
         let inSheet: Bool
+        /// When the human's answer came (uptime ns), for the refusal log only.
+        var grantedAt: UInt64 = 0
+    }
+
+    /// A guarded press refused after its approval: which check refused it and how long after the approval. Kinds and
+    /// ms only, never the control's label, the window's title or anything typed.
+    private func logApprovedRefusal(_ approval: PressApproval, at site: String, check: String) {
+        let ms = (DispatchTime.now().uptimeNanoseconds &- approval.grantedAt) / 1_000_000
+        logBatch("bg: approved press refused at=\(site) check=\(check) ms=\(ms)")
     }
 
     private var staleApproval: ToolResult {
@@ -803,7 +818,7 @@ final class ActionLadder {
                 }
                 frame = f
             }
-            let approval = PressApproval(pid: target.pid, windowID: target.cgWindowID, window: target.axWindow,
+            var approval = PressApproval(pid: target.pid, windowID: target.cgWindowID, window: target.axWindow,
                                          windowTitle: target.title, windowFrame: target.frameCG, elementFrame: frame,
                                          info: info, inSheet: isInSheet(el))
             let decision = await requestApproval(label)
@@ -812,7 +827,11 @@ final class ActionLadder {
             }
             switch decision {
             case .approved:
-                guard approvalStillValid(approval, element: el) else { return (staleApproval, nil) }
+                approval.grantedAt = DispatchTime.now().uptimeNanoseconds
+                if let check = approvalMismatch(approval, element: el) {
+                    logApprovedRefusal(approval, at: "granted", check: check)
+                    return (staleApproval, nil)
+                }
                 return (nil, approval)
             case .denied:
                 onRefused?(TaskHandback.refusal(declined: label))
@@ -827,17 +846,25 @@ final class ActionLadder {
         }
     }
 
-    private func approvalStillValid(_ approval: PressApproval, element: AXUIElement) -> Bool {
-        if let approvalBindingOverride { return approvalBindingOverride(element) }
-        guard target.refresh(), target.pid == approval.pid, target.cgWindowID == approval.windowID,
-              CFEqual(target.axWindow, approval.window), target.title == approval.windowTitle,
-              target.frameCG == approval.windowFrame, axFrame(element) == approval.elementFrame,
-              axInfo(element) == approval.info, isInSheet(element) == approval.inSheet,
-              elementBelongsToTarget(element), axActions(element).contains(kAXPressAction) else { return false }
+    /// Nil while the approval still holds; otherwise the first check that no longer does, as a kind for the log.
+    /// The checks and their order are the same as before the kinds were named (one short-circuit chain).
+    private func approvalMismatch(_ approval: PressApproval, element: AXUIElement) -> String? {
+        if let approvalBindingOverride { return approvalBindingOverride(element) ? nil : "binding" }
+        guard target.refresh() else { return "target_gone" }
+        guard target.pid == approval.pid else { return "pid" }
+        guard target.cgWindowID == approval.windowID else { return "window_id" }
+        guard CFEqual(target.axWindow, approval.window) else { return "ax_window" }
+        guard target.title == approval.windowTitle else { return "title" }
+        guard target.frameCG == approval.windowFrame else { return "window_frame" }
+        guard axFrame(element) == approval.elementFrame else { return "element_frame" }
+        guard axInfo(element) == approval.info else { return "element_info" }
+        guard isInSheet(element) == approval.inSheet else { return "in_sheet" }
+        guard elementBelongsToTarget(element) else { return "detached" }
+        guard axActions(element).contains(kAXPressAction) else { return "no_press_action" }
         var enabled: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabled) == .success,
-           let enabled = enabled as? NSNumber, !enabled.boolValue { return false }
-        return true
+           let enabled = enabled as? NSNumber, !enabled.boolValue { return "disabled" }
+        return nil
     }
 
     /// An element handle surviving a navigation or window switch is insufficient: it must still be attached
