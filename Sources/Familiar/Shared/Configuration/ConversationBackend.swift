@@ -79,6 +79,7 @@ extension ClaudeCodeClient {
                                             effort: config.effort, maxTokens: config.maxTokens),
                   pythonRuntime: PythonRuntime(config: config))
         logger = { Log.info($0) }
+        startLogger = { Log.info($0) }
     }
 
     static func executable(config: Config) -> String? {

@@ -34,6 +34,20 @@ struct AskHoldsBrowserTests {
         #expect(f.question?.seen?.pageText?.isEmpty == false)
     }
 
+    /// Quill event-00a65e4c (log-only): a Claude Code start logs whether a question's page read was still running, so
+    /// the read counts itself while it runs.
+    @Test func aQuestionsPageReadCountsAsRunningWhileItReads() async {
+        let f = Fixture(log: Log(), pages: [Self.full])
+        defer { f.remove() }
+        var seen: [Bool] = []
+        f.assistant.readPage = { _ in
+            seen.append(PageReads.shared.running)
+            return AskHoldsBrowserTests.full
+        }
+        _ = await f.assistant.readHeldPage("com.google.Chrome")
+        #expect(seen == [true])
+    }
+
     @Test func aJustHeldBrowserIsReadAgainUntilItsTreeComes() async throws {
         let log = Log()
         let f = Fixture(log: log, pages: [Self.empty, Self.empty, Self.full])

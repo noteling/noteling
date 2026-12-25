@@ -679,6 +679,54 @@ extension ClaudeCodeClientTests {
         #expect(lines == [TurnEnd(kind: .stopped, calls: 0, cap: 40).line])
         try await fixture.assertProcessTerminated()
     }
+
+    // Claude Code's start (Quill event-00a65e4c, log-only): one line per spawn with the ms to its first usable
+    // response and whether a question's page read was still running then. Kinds, ms and booleans only.
+
+    private static func startMs(_ line: String?, first: String, reading: Bool) -> Int? {
+        let prefix = "cli: start first=\(first) ms="
+        let suffix = " page_read_running=\(reading)"
+        guard let line, line.hasPrefix(prefix), line.hasSuffix(suffix) else { return nil }
+        return Int(line.dropFirst(prefix.count).dropLast(suffix.count))
+    }
+
+    @Test(arguments: [false, true])
+    func testClaudeCodeStartLogsMsToTheFirstResponseAndWhetherAPageReadRan(reading: Bool) async throws {
+        let fixture = try FakeClaude(script: #"""
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1,
+                          "result": "REPLY-TEXT-MUST-NOT-BE-LOGGED", "usage": {}}))
+        """#)
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        var starts: [String] = []
+        var ends: [String] = []
+        client.startLogger = { starts.append($0) }
+        client.logger = { ends.append($0) }
+        client.pageReadRunning = { reading }
+        var messages: [[String: Any]] = [["role": "user", "content": "TYPED-TEXT-MUST-NOT-BE-LOGGED"]]
+        _ = try await client.converse(system: "Test", tools: [], messages: &messages,
+                                      executor: { _, _, _ in .text("unexpected") }, onStatus: { _ in })
+        #expect(starts.count == 1, "\(starts)")
+        #expect((Self.startMs(starts.first, first: "exit", reading: reading) ?? -1) >= 0, "\(starts)")
+        #expect(!starts.joined().contains("MUST-NOT-BE-LOGGED"))
+        #expect(ends.count == 1)   // the turn's end line is still its only line there
+    }
+
+    @Test
+    func testClaudeCodeStartCountsAToolRequestAsTheFirstResponse() async throws {
+        let fixture = try FakeClaude(script: relocationScript)
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        client.maxToolRounds = 40
+        var starts: [String] = []
+        client.startLogger = { starts.append($0) }
+        client.pageReadRunning = { false }
+        var messages: [[String: Any]] = [["role": "user", "content": "Fill in the form."]]
+        _ = try await client.converse(system: "Use the supplied computer tools.", tools: [["type": "computer_toolset_20260801"]],
+                                      messages: &messages, executor: { _, _, _ in .text("OK") }, onStatus: { _ in })
+        #expect(starts.count == 1, "\(starts)")
+        #expect((Self.startMs(starts.first, first: "tool", reading: false) ?? -1) >= 0, "\(starts)")
+    }
 }
 
 private final class LockedLines: @unchecked Sendable {

@@ -168,6 +168,41 @@ struct DoStepsTests {
         #expect(f.logged == ["bg: do_steps n=3 ran=2 end=refused at=press"])
     }
 
+    // A guarded press refused after its approval logs which check refused it and how long after the approval
+    // (Quill event-00a65e4c, log-only): kinds and ms only, never the control's label or the window's title.
+    // The binding check is asked before the approval (call 1), right after it (2) and just before AXPress (3).
+
+    @Test(arguments: [(2, "granted"), (3, "press")])
+    func aGuardedPressRefusedAfterItsApprovalLogsTheCheckAndTheMsSince(failingCall: Int, site: String) async {
+        let f = Fixture(ids: 3)
+        f.labels[2] = "Send"
+        var calls = 0
+        f.ladder.approvalBindingOverride = { _ in calls += 1; return calls != failingCall }
+        let (control, _) = f.controlled(asksFirst: false)
+        defer { control.end() }
+
+        let result = await f.ladder.doSteps([["press": 1], ["press": 2], ["press": 3]])
+
+        #expect(f.pressed == [1])
+        #expect(result.isError)
+        let prefix = "bg: approved press refused at=\(site) check=binding ms="
+        let line = f.logged.first { $0.hasPrefix(prefix) }
+        #expect(line.flatMap { Int($0.dropFirst(prefix.count)) }.map { $0 >= 0 } == true, "\(f.logged)")
+        #expect(!f.logged.joined().contains("Send") && !f.logged.joined().contains("Fixture"))
+    }
+
+    @Test
+    func anApprovedPressThatGoesThroughLogsNoRefusal() async {
+        let f = Fixture(ids: 3)
+        f.labels[2] = "Send"
+        let (control, _) = f.controlled(asksFirst: false)
+        defer { control.end() }
+
+        _ = await f.ladder.doSteps([["press": 1], ["press": 2], ["press": 3]])
+
+        #expect(f.logged == ["bg: do_steps n=3 ran=3 end=done"])
+    }
+
     // A key that changes nothing is often harmless (End with the caret already at the end): note it and go on.
     // A press or a typing that changes nothing is a real failure and still stops (#381).
 

@@ -15,6 +15,12 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
     package var onText: ((String) -> Void)?
     /// Gets one line when each turn ends (`TurnEnd.line`): codes and counts only.
     package var logger: (String) -> Void = { _ in }
+    /// Gets one line per Claude Code start: the ms from spawn to its first usable response (a tool request, written
+    /// words or the finished answer) and whether a question's page read was still running at spawn. Kinds, ms and
+    /// booleans only. Apart from `logger` so each turn's end stays its one `TurnEnd` line.
+    package var startLogger: (String) -> Void = { _ in }
+    /// Whether a question's page read is running right now, asked once at spawn for the start line; tests replace it.
+    package var pageReadRunning: () -> Bool = { PageReads.shared.running }
     /// Claude Code executables too old for `--include-partial-messages`: their answers arrive whole.
     private static let withoutPartials = LockedPaths()
     private let options: ClaudeCodeOptions
@@ -146,10 +152,21 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
             pending?.task.cancel()
             Self.stop(process)
         }
+        // The start line: ms from spawn to the first usable response, once, whichever comes first.
+        let readingAtSpawn = pageReadRunning()
+        let spawned = DispatchTime.now().uptimeNanoseconds
+        var answered = false
+        func firstResponse(_ kind: String) {
+            guard !answered else { return }
+            answered = true
+            let ms = (DispatchTime.now().uptimeNanoseconds &- spawned) / 1_000_000
+            startLogger("cli: start first=\(kind) ms=\(ms) page_read_running=\(readingAtSpawn)")
+        }
         do {
             do { try process.run() } catch {
                 throw ClaudeError(message: "Could not start Claude Code. Check its executable path in Noteling Settings.")
             }
+            defer { firstResponse("none") }   // stopped, cancelled or timed out before any response
             CLIChildren.add(process)   // #320: stopped with the app's quit, which never reaches this turn's defer
             onStatus("Thinking with Claude Code…")
             let deadline = Date().addingTimeInterval(requestTimeout)
@@ -186,6 +203,7 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
                 if pending == nil,
                    let request = try FileManager.default.contentsOfDirectory(at: workspace.requests, includingPropertiesForKeys: nil)
                     .filter({ $0.pathExtension == "json" }).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }).first {
+                    firstResponse("tool")
                     let data = try Data(contentsOf: request)
                     try FileManager.default.removeItem(at: request)
                     guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -221,11 +239,12 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
                     pending = PendingCLITool(identifier: identifier, binding: binding, result: resultBox, task: task)
                 }
                 if var reading = partial {
-                    if let text = reading.read() { onText?(text) }
+                    if let text = reading.read() { firstResponse("text"); onText?(text) }
                     partial = reading
                 }
                 do { try await Task.sleep(nanoseconds: 40_000_000) } catch { /* Observe cancellation above. */ }
             }
+            firstResponse("exit")
             if let pending {
                 pending.task.cancel()
                 await pending.task.value
@@ -622,4 +641,15 @@ final class LockedPaths: @unchecked Sendable {
     private var paths = Set<String>()
     func contains(_ path: String) -> Bool { lock.lock(); defer { lock.unlock() }; return paths.contains(path) }
     func insert(_ path: String) { lock.lock(); paths.insert(path); lock.unlock() }
+}
+
+/// Page reads for a question in flight, counted only so a Claude Code start can log whether one was still running
+/// when it was spawned (log only; nothing waits on it).
+package final class PageReads: @unchecked Sendable {
+    package static let shared = PageReads()
+    private let lock = NSLock()
+    private var count = 0
+    package func begin() { lock.lock(); count += 1; lock.unlock() }
+    package func end() { lock.lock(); count = max(0, count - 1); lock.unlock() }
+    package var running: Bool { lock.lock(); defer { lock.unlock() }; return count > 0 }
 }
