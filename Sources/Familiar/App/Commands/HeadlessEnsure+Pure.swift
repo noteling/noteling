@@ -265,7 +265,7 @@ extension HeadlessEnsure {
     static func ensureRefuse(_ s: State) -> (IrreversibleGuard.ElementInfo) -> Bool {
         switch s {
         case .left, .muted: return joins
-        case .audio, .audio_joined, .unmuted: return { _ in false }
+        case .audio, .audio_joined, .unmuted, .video: return { _ in false }
         }
     }
 
@@ -274,6 +274,7 @@ extension HeadlessEnsure {
         switch s {
         case .left: return "show the Zoom meeting window, so the program can leave the meeting"
         case .audio, .audio_joined: return "show the Zoom meeting window, so the program can join the meeting's audio"
+        case .video: return "show the Zoom meeting window"
         case .muted, .unmuted: return "show the Zoom meeting window, so the program can set the microphone"
         }
     }

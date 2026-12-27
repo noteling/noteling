@@ -61,6 +61,8 @@ struct HeadlessEnsureTests {
         /// #367: the helper count follows the copy's meeting windows (2 while one shows, 0 once none does), as Zoom's
         /// aomhost/CptHost go with the meeting; overrides `helpers`. For tests whose subject isn't the helper gate.
         var helpersFollowMeetings = false
+        /// #410: the Meeting menu's video item says the camera is on; nil when there isn't exactly one.
+        var videoItem: Bool? = nil
         /// The app profile the hands carry.
         var profile = HeadlessEnsure.Profile.zoom
 
@@ -111,6 +113,7 @@ struct HeadlessEnsureTests {
                 anyLayer: { copy in
                     HeadlessEnsure.LeftScan(windows: (self.windows + self.panels).filter { $0.pid == copy.pid }, unknown: self.unknown)
                 },
+                videoItem: { _ in self.videoItem },
                 profile: profile)
         }
     }
@@ -666,8 +669,8 @@ struct HeadlessEnsureTests {
     /// The unified log: `ensure` writes none, so nothing there can carry the number or the token.
     /// Every file `ensure` lives in since the split (each read with `try`, so a missing or renamed one fails).
     static let ensureFiles = ["HeadlessEnsure.swift", "HeadlessEnsure+Model.swift", "HeadlessEnsure+Pure.swift",
-                              "HeadlessEnsure+Arguments.swift", "HeadlessEnsure+Recovery.swift", "EnsureBindings.swift",
-                              "LiveZoom.swift"]
+                              "HeadlessEnsure+Arguments.swift", "HeadlessEnsure+Recovery.swift", "HeadlessEnsure+Menu.swift",
+                              "EnsureBindings.swift", "LiveZoom.swift"]
 
     @Test func ensureWritesNoLog() throws {
         let dir = #filePath.replacingOccurrences(of: "Tests/FamiliarTests/HeadlessEnsureTests.swift",

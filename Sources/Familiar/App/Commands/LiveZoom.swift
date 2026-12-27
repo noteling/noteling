@@ -252,6 +252,13 @@ enum LiveZoom {
         return { AXUIElementPerformAction(button, kAXPressAction as CFString) == .success }
     }
 
+    /// #410: this copy's menu bar, for reading its items without opening a menu.
+    static func menuBar(_ copy: HeadlessEnsure.Copy) -> AXPageNode? {
+        let app = AXUIElementCreateApplication(copy.pid)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        return AX.element(app, kAXMenuBarAttribute).map { AXPageNode(element: $0) }
+    }
+
     /// IOHIDSystem's HIDIdleTime in seconds: how long since a person (or posted input) last touched this Mac.
     static func hidIdle() -> TimeInterval? {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))

@@ -16,7 +16,13 @@ extension HeadlessEnsure {
     /// baseline's window is recovered at any age.
     static let recoverWindow: TimeInterval = 2 * 3600
 
-    enum State: String { case muted, unmuted, left, audio, audio_joined }
+    enum State: String { case muted, unmuted, left, audio, audio_joined, video
+        /// Only looks: no token, no act lock, no press.
+        var readOnly: Bool { self == .audio || self == .video }
+    }
+
+    /// What `--ensure video` reads (#410). Unknown is never off.
+    enum VideoState: String { case on, off, unknown }
 
     /// What `--ensure audio` reads (#302): audio not yet joined (one visible, enabled "join audio" control and no
     /// mute/unmute control), joined (muted or unmuted, read by `audio`), or anything else.
@@ -206,6 +212,10 @@ extension HeadlessEnsure {
         var state_after: String?
         /// Only from `--ensure audio` and `audio_joined`: not_joined, joined or unknown.
         var audio_state: String?
+        /// Only from `--ensure video`: on, off or unknown.
+        var video_state: String?
+        /// Why it is unknown: no_item, disagree, menu_only, windows, read_truncated or no_helpers.
+        var video_detail: String?
         var pressed: Bool?
         /// "verified number" or "token-only".
         var binding: String?
@@ -286,6 +296,9 @@ extension HeadlessEnsure {
         var scan: ((Copy) -> LeftScan)? = nil
         /// #368: every path but the `left` readback: layer 0 first, as before, else any layer; nil: the window list.
         var anyLayer: ((Copy) -> LeftScan)? = nil
+        /// #410: whether the one video item of the copy's own Meeting menu says the camera is on, read without opening the
+        /// menu; nil when there isn't exactly one.
+        var videoItem: (Copy) -> Bool? = { _ in nil }
         /// The app profile in use (`--profile zoom`).
         var profile: Profile = .zoom
 
@@ -305,6 +318,7 @@ extension HeadlessEnsure {
             close: { LiveZoom.close($0, $1) },
             generic: .live,
             scan: { LiveZoom.scan($0) },
-            anyLayer: { LiveZoom.anyLayer($0) })
+            anyLayer: { LiveZoom.anyLayer($0) },
+            videoItem: { LiveZoom.menuBar($0).flatMap { HeadlessEnsure.videoItem(in: $0) } })
     }
 }
