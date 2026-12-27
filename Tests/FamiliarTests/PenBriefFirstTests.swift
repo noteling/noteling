@@ -68,7 +68,7 @@ struct PenBriefFirstTests {
         let fixture = try await Fixture()
         defer { fixture.remove() }
         fixture.briefs.prefetch(Fixture.item)
-        _ = await fixture.briefs.brief(for: Fixture.item, wait: 5)
+        await fixture.wait(until: { fixture.briefs.kept(for: Fixture.item) != nil })
 
         fixture.assistant.wandPick(Fixture.circle)
 
@@ -96,7 +96,7 @@ struct PenBriefFirstTests {
         let fixture = try await Fixture()
         defer { fixture.remove() }
         fixture.briefs.prefetch(Fixture.item)
-        _ = await fixture.briefs.brief(for: Fixture.item, wait: 5)
+        await fixture.wait(until: { fixture.briefs.kept(for: Fixture.item) != nil })
 
         fixture.assistant.wandPick(Fixture.circle)
         let first = try #require(fixture.assistant.transcript.first?.id)
@@ -112,7 +112,7 @@ struct PenBriefFirstTests {
         let fixture = try await Fixture()
         defer { fixture.remove() }
         fixture.briefs.prefetch(Fixture.item)
-        _ = await fixture.briefs.brief(for: Fixture.item, wait: 5)
+        await fixture.wait(until: { fixture.briefs.kept(for: Fixture.item) != nil })
 
         fixture.assistant.wandPick(Fixture.circle)
         fixture.assistant.dismissPick()
