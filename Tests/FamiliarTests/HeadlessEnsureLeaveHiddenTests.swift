@@ -209,4 +209,16 @@ struct HeadlessEnsureLeaveHiddenTests {
         _ = Self.ask(world, state, b)
         #expect(world.pressed.isEmpty)
     }
+
+    /// The live read: names inside AXTabGroups only, at any depth; the tile's own label and other controls aren't in it.
+    @Test func tileControlsAreReadFromInsideTilesOnly() {
+        let window = FakeNode("AXWindow", [:], [
+            FakeNode("AXButton", [kAXTitleAttribute: "Leave"]),
+            FakeNode("AXTabGroup", [kAXTitleAttribute: "Self view, Computer audio unmuted"], [
+                FakeNode("AXGroup", [:], [FakeNode("AXButton", [kAXDescriptionAttribute: Self.tileButton])]),
+                FakeNode("AXButton", [:]),
+            ]),
+        ])
+        #expect(HeadlessEnsure.tileControls(window) == [Self.tileButton])
+    }
 }
