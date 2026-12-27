@@ -353,8 +353,8 @@ struct NativeFlags {
         return (page, status)
     }
 
-    /// `read`, plus each flag whose restore did not return success, with its raw AXError, in restore order. Any
-    /// non-success counts, attributeUnsupported and notImplemented included.
+    /// `read`, plus each flag whose restore can't be confirmed, with its raw AXError, in restore order. An answer of
+    /// attributeUnsupported or notImplemented is settled by reading the flag back once (#411); any other error counts.
     func readReporting(wait: (TimeInterval) -> Void,
                        window: () -> PageSnapshot?) -> (PageSnapshot?, [String], [(flag: String, error: Int32)]) {
         let names = ["AXManualAccessibility", "AXEnhancedUserInterface"]
@@ -362,14 +362,15 @@ struct NativeFlags {
         let off = names.indices.filter { original[$0] == false }
         var status = original.map { $0 == nil ? "unknown" : "already_on" }
         for i in off {
-            status[i] = write(names[i], true) == .success ? "set" : "set_failed"
+            let r = write(names[i], true)
+            status[i] = TargetWindow.warmUpWriteLanded(r, names[i], on: true, get: get) ? "set" : "set_failed"
         }
         if !off.isEmpty { wait(0.5) }
         let page = window()
         var unresolved: [(flag: String, error: Int32)] = []
         for i in off.reversed() {
             let r = write(names[i], false)
-            let restored = r == .success
+            let restored = TargetWindow.warmUpWriteLanded(r, names[i], on: false, get: get)
             if !restored { unresolved.append((names[i], r.rawValue)) }
             if status[i] == "set" {
                 status[i] = restored ? "restored" : "restore_failed"

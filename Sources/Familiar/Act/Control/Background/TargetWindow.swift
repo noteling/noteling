@@ -356,6 +356,7 @@ struct TargetWindow {
             // A failed set can be a timed-out reply that still lands, so it is recorded and unwound too.
             w.attempted.append(attr)
             let r = set(attr, true)
+            _ = warmUpWriteLanded(r, attr, on: true, get: get)      // for the log; the unwind follows either way
             if warmUpSetFailed(r) { Log.info("target: set \(attr) failed \(r.rawValue)") }
         }
         return w
@@ -367,7 +368,17 @@ struct TargetWindow {
         return "target: warm-up flags manual=\(state(manual)) enhanced=\(state(enhanced))"
     }
 
-    /// What one unwind did: the flags confirmed off, and those whose restore did not return success.
+    /// Whether one write of a warm-up flag took effect. Chrome answers -25208 (notImplemented) to a write that landed
+    /// (#326 probe r2b), so on that code or -25205 (attributeUnsupported) the flag is read back once and its value
+    /// decides (#411). Any other error is a failure as it stands: a timed-out write may still land after a read.
+    static func warmUpWriteLanded(_ r: AXError, _ attr: String, on: Bool, get: (String) -> Bool?) -> Bool {
+        guard r == .notImplemented || r == .attributeUnsupported else { return r == .success }
+        let now = get(attr)
+        Log.info("target: set \(attr) \(on ? "on" : "off") answered \(r.rawValue), reads \(now.map { $0 ? "on" : "off" } ?? "unknown")")
+        return now == on
+    }
+
+    /// What one unwind did: the flags confirmed off, and those that weren't, with the error their restore answered.
     struct WarmUpUnwind: Equatable {
         struct Failure: Equatable { var flag: String; var error: Int32 }
         var restored: [String] = []
@@ -383,15 +394,15 @@ struct TargetWindow {
     }
 
     /// Pure core of the restore writes: turns off only what the warm-up tried to turn on, in reverse order. Every
-    /// attempted flag gets its one restore even when an earlier one failed. Any result other than success counts as
-    /// failed here, including the attributeUnsupported/notImplemented that the log filter leaves out (#393 r2).
+    /// attempted flag gets its one restore even when an earlier one failed. A flag counts as
+    /// failed unless `warmUpWriteLanded`; the log filter leaves attributeUnsupported/notImplemented out (#393 r2, #411).
     @discardableResult
     static func unwindWarmUpFlags(_ w: AXWarmUp, get: (String) -> Bool? = { _ in nil },
                                   set: (String, Bool) -> AXError) -> WarmUpUnwind {
         var out = WarmUpUnwind()
         for attr in w.attempted.reversed() {
             let r = set(attr, false)
-            if r == .success { out.restored.append(attr); continue }
+            if warmUpWriteLanded(r, attr, on: false, get: get) { out.restored.append(attr); continue }
             out.failed.append(.init(flag: attr, error: r.rawValue))
             if warmUpSetFailed(r) { Log.info("target: restore \(attr) failed \(r.rawValue)") }
         }
