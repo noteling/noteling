@@ -6,8 +6,8 @@ import Testing
 /// #335 r6 f3, Quill's rulings of 12-17 (20:40Z / 20:44Z):
 /// - F1: a mic control's label matches on its prefix, so a shortcut suffix such as " (⇧⌘A)" doesn't break it.
 /// - F2: once Zoom hides its toolbar the controls lose their labels; the one signal left is a video tile whose label ends
-///   ", computer audio muted|unmuted". Read-only, and only when exactly ONE tile in the bound window ends that way. Never
-///   a bind mark, never a press target: a mute/unmute press still refuses with 12 controls_hidden.
+///   ", computer audio muted|unmuted". Read-only, and only when exactly ONE tile in the bound window ends that way. It
+///   says joined, never muted or unmuted: nothing says whose tile it is (#410). Never a bind mark or a press target.
 /// - F3: an OS prompt in front is reported as a `system_prompt` blocker, never as a step's owner.
 /// Fixture labels carry no names.
 @Suite @MainActor
@@ -90,7 +90,7 @@ struct HeadlessEnsureTileAudioTests {
         let model = G.Model(); model.answers = ["{\"press\": 0}"]
         let (code, report, _) = G.run(G.hands(world, model), T.args("audio_joined", baseline: b, key: String(repeating: "ab", count: 32)))
         #expect(code == 0 && report.ok)
-        #expect(report.audio_state == "joined" && report.state_after == (muted ? "muted" : "unmuted"))
+        #expect(report.audio_state == "joined" && report.state_after == nil)
         #expect(model.asked == 0)
         #expect(world.pressed.isEmpty)
     }
@@ -126,7 +126,7 @@ struct HeadlessEnsureTileAudioTests {
         #expect(HeadlessEnsure.audio(w) == .unmuted)
     }
 
-    @Test func aMutePressOnATileOnlyReadRefusesControlsHidden() {
+    @Test func aMuteAskOnATileOnlyReadIsRefused() {
         let world = T.World()
         let (_, base, _) = T.run(world, ["--ensure", "baseline", "--profile", "zoom", "--json"])
         var w = T.window(77, ["Start video", "Leave"])
@@ -134,8 +134,8 @@ struct HeadlessEnsureTileAudioTests {
         world.windows.append(w)
         world.clock = world.clock.addingTimeInterval(5)
         let (code, report, _) = T.run(world, T.args("muted", baseline: base.baseline))
-        #expect(code == HeadlessEnsure.Exit.ambiguous.rawValue && report.reason == "controls_hidden")
-        #expect(report.state_before == "unmuted")
+        #expect(code == HeadlessEnsure.Exit.ambiguous.rawValue && report.reason == "hidden_mic_unconfirmed")
+        #expect(report.state_before == nil)
         #expect(world.pressed.isEmpty)
     }
 
@@ -173,9 +173,9 @@ struct HeadlessEnsureTileAudioTests {
     @Test func aMuteAskOnAnUnrecognizedWindowIsNotAnsweredFromTheTile() {
         let (world, b) = Self.boundThenHidden([Self.mutedTile], muted: true)
         let model = G.Model()
-        let (_, report, _) = G.run(G.hands(world, model), T.args("muted", baseline: b, key: String(repeating: "ef", count: 32)))
-        #expect(!report.ok)
-        #expect(report.path == "generic")
+        let (code, report, _) = G.run(G.hands(world, model), T.args("muted", baseline: b, key: String(repeating: "ef", count: 32)))
+        #expect(code == HeadlessEnsure.Exit.ambiguous.rawValue && !report.ok && report.reason == "hidden_mic_unconfirmed")
+        #expect(report.path == nil && model.asked == 0)
         #expect(world.pressed.isEmpty)
     }
 
