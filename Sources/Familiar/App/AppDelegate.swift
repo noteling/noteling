@@ -105,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Log.info("Noteling launching (bundle: \(Bundle.main.bundleIdentifier ?? "none"), config: \(Config.file.path))")
         seedToolsIfMissing()
         MascotStyle.current = MascotStyle(rawValue: config.mascotStyle) ?? .innocent
-        Secrets.begin(Secrets.prepareLaunch(config: config, isDeveloperID: Signing.isDeveloperID))   // as main.swift did, for this config
+        Secrets.begin(Secrets.prepareLaunch(config: config, entry: .app, isDeveloperID: Signing.isDeveloperID))   // as main.swift did, for this config
         Log.info("signing: \(Signing.description); secrets: \(Secrets.store.rawValue)"
                  + (Config.overrideDir(ProcessInfo.processInfo.environment) != nil ? " (home set by the environment)" : ""))
         if let line = Secrets.sourceNotice(source: Secrets.source, secretsFileExists: FileManager.default.fileExists(atPath: Secrets.fileURL.path)) {

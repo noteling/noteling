@@ -152,7 +152,7 @@ struct LauncherEnvTests {
         config.apiSecretScripts = [:]   // the token is a saved secret here, so only the home's file could supply it
         let rule = LauncherEnvironment.Rule()
         let (launch, madeClient, key) = try Self.asks(config, in: home, rule: rule)
-        #expect(launch == Secrets.Launch(store: .file, source: .withheld))
+        #expect(launch == Secrets.Launch(store: .file, source: .withheld, entry: .headless))
         #expect(!madeClient && key == nil)
         let base = Subprocess.baseEnvironment(home.environment, rule: rule)
         #expect(base["SHOP_GW"] == nil && base["GATEWAY_TOKEN"] == nil && base["ANTHROPIC_API_KEY"] == nil && base[LinkedTools.tokenKey] == nil)
@@ -166,7 +166,7 @@ struct LauncherEnvTests {
         config.secretsSource = "fixture"
         let rule = LauncherEnvironment.Rule()
         let (launch, madeClient, key) = try Self.asks(config, in: home, rule: rule)
-        #expect(launch == Secrets.Launch(store: .file, source: .fixture))
+        #expect(launch == Secrets.Launch(store: .file, source: .fixture, entry: .headless))
         #expect(madeClient && key == "sk-home")
         #expect(rule.strips && Subprocess.baseEnvironment(home.environment, rule: rule)["SHOP_GW"] == nil)
     }
@@ -175,7 +175,7 @@ struct LauncherEnvTests {
         var config = Self.gatewayConfig
         let rule = LauncherEnvironment.Rule()
         #expect(Secrets.prepareLaunch(config: config, environment: Self.launcher, isDeveloperID: true, rule: rule)
-                == Secrets.Launch(store: .keychain, source: .store))
+                == Secrets.Launch(store: .keychain, source: .store, entry: .headless))
         config.secretsStore = "file"
         #expect(Secrets.prepareLaunch(config: config, environment: Self.launcher, isDeveloperID: true, rule: rule).store == .file)
         #expect(!rule.strips)

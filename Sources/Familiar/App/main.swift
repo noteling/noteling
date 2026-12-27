@@ -5,6 +5,8 @@ import SwiftUI
 
 @MainActor
 func runApp() {
+    // Only the app may show a Keychain prompt (#404). First, because AppDelegate's own properties can read a secret.
+    Secrets.begin(Secrets.prepareLaunch(config: Config.peek(), entry: .app, isDeveloperID: Signing.isDeveloperID))
     let app = NSApplication.shared
     let delegate = AppDelegate()
     app.delegate = delegate
@@ -19,7 +21,8 @@ atexit { Log.flush() }
 
 // #395: every entry point below, the app and each headless command, uses the store and source its home allows, and in a
 // home set by the environment no child inherits a secret's handle. This runs before any of them can read a secret or
-// start a child; the app does it again for its own config at launch, with the same result.
+// start a child; the app does it again for its own config at launch, with the same result. No Keychain prompt can come
+// up from here on, unless this turns out to be the app (`runApp`, #404).
 Secrets.begin(Secrets.prepareLaunch(config: Config.peek(), isDeveloperID: Signing.isDeveloperID))
 
 #if DEBUG
@@ -31,6 +34,9 @@ if CommandLine.arguments.contains("--probe-chat-layout") {
 }
 if CommandLine.arguments.contains("--probe-main-thread-diagnostics") {
     MainActor.assumeIsolated { MainThreadDiagnosticsProbe.run() }
+}
+if CommandLine.arguments.contains("--probe-keychain-prompts") {
+    KeychainPromptsProbe.run()
 }
 if CommandLine.arguments.contains("--probe-log-exit") {
     LogExitProbe.run()

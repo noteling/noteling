@@ -10,6 +10,8 @@ enum Secrets {
     enum Store: String { case file, keychain }
     nonisolated(unsafe) static var store: Store = .file
     static let service = "app.noteling.mac"
+    /// How this process may read the Keychain (#404). `begin` sets it before anything is read; until then it isn't read.
+    nonisolated(unsafe) static var keychain: KeychainItems.Access = .refused
 
     /// Which store this launch uses. A home named by `$NOTELING_HOME` or `$FAMILIAR_HOME` (a test or scratch copy of
     /// the app) always uses its own file store, so it never reads the person's Keychain, whatever the signing or its
@@ -39,7 +41,8 @@ enum Secrets {
 
     /// What `resolve` uses in place of this launch's source and store, for the current task and its children only.
     /// Tests set it (`Secrets.$scope.withValue`), so a call site's own default runs without the real store.
-    struct Scope: Sendable { var source: Source; var file: URL }
+    /// `needsOK` are the names that stand for Keychain items macOS won't hand over without asking.
+    struct Scope: Sendable { var source: Source; var file: URL; var needsOK: Set<String> = [] }
     @TaskLocal static var scope: Scope?
     /// The source in effect here: the task's scope, else this launch's.
     static var currentSource: Source { scope?.source ?? source }
@@ -47,8 +50,43 @@ enum Secrets {
     /// The only way a secret's value leaves the store: named by its handle, for the consumer about to use it (a
     /// script, a header, Settings, the linked tools). Withheld, it reads nothing and logs the handle once per consumer.
     static func resolve(_ name: String, for consumer: String) -> String? {
-        if let scope { return resolve(name, for: consumer, source: scope.source) { fileValue($0, in: scope.file) } }
-        return resolve(name, for: consumer, source: source) { get($0) }
+        if let scope {
+            return resolve(name, for: consumer, source: scope.source) { scope.needsOK.contains($0) ? nil : fileValue($0, in: scope.file) }
+        }
+        return resolve(name, for: consumer, source: source) { NeedsOK.shared.note($0, get($0), for: consumer) }
+    }
+
+    /// Whether the last read of a handle found it in the Keychain but macOS wouldn't hand it over without asking the
+    /// person, which a headless command doesn't let it do (#404). Never true in the app.
+    static func needsOK(_ name: String) -> Bool { scope.map { $0.needsOK.contains(name) } ?? NeedsOK.shared.contains(name) }
+
+    /// What a headless command says about such secrets: their names, never their values.
+    static func needsOKMessage(_ names: [String]) -> String {
+        let it = names.count == 1 ? "it" : "them"
+        return "macOS needs your OK before Noteling can read \(names.joined(separator: ", ")) from the Keychain, and a command-line run never asks. "
+            + "Open Noteling Settings" + (names.contains("ANTHROPIC_API_KEY") ? " (with Connection set to API key)" : "")
+            + ", choose Always Allow when macOS asks about \(it), choose Save, then run this again."
+    }
+
+    /// The names whose last Keychain read needed the person's OK. Each is logged once per consumer.
+    final class NeedsOK: @unchecked Sendable {
+        static let shared = NeedsOK()
+        private let lock = NSLock()
+        private var names: Set<String> = []
+        private var logged: Set<String> = []
+
+        func contains(_ name: String) -> Bool { lock.lock(); defer { lock.unlock() }; return names.contains(name) }
+
+        /// Keeps what a read said about `name` and returns the value, if there is one.
+        func note(_ name: String, _ found: KeychainItems.Found, for consumer: String) -> String? {
+            lock.lock()
+            if found == .needsOK { names.insert(name) } else { names.remove(name) }
+            let first = found == .needsOK && logged.insert(name + "\u{0}" + consumer).inserted
+            lock.unlock()
+            if first { Log.info("secrets: \(name) not read for \(consumer). " + Secrets.needsOKMessage([name])) }
+            guard case .value(let v) = found else { return nil }
+            return v
+        }
     }
 
     static func resolve(_ name: String, for consumer: String, source: Source, read: (String) -> String?) -> String? {
@@ -111,7 +149,10 @@ enum Secrets {
     /// home only; never a home set by the environment.
     static func migrateKeychainToFile(keys: [String]) {
         migrate(keys: keys, environment: ProcessInfo.processInfo.environment, file: fileURL) { k in
-            read(k, service: service) ?? legacyServices.lazy.compactMap({ read(k, service: $0) }).first
+            for name in [service] + legacyServices {   // each read at most once: one can prompt
+                if case .value(let v) = KeychainItems.read(k, service: name, access: keychain) { return v }
+            }
+            return nil
         }
     }
 
@@ -137,28 +178,14 @@ enum Secrets {
 
     private static let legacyServices = ["com.isought.familiar", "com.familiar.app", "com.sidekick.app"]   // pre-rename entries are copied over on first read
 
-    private static func get(_ key: String) -> String? {
-        if store == .file { return fileValue(key, in: fileURL) }
-        if let v = read(key, service: service) { return v }
-        // A dev build may have left the value in the file store; adopt it into the Keychain first (no prompt),
-        // and only then look at entries written under older bundle ids (those can prompt once).
-        if let v = loadFile()[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty, set(key, v) { return v }
-        for legacy in legacyServices {
-            if let old = read(key, service: legacy) {
-                if set(key, old) { SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: legacy, kSecAttrAccount as String: key] as CFDictionary) }
-                return old
-            }
-        }
-        return nil
-    }
-
-    private static func read(_ key: String, service: String) -> String? {
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                kSecAttrAccount as String: key, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
-        let s = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return s.isEmpty ? nil : s
+    private static func get(_ key: String) -> KeychainItems.Found {
+        if store == .file { return fileValue(key, in: fileURL).map { .value($0) } ?? .missing }
+        // A dev build may have left the value in the file store; it's adopted into the Keychain first (no prompt), and
+        // only then come entries written under older bundle ids (in the app, those can prompt once).
+        return KeychainItems.find(
+            service: service, older: legacyServices, access: keychain, read: { KeychainItems.read(key, service: $0, access: keychain) },
+            inFile: { fileValue(key, in: fileURL) }, adopt: { set(key, $0) },
+            drop: { SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: $0, kSecAttrAccount as String: key] as CFDictionary) })
     }
 
     /// Empty value deletes the item.
