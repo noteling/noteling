@@ -4,7 +4,11 @@ import Foundation
 /// Everything here is pure so the rules are unit-tested; the session applies them before each AX press,
 /// key combo and typed string. The bias is towards asking: a missed "Send" costs more than an extra question.
 enum IrreversibleGuard {
-    enum Classification: Equatable { case safe, confirm(String), forbidden(String) }
+    enum Classification: Equatable {
+        case safe, confirm(String), forbidden(String)
+        var needsApproval: Bool { if case .confirm = self { true } else { false } }
+        var isForbidden: Bool { if case .forbidden = self { true } else { false } }
+    }
 
     struct ElementInfo: Equatable {
         var role: String?; var subrole: String?; var title: String?; var description: String?; var domID: String?; var value: String?
