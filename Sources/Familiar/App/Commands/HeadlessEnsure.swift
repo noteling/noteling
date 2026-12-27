@@ -217,7 +217,7 @@ enum HeadlessEnsure {
                 // #298 r7: the bound window is still there but shows no mark the recognizer knows. That is no readback
                 // of anything, least of all of left (left = the bound window gone, Quill 12-16): keep the binding.
                 if let w = wins.first(where: { $0.id == wid }), meetings.isEmpty {
-                    // The same window, unchanged and of the same meeting: its tiles may still say muted or unmuted (F2).
+                    // The same window, unchanged and of the same meeting: its tiles may still show joined audio (F2).
                     let same = identity(w, secret: secret) == record.identity && number(w, record.number) == nil
                     return .unrecognized(same ? w : nil)
                 }
@@ -258,15 +258,22 @@ enum HeadlessEnsure {
             return fail(HeadlessRead.Exit.noWindow.rawValue, "no_meeting")
         case .unrecognized(let same)?:
             report.seen = seen(copies: copies.count, wins, helpers: helpers(copies, hands))
+            // #410 (Quill 12-27): the bound window after its buttons hid. Nothing there says whose microphone a tile shows,
+            // and a menu label can be out of date, so mute and unmute press nothing and claim nothing, "already" included.
+            if let w = same, ask.state == .muted || ask.state == .unmuted, controlsHidden(w), !wins.contains(where: isPreflight) {
+                report.pid = copy.pid; report.pid_started = Int64(ms(copy.started)); report.window_id = w.id
+                report.binding = want == nil ? "token-only" : "verified number"
+                return fail(Exit.ambiguous.rawValue, "hidden_mic_unconfirmed")
+            }
             if ask.micOnly { return micOnlyRefused("not_recognized") }
-            // F2 (Quill 12-17): the bound window lost its toolbar labels, yet one tile says the computer audio is muted
-            // or unmuted. That is joined, read only: nothing pressed, no model call.
+            // F2 (Quill 12-17): the bound window lost its toolbar labels, yet one tile shows computer audio. That is
+            // joined, read only: nothing pressed, no model call, and no microphone state (#410).
             if let w = same, ask.state == .audio || ask.state == .audio_joined, !wins.contains(where: isPreflight),
                case .joined(let state) = audioState(w, prompts: wins.filter { $0.id != w.id && isPrompt($0) }.count) {
                 report.binding = want == nil ? "token-only" : "verified number"
                 report.audio_state = AudioState.joined(state).name
                 report.ok = true; report.pressed = false
-                report.state_before = state.rawValue; report.state_after = state.rawValue
+                report.state_before = state?.rawValue; report.state_after = state?.rawValue
                 return out()
             }
             // #410: the bound window after its toolbar hid, with Zoom's meeting helpers running: leave by the window's own
@@ -329,7 +336,7 @@ enum HeadlessEnsure {
             let read = audioState(bound, prompts: wins.filter { $0.id != bound.id && isPrompt($0) }.count)
             report.audio_state = read.name
             if case .joined(let state) = read {
-                report.ok = true; report.pressed = false; report.state_after = state.rawValue
+                report.ok = true; report.pressed = false; report.state_after = state?.rawValue
                 return out()
             }
             if ask.state == .audio {
@@ -340,13 +347,13 @@ enum HeadlessEnsure {
             report.state_before = "not_joined"
             label = [Zoom.joinAudio]
         case .muted, .unmuted:
+            // The window is still recognized, but it has no mic control and only a tile shows computer audio (#410).
+            if audioState(bound) == .joined(nil) { return fail(Exit.ambiguous.rawValue, "hidden_mic_unconfirmed") }
             guard let before else { return fail(Exit.ambiguous.rawValue, "state_unknown") }
             if before == ask.state {
                 report.ok = true; report.pressed = false; report.state_after = before.rawValue
                 return out()
             }
-            // Read from the tile only (no mic control, shown or hidden): never pressed through, as with a hidden one.
-            if present(bound, Zoom.mute.union(Zoom.unmute)).isEmpty { return fail(Exit.ambiguous.rawValue, "controls_hidden") }
             label = ask.state == .muted ? Zoom.mute : Zoom.unmute
         case .left:
             label = [Zoom.leave]
@@ -386,14 +393,18 @@ enum HeadlessEnsure {
         report.pressed = true
 
         // Readback until the deadline; never pressed again except the confirm step of `left`.
+        var joinedOnly = false      // audio_joined: the last look showed joined audio but no mic control yet
         while hands.now() < end {
             hands.wait(min(0.1, end.timeIntervalSince(hands.now())))
             switch ask.state {
             case .audio, .audio_joined:
                 if let w = allWindows(hands, copy).first(where: { $0.id == bound.id }), case .joined(let state) = audioState(w) {
-                    report.ok = true; report.exit = 0; report.audio_state = "joined"; report.state_after = state.rawValue
-                    return out()
-                }
+                    joinedOnly = state == nil
+                    if let state {
+                        report.ok = true; report.exit = 0; report.audio_state = "joined"; report.state_after = state.rawValue
+                        return out()
+                    }
+                } else { joinedOnly = false }
             case .muted, .unmuted:
                 if let w = allWindows(hands, copy).first(where: { $0.id == bound.id }), audio(w) == ask.state {
                     report.ok = true; report.exit = 0; report.state_after = ask.state.rawValue
@@ -419,6 +430,10 @@ enum HeadlessEnsure {
                     leaving.pressed(hands.press(copy, wid, c)?() ?? false)
                 }
             }
+        }
+        if joinedOnly {
+            report.ok = true; report.exit = 0; report.audio_state = "joined"
+            return out()
         }
         return fail(Exit.unknownOutcome.rawValue, ask.state == .left ? "no_left_signal" : "no_readback")
     }

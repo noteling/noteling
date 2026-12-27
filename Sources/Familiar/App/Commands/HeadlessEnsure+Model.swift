@@ -20,7 +20,8 @@ extension HeadlessEnsure {
 
     /// What `--ensure audio` reads (#302): audio not yet joined (one visible, enabled "join audio" control and no
     /// mute/unmute control), joined (muted or unmuted, read by `audio`), or anything else.
-    enum AudioState: Equatable { case notJoined, joined(State), unknown
+    /// joined(nil): computer audio is joined, and nothing says for certain whether our microphone is on.
+    enum AudioState: Equatable { case notJoined, joined(State?), unknown
         var name: String {
             switch self { case .notJoined: "not_joined"; case .joined: "joined"; case .unknown: "unknown" }
         }
