@@ -544,6 +544,25 @@ private final class CLIToolResultBox: @unchecked Sendable {
     func take() -> ToolResult? { lock.lock(); defer { lock.unlock() }; defer { result = nil }; return result }
 }
 
+/// Writes a file only its owner can read, complete and with its final permissions when it appears. Nothing touches it
+/// after that: the tool bridge may read and delete a reply at once (#407).
+package enum OwnerOnlyFile {
+    package static func write(_ data: Data, to destination: URL) throws {
+        let temporary = destination.deletingLastPathComponent()
+            .appendingPathComponent(".\(destination.lastPathComponent).\(UUID().uuidString).tmp")
+        do {
+            try data.write(to: temporary, options: [.withoutOverwriting])
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+            guard rename(temporary.path, destination.path) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: destination.path])
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            throw error
+        }
+    }
+}
+
 /// Files avoid pipe buffer deadlocks for large screenshots. Nothing is retained
 /// after the turn, and even temporary input/output is accessible only to its owner.
 private final class CLIWorkspace {
@@ -564,11 +583,7 @@ private final class CLIWorkspace {
         } catch { try? FileManager.default.removeItem(at: root); throw error }
     }
 
-    func write(_ data: Data, to name: String) throws {
-        let destination = root.appendingPathComponent(name)
-        try data.write(to: destination, options: [.atomic])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
-    }
+    func write(_ data: Data, to name: String) throws { try OwnerOnlyFile.write(data, to: root.appendingPathComponent(name)) }
 
     func writeJSON(_ object: Any, to name: String) throws { try write(JSONSerialization.data(withJSONObject: object), to: name) }
 
