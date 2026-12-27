@@ -27,7 +27,9 @@ enum KeychainItems {
 
     /// Sets this process's user interaction for `entry` and says how the Keychain may be read from now on.
     static func access(for entry: Entry, set: (Bool) -> OSStatus = { SecKeychainSetUserInteractionAllowed($0) }) -> Access {
-        return .interactive
+        let status = set(entry == .app)
+        if entry == .app { return .interactive }
+        return status == errSecSuccess ? .silent : .refused
     }
 
     static func query(_ key: String, service: String) -> [String: Any] {
@@ -53,7 +55,7 @@ enum KeychainItems {
         guard access != .interactive else { return .missing }
         // With prompts off, macOS 26 answers errSecAuthFailed both for an access list that doesn't trust this build and for
         // a locked keychain (scripts/keychain-silent-check).
-        return .missing
+        return [errSecInteractionNotAllowed, errSecInteractionRequired, errSecAuthFailed].contains(status) ? .needsOK : .missing
     }
 
     /// One key, looked for in the order Noteling always has: under `service`, then in the secrets file (copied into the
@@ -61,7 +63,7 @@ enum KeychainItems {
     static func find(service: String, older: [String], access: Access, read: (String) -> Found, inFile: () -> String?,
                      adopt: (String) -> Bool, drop: (String) -> Void) -> Found {
         let current = read(service)
-        if case .value = current { return current }
+        if current != .missing { return current }
         // Silent, a value in hand is used even when it can't be copied: the copy may need the person's OK too.
         if let v = inFile(), adopt(v) || access != .interactive { return .value(v) }
         var needsOK = false
@@ -74,7 +76,6 @@ enum KeychainItems {
             case .missing: continue
             }
         }
-        _ = needsOK
-        return .missing
+        return needsOK ? .needsOK : .missing
     }
 }

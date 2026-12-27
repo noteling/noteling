@@ -111,8 +111,7 @@ final class ScriptRunner {
     /// (#404). A name the launcher set reaches the child anyway, so it doesn't count.
     static func blocked(_ names: [String], resolved: [String: String]) -> String? {
         let names = names.filter { resolved[$0] == nil && Secrets.needsOK($0) && !Secrets.launcherHas($0) }
-        _ = names
-        return nil
+        return names.isEmpty ? nil : Secrets.needsOKMessage(names)
     }
 
     private func execute(_ tool: ScriptTool, args: [String: Any], function: String? = nil, context: ScreenContext?, secrets: [String],
