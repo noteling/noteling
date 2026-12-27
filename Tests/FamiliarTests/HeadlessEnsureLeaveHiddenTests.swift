@@ -180,6 +180,36 @@ struct HeadlessEnsureLeaveHiddenTests {
         Self.refused(world, report)
     }
 
+    /// The window's kind is part of its identity, so above a panel is already refused as a changed window. A window can also
+    /// be bound while its kind can't be read; still unreadable once the buttons hide, it is the same window but not a
+    /// standard one, and gets no close press.
+    @Test(arguments: ["left", "recover"])
+    func aBoundWindowOfUnreadableKindIsNotClosed(state: String) {
+        let world = T.World()
+        let b = R.baseline(world)
+        var shown = L.liveMeeting(muted: false); shown.subrole = nil
+        world.windows.append(shown)
+        world.clock = world.clock.addingTimeInterval(5)
+        let (bound, first, _) = T.run(world, T.args("audio_joined", baseline: b))
+        #expect(bound == 0 && first.ok && first.window_id == 77)
+        var w = Self.hidden(); w.subrole = nil
+        #expect(HeadlessEnsure.identity(w, secret: Self.key2) == HeadlessEnsure.identity(shown, secret: Self.key2))
+        Self.replace(world, w)
+        world.helpers = 2
+        world.clock = world.clock.addingTimeInterval(12)
+        let (code, report, _) = Self.ask(world, state, b)
+        #expect(code == HeadlessRead.Exit.noWindow.rawValue)
+        Self.refused(world, report)
+    }
+
+    @Test func onlyAStandardWindowHasTheHiddenButtonShape() {
+        #expect(HeadlessEnsure.controlsHidden(Self.hidden()))
+        for kind in ["AXDialog", "AXSystemDialog", "AXFloatingWindow", nil] {
+            var w = Self.hidden(); w.subrole = kind
+            #expect(!HeadlessEnsure.controlsHidden(w))
+        }
+    }
+
     @Test(arguments: ["left", "recover"])
     func anotherMeetingWindowIsRefused(state: String) {
         let (world, b) = Self.boundThenHidden()
