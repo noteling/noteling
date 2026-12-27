@@ -50,9 +50,12 @@ struct WarmAXUnresolvedTests {
                                                                              error: AXError.cannotComplete.rawValue)])
     }
 
-    @Test func unsupportedOrNotImplementedRestoresStillCount() {
+    /// The restore answers -25205 or -25208 and the flag still reads on. (Reading off is restored: #411.)
+    @Test func unsupportedOrNotImplementedRestoresCountWhileTheFlagReadsOn() {
         for code in [AXError.attributeUnsupported, .notImplemented] {
-            let flags = NativeFlags(get: { $0 == Self.enhanced ? false : true }, write: { _, on in on ? .success : code })
+            var on = false
+            let flags = NativeFlags(get: { $0 == Self.enhanced ? on : true },
+                                    write: { _, want in if want { on = true }; return want ? .success : code })
             let (_, _, report) = run(["--warm-ax"], flags: flags)
             #expect(report.unresolvedRestores?.map(\.error) == [code.rawValue])
             #expect(report.unresolvedRestores?.map(\.flag) == [Self.enhanced])

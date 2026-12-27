@@ -62,13 +62,14 @@ struct AXWarmUpRestoreFailureTests {
         #expect(blocks.isBlocked(5))
     }
 
-    /// The log filter (warmUpSetFailed) drops attributeUnsupported/notImplemented, but the result must not: the
-    /// flag was not confirmed off, so it is unresolved and blocks the app.
-    @Test func unsupportedOrNotImplementedRestoresStillCountAsUnresolved() {
-        for code in [AXError.attributeUnsupported, .notImplemented] {
+    /// The log filter (warmUpSetFailed) drops attributeUnsupported/notImplemented, but the result must not when the
+    /// flag can't be read back as off: it is unresolved and blocks the app. (Reading off is restored: #411.)
+    @Test func unsupportedOrNotImplementedRestoresCountAsUnresolvedUnlessTheFlagReadsOff() {
+        for (code, reads) in [(AXError.attributeUnsupported, nil), (.attributeUnsupported, true),
+                              (.notImplemented, nil), (.notImplemented, true)] as [(AXError, Bool?)] {
             let blocks = TargetWindow.WarmUpBlocks()
             let unresolved = TargetWindow.restore(TargetWindow.AXWarmUp(attempted: [Self.manual]), pid: 4, bundle: "b",
-                                                  blocks: blocks, set: { _, _ in code })
+                                                  blocks: blocks, get: { _ in reads }, set: { _, _ in code })
             #expect(unresolved == [TargetWindow.UnresolvedRestore(pid: 4, bundle: "b", flag: Self.manual, error: code.rawValue)])
             #expect(blocks.isBlocked(4))
         }

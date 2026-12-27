@@ -276,12 +276,14 @@ build/Noteling.app/Contents/MacOS/Noteling --find "Join" --app BUNDLE --pid PID 
 # AXEnhancedUserInterface on the bound app. Skip unknown or already-on values. Wait 500 ms
 # after any attempt, read once, then restore attempted flags in reverse order before reporting.
 # warmAX (manual, enhanced): unknown | already_on | restored | set_failed | restore_failed |
-# set_and_restore_failed. Status reflects AX replies, not tree readiness. Check both statuses
+# set_and_restore_failed. Status reflects AX replies (and that read-back), not tree readiness. Check both statuses
 # separately from read exit; restoration is best effort (timeouts, termination, concurrent changes).
 # Run exclusively, without interrupting the command. No warm-up carries into later actions.
 # unresolvedRestores: always present with --warm-ax ([] when clean), absent without it. One
-# {pid, bundle, flag, error} per flag whose restore did not return success; error is the raw
-# AXError number (attributeUnsupported -25205 and notImplemented -25208 count too). Contract:
+# {pid, bundle, flag, error} per flag whose restore can't be confirmed; error is the raw AXError
+# number. Chrome answers notImplemented -25208 to writes that took effect, so on that code or
+# attributeUnsupported -25205 the flag is read back once and its value decides: it is listed only
+# if it still reads on or can't be read. Any other error is always listed. Contract:
 # a non-empty list means the app may be left changed; do not call --warm-ax on that pid again
 # in the run. The caller enforces this across calls; within one Noteling process the
 # background warm-up blocks such an app itself. warmAX is unchanged.
