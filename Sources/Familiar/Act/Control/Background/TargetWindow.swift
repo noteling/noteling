@@ -320,13 +320,14 @@ struct TargetWindow {
         return (warm, !found)
     }
 
-    /// Turns off what `w` turned on. Returns the flags it could not confirm off; see `restore(_:pid:bundle:blocks:set:)`.
+    /// Turns off what `w` turned on. Returns the flags it could not confirm off; see `restore(_:pid:bundle:blocks:get:set:)`.
     @discardableResult
-    func restoreAccessibility(_ w: AXWarmUp, blocks: WarmUpBlocks = .shared,
+    func restoreAccessibility(_ w: AXWarmUp, blocks: WarmUpBlocks = .shared, get: ((String) -> Bool?)? = nil,
                               set: ((String, Bool) -> AXError)? = nil) -> [UnresolvedRestore] {
         guard toolkit == .chromium || toolkit == .electron else { return [] }
         let app = axApp
-        return Self.restore(w, pid: pid, bundle: bundleID, blocks: blocks, set: set ?? { Self.setFlag(app, $0, $1) })
+        return Self.restore(w, pid: pid, bundle: bundleID, blocks: blocks, get: get ?? { Self.flag(app, $0) },
+                            set: set ?? { Self.setFlag(app, $0, $1) })
     }
 
     /// The warm-up attributes, in the order they are set.
@@ -385,7 +386,8 @@ struct TargetWindow {
     /// attempted flag gets its one restore even when an earlier one failed. Any result other than success counts as
     /// failed here, including the attributeUnsupported/notImplemented that the log filter leaves out (#393 r2).
     @discardableResult
-    static func unwindWarmUpFlags(_ w: AXWarmUp, set: (String, Bool) -> AXError) -> WarmUpUnwind {
+    static func unwindWarmUpFlags(_ w: AXWarmUp, get: (String) -> Bool? = { _ in nil },
+                                  set: (String, Bool) -> AXError) -> WarmUpUnwind {
         var out = WarmUpUnwind()
         for attr in w.attempted.reversed() {
             let r = set(attr, false)
@@ -420,8 +422,8 @@ struct TargetWindow {
     /// the rest of the run. Nothing here sets a flag again.
     @discardableResult
     static func restore(_ w: AXWarmUp, pid: pid_t, bundle: String, blocks: WarmUpBlocks,
-                        set: (String, Bool) -> AXError) -> [UnresolvedRestore] {
-        let unresolved = unwindWarmUpFlags(w, set: set).failed.map {
+                        get: (String) -> Bool? = { _ in nil }, set: (String, Bool) -> AXError) -> [UnresolvedRestore] {
+        let unresolved = unwindWarmUpFlags(w, get: get, set: set).failed.map {
             UnresolvedRestore(pid: pid, bundle: bundle, flag: $0.flag, error: $0.error)
         }
         if !unresolved.isEmpty {
