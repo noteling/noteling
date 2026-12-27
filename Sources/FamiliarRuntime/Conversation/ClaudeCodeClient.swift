@@ -544,6 +544,13 @@ private final class CLIToolResultBox: @unchecked Sendable {
     func take() -> ToolResult? { lock.lock(); defer { lock.unlock() }; defer { result = nil }; return result }
 }
 
+package enum OwnerOnlyFile {
+    package static func write(_ data: Data, to destination: URL) throws {
+        try data.write(to: destination, options: [.atomic])
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+    }
+}
+
 /// Files avoid pipe buffer deadlocks for large screenshots. Nothing is retained
 /// after the turn, and even temporary input/output is accessible only to its owner.
 private final class CLIWorkspace {
@@ -564,11 +571,7 @@ private final class CLIWorkspace {
         } catch { try? FileManager.default.removeItem(at: root); throw error }
     }
 
-    func write(_ data: Data, to name: String) throws {
-        let destination = root.appendingPathComponent(name)
-        try data.write(to: destination, options: [.atomic])
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
-    }
+    func write(_ data: Data, to name: String) throws { try OwnerOnlyFile.write(data, to: root.appendingPathComponent(name)) }
 
     func writeJSON(_ object: Any, to name: String) throws { try write(JSONSerialization.data(withJSONObject: object), to: name) }
 
