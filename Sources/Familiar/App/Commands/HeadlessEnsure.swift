@@ -269,6 +269,19 @@ enum HeadlessEnsure {
                 report.state_before = state.rawValue; report.state_after = state.rawValue
                 return out()
             }
+            // #410: the bound window after its toolbar hid, with Zoom's meeting helpers running: leave by the window's own
+            // close button, as `recover` does, then the exact "Leave meeting". Never in full screen.
+            if let w = same, ask.state == .left, controlsHidden(w), (report.seen?.helpers ?? 0) > 0,
+               !wins.contains(where: isPreflight) {
+                report.pid = copy.pid; report.pid_started = Int64(ms(copy.started)); report.window_id = w.id
+                report.binding = want == nil ? "token-only" : "verified number"
+                report.state_before = audio(w)?.rawValue
+                guard w.closable else { return fail(HeadlessRead.Exit.notFound.rawValue, "no_control") }
+                guard !w.fullScreen else { return fail(HeadlessRead.Exit.notFound.rawValue, "full_screen") }
+                report = pressToLeave(ask, copy: copy, bound: w, control: nil, slots: [slot], spent: false, end: end,
+                                      secret: secret, hands: hands, report: report)
+                return out()
+            }
             if let code = generic() { return code }
             if wins.contains(where: isPreflight) { return fail(HeadlessRead.Exit.noWindow.rawValue, "preflight") }
             return fail(HeadlessRead.Exit.noWindow.rawValue, "not_recognized")

@@ -64,6 +64,33 @@ extension HeadlessEnsure {
         return out
     }
 
+    /// The labels (title, else description) of everything inside a window's AXTabGroups, breadth first within `maxNodes`:
+    /// each video tile holds a profile button that keeps its name while the toolbar is hidden (#410, the #335 r6 f3
+    /// dump). The labels stay in memory.
+    static func tileControls<N: PageNode>(_ window: N, maxNodes: Int = 1_500) -> [String] {
+        var queue = window.children.map { ($0, false) }, i = 0, out: [String] = []
+        while i < queue.count && i < maxNodes {
+            let (node, inTile) = queue[i]; i += 1
+            if inTile, let label = [node.string(kAXTitleAttribute), node.string(kAXDescriptionAttribute)]
+                .compactMap({ $0?.trimmingCharacters(in: .whitespacesAndNewlines) }).first(where: { !$0.isEmpty }) {
+                out.append(label)
+            }
+            let tile = inTile || node.string(kAXRoleAttribute) == "AXTabGroup"
+            queue.append(contentsOf: node.children.map { ($0, tile) })
+        }
+        return out
+    }
+
+    /// #410: the shape Zoom's meeting window has once its toolbar hid: a standard window, read whole, with at least one
+    /// control and none that is named, except inside its video tiles. Many windows could look like this, so it is never a
+    /// mark and never binds; it counts only for a bound record's exact window (pid, start time, id, AX identity).
+    static func controlsHidden(_ w: Window) -> Bool {
+        guard w.subrole == "AXStandardWindow", !w.truncated, !isMeeting(w), !isPrompt(w), !isPreflight(w) else { return false }
+        let inTiles = Set(w.tileControls.compactMap { NoteAnchor.norm($0) })
+        let controls = w.elements.filter { $0.kind != "text" }
+        return !controls.isEmpty && controls.allSatisfy { e in NoteAnchor.norm(e.label).map(inTiles.contains) ?? true }
+    }
+
     static func isMark(_ e: PageElement) -> Bool { e.kind != "text" && labelMatches(e.label, Zoom.marks) }
 
     /// A window holding a meeting mark, shown or hidden: a hidden toolbar doesn't make a meeting window anything else.

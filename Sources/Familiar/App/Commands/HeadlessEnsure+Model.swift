@@ -174,6 +174,9 @@ extension HeadlessEnsure {
         /// The labels of the window's video tiles (AXTabGroup), read only to tell muted from unmuted when the toolbar is
         /// hidden (#335 r6 f3 F2). Never shown, logged or reported: they hold participants' names.
         var tiles: [String] = []
+        /// The names of the controls inside those tiles (each has a profile button): the ones that stay named while the
+        /// toolbar is hidden (#410). Never shown, logged or reported: they hold participants' names.
+        var tileControls: [String] = []
         /// The window-server layer of the window this one matched (0 for an ordinary window; #367).
         var layer = 0
     }

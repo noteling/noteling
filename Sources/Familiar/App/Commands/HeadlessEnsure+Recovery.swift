@@ -35,7 +35,9 @@ extension HeadlessEnsure {
                         for w in wins where isPreflight(w) && r.ids?.contains(w.id) != true { add(copy, w, slot, since: nil) }
                         continue
                     }
-                    for w in wins where w.id == wid && isMeetingWindow(w) && identity(w, secret: secret) == r.identity { add(copy, w, slot, since: nil) }
+                    // #410: or that same window after its toolbar hid. Only a bound record vouches for it.
+                    for w in wins where w.id == wid && (isMeetingWindow(w) || controlsHidden(w))
+                        && identity(w, secret: secret) == r.identity { add(copy, w, slot, since: nil) }
                 }
                 continue
             }
@@ -52,8 +54,9 @@ extension HeadlessEnsure {
 
     /// Visible controls a leave sheet may offer instead of an exact "Leave meeting": "End", "End meeting for all",
     /// "Assign and leave" and the like. Counted before and after the close press, so a host's toolbar "End" isn't a sheet.
+    /// The toolbar's own "Leave" is none of them: it may come back into view after that press (#410).
     static func otherLeaves(_ w: Window) -> Int {
-        w.elements.filter { e in e.kind != "text" && e.visible && NoteAnchor.norm(e.label).map {
+        w.elements.filter { e in e.kind != "text" && e.visible && !labelMatches(e.label, [Zoom.leave]) && NoteAnchor.norm(e.label).map {
             $0 != Zoom.leaveConfirm && ($0 == "end" || denied($0) || $0.split(separator: " ").contains("leave"))
         } == true }.count
     }
@@ -89,6 +92,8 @@ extension HeadlessEnsure {
         if let m = found.first, let d = dialogs.first, m.copy != d.copy { return fail(Exit.ambiguous.rawValue, "two_meetings", nil) }
         let copy = (found.first ?? dialogs[0]).copy
         if let only = found.first {
+            // #410: hidden buttons alone don't say a meeting is on; Zoom's running helpers do.
+            if controlsHidden(only.window), (hands.helpers(copy) ?? 0) == 0 { report.pressed = false; return noMeeting() }
             let others = windows.first { $0.0 == copy }?.1.filter { isMeetingWindow($0) && $0.id != only.window.id } ?? []
             guard others.isEmpty else { return fail(Exit.ambiguous.rawValue, "two_meetings", nil) }
         }
@@ -176,9 +181,10 @@ extension HeadlessEnsure {
             guard gone else { return fail(Exit.unknownOutcome.rawValue, "preflight_stayed", nil) }
             // Which meeting is under it, by the same records; none is no_meeting, never left.
             let after = allWindows(hands, copy)
-            guard after.contains(where: isMeetingWindow) else { return noMeeting() }
             let again = candidates(records, windows: [(copy, after)], now: started, secret: secret)
-            guard again.count == 1, after.filter(isMeetingWindow).count == 1, let only = again.first,
+            guard after.contains(where: isMeetingWindow) || !again.isEmpty else { return noMeeting() }
+            guard again.count == 1, let only = again.first,
+                  after.filter(isMeetingWindow).map(\.id) == (controlsHidden(only.window) ? [] : [only.window.id]),
                   target.map({ $0.window.id == only.window.id }) ?? true else {
                 return fail(Exit.ambiguous.rawValue, "two_meetings", nil)
             }
@@ -193,6 +199,21 @@ extension HeadlessEnsure {
         case .refused(let refusal): return refusal
         case .press(let c): control = c
         }
+        return pressToLeave(ask, copy: copy, bound: bound, control: control, slots: only.slots, spent: spent, end: end,
+                            secret: secret, hands: hands, report: report)
+    }
+
+    /// The one leaving press and its readback, shared by `recover` and by `left` on a bound window whose toolbar hid
+    /// (#410): `control` is that window's Leave, or nil for its own close button. After it, only the exact "Leave
+    /// meeting", else the sheet's Cancel and `denied`. `slots` are marked left once the readback holds.
+    static func pressToLeave(_ ask: Ask, copy: Copy, bound: Window, control: PageElement?, slots: [String], spent: Bool,
+                             end: Date, secret: String, hands: Hands, report start: Report) -> Report {
+        var report = start
+        func fail(_ exit: Int32, _ reason: String?, _ error: String?) -> Report {
+            report.ok = false; report.exit = exit; report.reason = reason; report.error = error
+            return report
+        }
+        let hidden = controlsHidden(bound)
         let byClose = control == nil
 
         if !spent {
@@ -202,8 +223,8 @@ extension HeadlessEnsure {
         // Continuity just before the press: the same copy, the same window, still the only meeting on it, no dialog.
         guard hands.alive(copy), hands.copies().contains(copy) else { return fail(Exit.bindingLost.rawValue, "binding_lost", nil) }
         let now = allWindows(hands, copy)
-        guard now.filter(isMeetingWindow).map(\.id) == [bound.id], !now.contains(where: isPreflight),
-              let w = now.first(where: { $0.id == bound.id }),
+        guard now.filter(isMeetingWindow).map(\.id) == (hidden ? [] : [bound.id]), !now.contains(where: isPreflight),
+              let w = now.first(where: { $0.id == bound.id }), !hidden || (controlsHidden(w) && (hands.helpers(copy) ?? 0) > 0),
               identity(w, secret: secret) == identity(bound, secret: secret),
               byClose ? (present(w, Zoom.leave).isEmpty && w.closable && !w.fullScreen) : present(w, Zoom.leave).count == 1 else {
             return fail(Exit.bindingLost.rawValue, "binding_lost", nil)
@@ -227,7 +248,7 @@ extension HeadlessEnsure {
             if leaving.left(scan, now: hands.now(), independentClear: independentClear(hands, copy)) {
                 _ = EnsureBindings.locked(hands.store) { () -> Bool in
                     guard case .records(var records) = EnsureBindings.read(hands.store, secret: secret) else { return false }
-                    for slot in only.slots { records[slot]?.left = true }
+                    for slot in slots { records[slot]?.left = true }
                     return EnsureBindings.write(records, to: hands.store, secret: secret)
                 }
                 report.ok = true; report.exit = 0; report.state_after = State.left.rawValue

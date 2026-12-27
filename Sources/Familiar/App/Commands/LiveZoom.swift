@@ -213,7 +213,7 @@ enum LiveZoom {
                                      closable: closeButton(window) != nil,
                                      defaultIndex: defaultIndex(AX.element(window, kAXDefaultButtonAttribute).flatMap { AXPageNode(element: $0).frame },
                                                                 in: result.elements),
-                                     tiles: HeadlessEnsure.tileLabels(node))
+                                     tiles: HeadlessEnsure.tileLabels(node), tileControls: HeadlessEnsure.tileControls(node))
     }
 
     /// Which read element is the window's default button: the one button whose frame is the AXDefaultButton's (within 2
