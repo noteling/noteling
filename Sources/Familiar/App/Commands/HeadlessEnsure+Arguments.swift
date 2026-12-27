@@ -46,12 +46,12 @@ extension HeadlessEnsure {
             return .success(a)
         }
         guard let s = (state ?? nil).flatMap(State.init(rawValue:)) else {
-            return bad("--ensure takes baseline, muted, unmuted, left, audio, audio_joined or recover.")
+            return bad("--ensure takes baseline, muted, unmuted, left, audio, audio_joined, video or recover.")
         }
         a.state = s
         guard !a.micOnly || s == .muted || s == .unmuted else { return .failure(micOnlyMisused) }
-        // `audio` only reads, so it spends nothing and needs no token; one given is checked but never spent.
-        if s != .audio || token != nil {
+        // `audio` and `video` only read, so they spend nothing and need no token; one given is checked but never spent.
+        if !s.readOnly || token != nil {
             guard let key = token ?? nil, HeadlessClick.isToken(key) else { return bad("--token takes 64 lowercase hex characters.") }
             a.key = key
         }

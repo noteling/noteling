@@ -7,6 +7,7 @@ import IOKit
 /// `--ensure baseline --profile zoom --json` and
 /// `--ensure muted|unmuted|left|audio_joined --profile zoom --json --token T --baseline B [--number-stdin] [--deadline SECONDS]`
 /// and `--ensure audio --profile zoom --json --baseline B` (read only, 0.10.44, #302)
+/// and `--ensure video --profile zoom --json --baseline B` (read only, #410)
 /// (0.10.43): one meeting control brought to a known state in one call, said done only when the new state was read
 /// back in the same meeting window. At most one press per call (`left`: "Leave", then its confirm step "Leave meeting"
 /// in the same call), under the token's one-use rule like `--click`. Nothing is retried.
@@ -41,8 +42,8 @@ import IOKit
 enum HeadlessEnsure {
     // MARK: - Running
 
-    /// Whether this call may press anything: every state but `baseline` and the read-only `audio`.
-    static func acts(_ ask: Ask) -> Bool { ask.recover || (!ask.baseline && ask.state != .audio) }
+    /// Whether this call may press anything: every state but `baseline` and the read-only `audio` and `video`.
+    static func acts(_ ask: Ask) -> Bool { ask.recover || (!ask.baseline && !ask.state.readOnly) }
 
     static func run(_ args: [String], hands: Hands = .live, stdin: () -> String? = { readLine(strippingNewline: true) },
                     print say: (String) -> Void = { print($0) }) -> Int32 {
@@ -135,7 +136,7 @@ enum HeadlessEnsure {
         // `onlyNew` (#347, the unbound miss): the model is shown only the one window new against B that is no meeting,
         // never a baseline window (Zoom's home window) and no `ws.first` fallback; two or more such windows show nothing.
         func generic(onlyNew: Bool = false) -> Int32? {
-            guard let g = hands.generic, ask.state != .audio, !ask.micOnly else { return nil }
+            guard let g = hands.generic, !ask.state.readOnly, !ask.micOnly else { return nil }
             let known = parseBaseline(token, secret: secret)?.ids ?? []
             func newOne(_ ws: [Window]) -> Window? {
                 let fresh = ws.filter { !isMeeting($0) && !known.contains($0.id) }
@@ -230,6 +231,14 @@ enum HeadlessEnsure {
             if let bad = number(w, record.number) { return bad }
             return .window(w)
         }
+        // #410: one look at the camera's state in the bound window; nothing is pressed, opened or waited for.
+        func video(_ w: Window) -> Int32 {
+            let read = videoState(w, among: wins, item: hands.videoItem(copy), helpers: hands.helpers(copy))
+            report.pid = copy.pid; report.pid_started = Int64(ms(copy.started)); report.window_id = w.id
+            report.binding = want == nil ? "token-only" : "verified number"
+            report.ok = true; report.pressed = false; report.video_state = read.state.rawValue; report.video_detail = read.detail
+            return out()
+        }
         let bound: Window
         switch resolved {
         case nil: return fail(HeadlessRead.Exit.usage.rawValue, "no_store", error: "Noteling's ensure binding file can't be locked.")
@@ -258,6 +267,8 @@ enum HeadlessEnsure {
             return fail(HeadlessRead.Exit.noWindow.rawValue, "no_meeting")
         case .unrecognized(let same)?:
             report.seen = seen(copies: copies.count, wins, helpers: helpers(copies, hands))
+            // #410: the bound window without its labels: the camera is read from Zoom's Meeting menu alone.
+            if let w = same, ask.state == .video, !wins.contains(where: isPreflight) { return video(w) }
             // #410 (Quill 12-27): the bound window after its buttons hid. Nothing there says whose microphone a tile shows,
             // and a menu label can be out of date, so mute and unmute press nothing and claim nothing, "already" included.
             if let w = same, ask.state == .muted || ask.state == .unmuted, controlsHidden(w), !wins.contains(where: isPreflight) {
@@ -326,6 +337,7 @@ enum HeadlessEnsure {
             return generic() ?? fail(HeadlessRead.Exit.noWindow.rawValue, "preflight")
         }
         report.binding = want == nil ? "token-only" : "verified number"
+        if ask.state == .video { return video(bound) }
         let before = audio(bound)
         report.state_before = before?.rawValue
 
@@ -357,6 +369,7 @@ enum HeadlessEnsure {
             label = ask.state == .muted ? Zoom.mute : Zoom.unmute
         case .left:
             label = [Zoom.leave]
+        case .video: return video(bound)
         }
         let found = controls(bound, label)
         // Only a hidden copy is there (the toolbar auto-hidden): never pressed, and nothing moves the mouse to show it.
@@ -410,6 +423,7 @@ enum HeadlessEnsure {
                     report.ok = true; report.exit = 0; report.state_after = ask.state.rawValue
                     return out()
                 }
+            case .video: break
             case .left:
                 guard hands.alive(copy) else { return fail(Exit.unknownOutcome.rawValue, "app_gone") }
                 let scan = leftScan(hands, copy), all = scan.windows
