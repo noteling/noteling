@@ -107,6 +107,13 @@ final class ScriptRunner {
         return env
     }
 
+    /// Why a script can't start: a secret it requires is in the Keychain, but macOS needs the person's OK to hand it over
+    /// (#404). A name the launcher set reaches the child anyway, so it doesn't count.
+    static func blocked(_ names: [String], resolved: [String: String]) -> String? {
+        let names = names.filter { resolved[$0] == nil && Secrets.needsOK($0) && !Secrets.launcherHas($0) }
+        return names.isEmpty ? nil : Secrets.needsOKMessage(names)
+    }
+
     private func execute(_ tool: ScriptTool, args: [String: Any], function: String? = nil, context: ScreenContext?, secrets: [String],
                          timeout: TimeInterval = 90, stopsWithCaller: Bool = false, toolDir home: URL? = nil,
                          env own: [String: String] = [:], scrubResult: Bool = true) async throws -> [String: Any] {
@@ -121,7 +128,9 @@ final class ScriptRunner {
         if env["PYTHONDONTWRITEBYTECODE"] == nil { env["PYTHONDONTWRITEBYTECODE"] = "1" }
         env["NOTELING_TOOL_DIR"] = toolDir
         env["FAMILIAR_TOOL_DIR"] = toolDir   // earlier name, kept for existing packs
-        env.merge(Self.secretEnv(secrets, for: tool.id)) { _, secret in secret }
+        let resolved = Self.secretEnv(secrets, for: tool.id)
+        if let why = Self.blocked(secrets, resolved: resolved) { throw ScriptRunnerError(message: why) }
+        env.merge(resolved) { _, secret in secret }
         if let context, let d = try? JSONSerialization.data(withJSONObject: context.json), let s = String(data: d, encoding: .utf8) {
             env["NOTELING_CONTEXT"] = s
             env["FAMILIAR_CONTEXT"] = s   // earlier name, kept for existing packs

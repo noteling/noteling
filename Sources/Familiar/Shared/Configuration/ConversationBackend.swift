@@ -48,18 +48,22 @@ enum ConversationBackend {
 
     static func setupMessage(config: Config) -> String { setupMessage(config: config, secret: { Secrets.resolve($0, for: "Claude headers") }) }
 
-    static func setupMessage(config: Config, secret: (String) -> String?) -> String {
+    /// `needsOK` says which secrets are saved, but macOS won't hand over without asking (#404).
+    static func setupMessage(config: Config, secret: (String) -> String?, needsOK: (String) -> Bool = Secrets.needsOK) -> String {
         if config.connectionMode == "claudeCode" {
             return "Claude Code was not found. Install it and run claude auth login, then check the connection in Noteling Settings."
         }
         let scripted = scriptedSecrets(config)
         let missing = GatewayHeaders.resolve(config.apiHeaders, secret: secret).missing.filter { !scripted.contains($0) }
+        let blocked = missing.filter(needsOK)
+        if !blocked.isEmpty { return Secrets.needsOKMessage(blocked) }
         if !missing.isEmpty {
             let whose = config.teamClaude?.headers != nil || config.teamClaude?.baseURL != nil ? "Your team's Claude settings" : "Your Claude gateway headers"
             let one = missing.count == 1
             return "\(whose) need \(one ? "a secret that isn't set" : "secrets that aren't set"): \(missing.joined(separator: ", ")). "
                 + "Add \(one ? "it" : "them") in Noteling Settings, under Tool packs, then choose Save."
         }
+        if sendsOwnKey(config), needsOK("ANTHROPIC_API_KEY") { return Secrets.needsOKMessage(["ANTHROPIC_API_KEY"]) }
         return "Add your API key in Noteling Settings to connect to Claude."
     }
 }

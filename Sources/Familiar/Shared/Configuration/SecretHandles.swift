@@ -39,23 +39,26 @@ enum SecretHandles {
 }
 
 extension Secrets {
-    /// The store and source a launch uses.
-    struct Launch: Equatable { var store: Store; var source: Source }
+    /// The store and source a launch uses, and whether it's the app, the only one that may show a Keychain prompt (#404).
+    struct Launch: Equatable { var store: Store; var source: Source; var entry: KeychainItems.Entry }
 
     /// Every entry point, the app's and each headless command's, calls this before anything can read a secret or start
     /// a child (#395): which store and source this launch uses, and the handles its children don't inherit, into `rule`.
-    /// The same config gives the same answer, so calling it again is harmless.
-    static func prepareLaunch(config: Config, environment: [String: String] = ProcessInfo.processInfo.environment,
+    /// The same config gives the same answer, so calling it again is harmless. A launch is headless unless it says it's
+    /// the app.
+    static func prepareLaunch(config: Config, entry: KeychainItems.Entry = .headless, environment: [String: String] = ProcessInfo.processInfo.environment,
                               isDeveloperID: @autoclosure () -> Bool, rule: LauncherEnvironment.Rule = LauncherEnvironment.launch) -> Launch {
         let launch = Launch(store: chooseStore(configValue: config.secretsStore, isDeveloperID: isDeveloperID(), environment: environment),
-                            source: chooseSource(configValue: config.secretsSource, environment: environment))
+                            source: chooseSource(configValue: config.secretsSource, environment: environment), entry: entry)
         SecretHandles.prepare(config, source: launch.source, rule: rule)
         return launch
     }
 
-    /// Makes `launch` this process's store and source.
+    /// Makes `launch` this process's store and source, and turns Keychain prompts on for the app or off for the rest.
     static func begin(_ launch: Launch) {
         store = launch.store
         source = launch.source
+        keychain = KeychainItems.access(for: launch.entry)
+        if keychain == .refused { Log.info("secrets: Keychain prompts couldn't be turned off, so this run doesn't read the Keychain") }
     }
 }
