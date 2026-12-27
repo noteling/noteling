@@ -37,9 +37,9 @@ extension HeadlessEnsure {
     /// The audio-state suffixes of a video tile's label (#335 r6 f3 F2), normalised.
     static let tileSuffixes: [(String, State)] = [(", computer audio muted", .muted), (", computer audio unmuted", .unmuted)]
 
-    /// Muted or unmuted from the window's tiles: only when exactly ONE tile ends with the suffix (Quill 12-17: other
-    /// participants' tiles can carry it too, and reading someone else's is worse than reading nothing). Read-only: never
-    /// a mark, never a press target.
+    /// Muted or unmuted from the window's tiles: only when exactly ONE tile ends with the suffix. Nothing in a label says
+    /// whose tile it is, so this only ever shows that computer audio is joined, never that OUR microphone is on or off
+    /// (#410). Read-only: never a mark, never a press target.
     static func tileAudio(_ w: Window) -> State? {
         let read = w.tiles.compactMap { t -> State? in
             guard let l = NoteAnchor.norm(t) else { return nil }
@@ -129,7 +129,7 @@ extension HeadlessEnsure {
     }
 
     /// Muted or unmuted, read positively: one control for the other state and none for this one. Read from the visible
-    /// controls; only when none of either is visible, from the hidden ones.
+    /// controls; only when none of either is visible, from the hidden ones. Never from a tile (#410).
     static func audio(_ w: Window) -> State? {
         func read(_ find: (Window, Set<String>) -> [PageElement]) -> State? {
             let mute = find(w, Zoom.mute).count, unmute = find(w, Zoom.unmute).count
@@ -139,14 +139,13 @@ extension HeadlessEnsure {
         }
         let shown = controls(w, Zoom.mute).count + controls(w, Zoom.unmute).count
         if shown > 0 { return read(controls) }
-        // No mic control at all, shown or hidden (the toolbar hid and took its labels, #335 r6 f3): the one tile.
-        if present(w, Zoom.mute).isEmpty && present(w, Zoom.unmute).isEmpty { return tileAudio(w) }
         return read(present)
     }
 
     /// Both a "join audio" and a mute/unmute control is unknown, never joined. `prompts` is how many audio-join prompt
     /// windows the copy shows besides `w`: one, with neither a "join audio" nor a mute/unmute control in `w`, is not
-    /// joined; a prompt next to a joined read is unknown.
+    /// joined; a prompt next to a joined read is unknown. With no mic control at all, shown or hidden (the toolbar hid and
+    /// took its labels, #335 r6 f3), one tile that shows computer audio is joined without a microphone state.
     static func audioState(_ w: Window, prompts: Int = 0) -> AudioState {
         let join = controls(w, Zoom.joinAudio)
         let mutes = present(w, Zoom.mute).count + present(w, Zoom.unmute).count
@@ -154,6 +153,7 @@ extension HeadlessEnsure {
             return prompts == 1 && join.isEmpty && mutes == 0 ? .notJoined : .unknown
         }
         if join.isEmpty, let state = audio(w) { return .joined(state) }
+        if join.isEmpty, mutes == 0, tileAudio(w) != nil { return .joined(nil) }
         if mutes == 0, join.count == 1, join[0].enabled { return .notJoined }
         return .unknown
     }
