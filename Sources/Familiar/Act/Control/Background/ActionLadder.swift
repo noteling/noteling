@@ -85,7 +85,8 @@ final class ActionLadder {
     var matchOverride: ((String, Int) -> [(AXUIElement, String)])?
     var finalLook: (() async -> ToolResult)?
     /// Tests stand in for the live checks that bind an approval to the exact control (frame, window, press action);
-    /// planted elements have no Accessibility tree. Nil in the app.
+    /// planted elements have no Accessibility tree. The target window's own checks still run, through refreshWindow.
+    /// Nil in the app.
     var approvalBindingOverride: ((AXUIElement) -> Bool)?
     /// Where do_steps writes its one line per batch (kinds and counts only); tests capture it.
     var logBatch: (String) -> Void = { Log.info($0) }
@@ -849,13 +850,13 @@ final class ActionLadder {
     /// Nil while the approval still holds; otherwise the first check that no longer does, as a kind for the log.
     /// The checks and their order are the same as before the kinds were named (one short-circuit chain).
     private func approvalMismatch(_ approval: PressApproval, element: AXUIElement) -> String? {
-        if let approvalBindingOverride { return approvalBindingOverride(element) ? nil : "binding" }
-        guard target.refresh() else { return "target_gone" }
+        guard refreshWindow(&target) else { return "target_gone" }
         guard target.pid == approval.pid else { return "pid" }
         guard target.cgWindowID == approval.windowID else { return "window_id" }
         guard CFEqual(target.axWindow, approval.window) else { return "ax_window" }
         guard target.title == approval.windowTitle else { return "title" }
         guard target.frameCG == approval.windowFrame else { return "window_frame" }
+        if let approvalBindingOverride { return approvalBindingOverride(element) ? nil : "binding" }
         guard axFrame(element) == approval.elementFrame else { return "element_frame" }
         guard axInfo(element) == approval.info else { return "element_info" }
         guard isInSheet(element) == approval.inSheet else { return "in_sheet" }
