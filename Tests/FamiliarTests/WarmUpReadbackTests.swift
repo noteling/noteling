@@ -96,8 +96,11 @@ struct WarmUpReadbackTests {
     // MARK: --warm-ax
 
     private func warmAX(_ app: Chrome) -> ([String], [Int32]) {
-        let (_, status, unresolved) = NativeFlags(get: app.get, write: app.set).readReporting(wait: { _ in }, window: { nil })
-        return (status, unresolved.map(\.error))
+        var flags = NativeFlags(get: app.get, write: app.set)
+        var t: TimeInterval = 100
+        flags.webArea = { true }
+        let reading = flags.readReporting(wait: { t += $0 }, now: { t }, window: { nil })
+        return (reading.status, reading.unresolved.map(\.error))
     }
 
     @Test func warmAXReportsWhatTheFlagReads() {

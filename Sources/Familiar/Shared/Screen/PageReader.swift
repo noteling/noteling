@@ -556,7 +556,7 @@ enum PageReader {
         let started = Date()
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(axApp, 0.5)
-        guard let window = AX.element(axApp, kAXFocusedWindowAttribute) ?? AX.element(axApp, kAXMainWindowAttribute) else { return nil }
+        guard let window = windowToRead(axApp) else { return nil }
         let node = AXPageNode(element: window)
         let held = PageWalk.whileStill(frame: { node.frame }) { viewport in
             PageWalk.readWindow(window: node, viewport: viewport, budget: budget)
@@ -573,6 +573,11 @@ enum PageReader {
                                 identifier: AX.string(window, kAXIdentifierAttribute))
         page.scale = held.windowFrame.flatMap(scale(of:))
         return page
+    }
+
+    /// The window `readWindow` reads: the app's focused window, or its main one.
+    static func windowToRead(_ axApp: AXUIElement) -> AXUIElement? {
+        AX.element(axApp, kAXFocusedWindowAttribute) ?? AX.element(axApp, kAXMainWindowAttribute)
     }
 
     /// The backing scale of the screen showing most of `frame` (Accessibility's top-left coordinates).

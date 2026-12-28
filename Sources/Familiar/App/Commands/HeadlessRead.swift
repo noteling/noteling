@@ -88,6 +88,13 @@ enum HeadlessRead {
         /// flag this call could not confirm off, with the raw AXError of its restore. A caller must not call
         /// --warm-ax on that pid again in the run (#393 r2).
         var unresolvedRestores: [TargetWindow.UnresolvedRestore]?
+        /// Only for --warm-ax, once an app is bound (#422): whether a web area was there before any flag was written
+        /// (so without this call's help), whether one was there at the last look before the read, and how long this call
+        /// waited after writing. webArea false after about 5,000 ms: none came. false at 0 with no flag written: looked
+        /// once, nothing to wait for. false in between: the app quit.
+        var webAreaBefore: Bool?
+        var webArea: Bool?
+        var webAreaWaitMs: Int?
         /// With `--app`: the pid of the copy this call bound to (#281), so a caller can check it is its own copy.
         var pid: Int32?
         /// "app_ambiguous" (exit 12) only: the pids of the copies a person could use, ascending; pass one as `--pid`.
@@ -278,8 +285,8 @@ enum HeadlessRead {
             emit(Report(ok: false, exit: Exit.usage.rawValue, error: "--warm-ax requires a native --app."))
             return Exit.usage.rawValue
         }
-        var warmStatus: [String]?
         var unresolved: [TargetWindow.UnresolvedRestore]?
+        var warmed: NativeFlags.Reading?
         let trusted = browser.trusted()
         var page: PageSnapshot?, seen: Seen?, bound: NSRunningApplication?, boundPid: pid_t?
         if trusted {
@@ -291,12 +298,13 @@ enum HeadlessRead {
         if let running = bound {
             if native != nil {
                 if warm {
-                    let failed: [(flag: String, error: Int32)]
-                    (page, warmStatus, failed) = browser.nativeFlags(running).readReporting(wait: browser.wait) {
+                    let reading = browser.nativeFlags(running).readReporting(wait: browser.wait, now: browser.now) {
                         browser.readWindow(running)
                     }
+                    warmed = reading
+                    page = reading.page
                     let bundle = running.bundleIdentifier ?? native ?? ""
-                    unresolved = failed.map { .init(pid: running.processIdentifier, bundle: bundle, flag: $0.flag, error: $0.error) }
+                    unresolved = reading.unresolved.map { .init(pid: running.processIdentifier, bundle: bundle, flag: $0.flag, error: $0.error) }
                 } else {
                     page = browser.readWindow(running)
                 }
@@ -308,8 +316,11 @@ enum HeadlessRead {
         }
         var report = report(page, trusted: trusted, full: args.contains("--full"), contains: contains ?? nil,
                             find: find ?? nil, role: role ?? nil, seen: seen, native: native)
-        report.warmAX = warmStatus
+        report.warmAX = warmed?.status
         if warm { report.unresolvedRestores = unresolved ?? [] }
+        report.webAreaBefore = warmed?.webAreaBefore
+        report.webArea = warmed?.webArea
+        report.webAreaWaitMs = warmed?.waitMs
         if app != nil { report.pid = boundPid }
         emit(report)
         return report.exit
@@ -322,6 +333,20 @@ struct NativeFlags {
     var get: (String) -> Bool?
     /// The raw write: the AXError of each set, so a failed restore keeps its real code (#393 r2).
     var write: (String, Bool) -> AXError
+    /// Whether a web area is under the window `readWindow` would read now.
+    var webArea: () -> Bool = { false }
+    /// Whether the app has quit.
+    var gone: () -> Bool = { false }
+
+    /// What `readReporting` did: the page, each flag's status, the restores it couldn't confirm, and the wait (#422).
+    struct Reading {
+        var page: PageSnapshot?
+        var status: [String]
+        var unresolved: [(flag: String, error: Int32)]
+        var webAreaBefore: Bool
+        var webArea: Bool
+        var waitMs: Int
+    }
 
     init(get: @escaping (String) -> Bool?, write: @escaping (String, Bool) -> AXError) {
         self.get = get
@@ -336,7 +361,7 @@ struct NativeFlags {
     static func live(_ app: NSRunningApplication) -> NativeFlags {
         let element = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(element, 0.5)
-        return NativeFlags(get: { name in
+        var flags = NativeFlags(get: { name in
             var raw: CFTypeRef?
             guard !app.isTerminated,
                   AXUIElementCopyAttributeValue(element, name as CFString, &raw) == .success,
@@ -346,18 +371,43 @@ struct NativeFlags {
             app.isTerminated ? .invalidUIElement
                 : AXUIElementSetAttributeValue(element, name as CFString, on ? kCFBooleanTrue : kCFBooleanFalse)
         })
+        flags.webArea = { PageReader.windowToRead(element).map { TargetWindow.hasWebArea(under: $0, seconds: lookSeconds) } ?? false }
+        flags.gone = { app.isTerminated }
+        return flags
     }
 
-    func read(wait: (TimeInterval) -> Void, window: () -> PageSnapshot?) -> (PageSnapshot?, [String]) {
-        let (page, status, _) = readReporting(wait: wait, window: window)
-        return (page, status)
+    /// One look for a web area gives up after this, as the window read does, so an app that has stopped answering
+    /// can't keep its flags on for minutes.
+    static let lookSeconds = PageWalk.Budget().seconds
+
+    func read(wait: (TimeInterval) -> Void, now: () -> TimeInterval = Timing.now,
+              window: () -> PageSnapshot?) -> (PageSnapshot?, [String]) {
+        let reading = readReporting(wait: wait, now: now, window: window)
+        return (reading.page, reading.status)
+    }
+
+    /// After a write the window is never read sooner than this: a web area that was there all along may still be empty.
+    static let leastWait: TimeInterval = 0.5
+
+    /// Looks for the web area every 250 ms until `leastWait` has passed and it is there, the app quits, or
+    /// `TargetWindow.webAreaWait` has passed; a look under way at the limit may finish. Never writes a flag: writing
+    /// Chrome's again restarts its build (#422).
+    private func waitForWebArea(wait: (TimeInterval) -> Void, now: () -> TimeInterval) -> (found: Bool, ms: Int) {
+        let start = now()
+        while !gone() {
+            let found = webArea(), waited = now() - start
+            if waited >= (found ? Self.leastWait : TargetWindow.webAreaWait) { return (found, Timing.ms(waited)) }
+            wait(min(0.25, TargetWindow.webAreaWait - waited))
+        }
+        return (false, Timing.ms(now() - start))
     }
 
     /// `read`, plus each flag whose restore can't be confirmed, with its raw AXError, in restore order. An answer of
     /// attributeUnsupported or notImplemented is settled by reading the flag back once (#411); any other error counts.
-    func readReporting(wait: (TimeInterval) -> Void,
-                       window: () -> PageSnapshot?) -> (PageSnapshot?, [String], [(flag: String, error: Int32)]) {
+    func readReporting(wait: (TimeInterval) -> Void, now: () -> TimeInterval = Timing.now,
+                       window: () -> PageSnapshot?) -> Reading {
         let names = ["AXManualAccessibility", "AXEnhancedUserInterface"]
+        let before = webArea()   // before any write, so true means it was there without this call's help
         let original = names.map(get)
         let off = names.indices.filter { original[$0] == false }
         var status = original.map { $0 == nil ? "unknown" : "already_on" }
@@ -365,7 +415,8 @@ struct NativeFlags {
             let r = write(names[i], true)
             status[i] = TargetWindow.warmUpWriteLanded(r, names[i], on: true, get: get) ? "set" : "set_failed"
         }
-        if !off.isEmpty { wait(0.5) }
+        // A write that answered an error may still land, so it is waited for too. With nothing written: no wait.
+        let waited = off.isEmpty ? (found: before, ms: 0) : waitForWebArea(wait: wait, now: now)
         let page = window()
         var unresolved: [(flag: String, error: Int32)] = []
         for i in off.reversed() {
@@ -378,6 +429,7 @@ struct NativeFlags {
                 status[i] = "set_and_restore_failed"
             }
         }
-        return (page, status, unresolved)
+        return Reading(page: page, status: status, unresolved: unresolved, webAreaBefore: before,
+                       webArea: waited.found, waitMs: waited.ms)
     }
 }
