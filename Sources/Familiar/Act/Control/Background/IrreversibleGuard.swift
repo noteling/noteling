@@ -230,11 +230,33 @@ enum IrreversibleGuard {
         return .forbidden(isAddressBar(el) ? addressBarReturnReason : composerReturnReason)
     }
 
+    // MARK: Space and Return on a focused control (#427)
+
+    /// Roles Space and Return don't press when they have focus: text fields (the composer rules above cover those) and
+    /// the page, window or scroll area around the controls, where Space scrolls.
+    private static let notPressedByKeys: Set<String> = [
+        "AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField",
+        "AXWebArea", "AXScrollArea", "AXWindow", "AXSheet", "AXApplication",
+    ]
+
+    /// Pure. Space, Return, Enter or keypad Enter, alone or with any modifiers.
+    static func isPressingKey(_ combo: String) -> Bool {
+        let last = combo.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
+        return last.map { ["space", "return", "enter", "kp_enter"].contains($0) } ?? false
+    }
+
+    /// Pure. Whether a pressing key on this focused element presses it, so it gets `classifyPress`'s decision.
+    static func pressedByKeys(_ el: ElementInfo) -> Bool { !notPressedByKeys.contains(el.role ?? "") }
+
     // MARK: Keys while the human lends the mouse (#354)
 
     /// What has keyboard focus system-wide when a key is posted on the mouse loan. `unreadable` is an Accessibility
     /// error other than "no focused element": the guard can't see the field, so it is treated as a filled message box.
-    enum ForegroundFocus: Equatable { case none, unreadable, field(ElementInfo, inSheetOrDialog: Bool) }
+    /// `inSheet` and `inner` are for a focused control, as in `PointPress`.
+    enum ForegroundFocus: Equatable {
+        case none, unreadable
+        case field(ElementInfo, inSheetOrDialog: Bool, inSheet: Bool = false, inner: ElementInfo? = nil)
+    }
 
     /// The field assumed when focus can't be read: a text field whose value is unknown, so a Return that can send is refused.
     static let unreadableFocus = ElementInfo(role: "AXTextField")
@@ -243,24 +265,42 @@ enum IrreversibleGuard {
         switch focus {
         case .none: return nil
         case .unreadable: return (unreadableFocus, false)
-        case .field(let el, let inSheet): return (el, inSheet)
+        case .field(let el, let inSheet, _, _): return (el, inSheet)
         }
     }
 
     /// Pure. Why a key or held key is refused on the mouse loan, or nil when it may be posted: the forbidden combos,
-    /// then a Return that can send in a filled (or unreadable) message box, as in the background lane.
-    static func foregroundKeyRefusal(_ combo: String, focus: ForegroundFocus) -> String? {
+    /// then a Return that can send in a filled (or unreadable) message box, as in the background lane, then Space or
+    /// Return on a focused control that a click would be refused on (#427). `single` is false for a held or repeated key.
+    static func foregroundKeyRefusal(_ combo: String, focus: ForegroundFocus, single: Bool = true, asksFirst: Bool = true,
+                                     declared: [String] = [], warningNoteLabels: [String] = []) -> String? {
         let f = resolved(focus)
-        guard case .forbidden(let why) = classifyKey(combo, focused: f?.0, inSheetOrDialog: f?.1 ?? false) else { return nil }
-        return why
+        if case .forbidden(let why) = classifyKey(combo, focused: f?.0, inSheetOrDialog: f?.1 ?? false) { return why }
+        guard isPressingKey(combo) else { return nil }
+        return focusedPressRefusal(focus, single: single, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
+    }
+
+    /// Pure. `foregroundClickRefusal` for the control that has focus. With asking first off a guarded control may be
+    /// pressed, but only by one single key.
+    private static func focusedPressRefusal(_ focus: ForegroundFocus, single: Bool, asksFirst: Bool, declared: [String],
+                                            warningNoteLabels: [String]) -> String? {
+        guard case .field(let el, _, let inSheet, let inner) = focus, pressedByKeys(el) else { return nil }
+        let at = PointPress.control(el, inSheet: inSheet, inner: inner)
+        if let why = foregroundClickRefusal(at, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels) { return why }
+        guard !single, foregroundClickRefusal(at, asksFirst: true, declared: declared, warningNoteLabels: warningNoteLabels) != nil else { return nil }
+        return "a held or repeated key on “\([el.label, inner?.label ?? "", el.value ?? ""].first { !$0.isEmpty } ?? "the default button")”"
     }
 
     /// Pure. Why typed text is refused on the mouse loan, or nil. Posted keys turn each newline into Return, so a
-    /// newline that can send a filled composer is refused, and so is any typing into a password field.
-    static func foregroundTypeRefusal(_ text: String, focus: ForegroundFocus) -> String? {
-        guard let (el, inSheet) = resolved(focus),
-              case .forbidden(let why) = classifyTypedReturn(text, into: el, inSheetOrDialog: inSheet) else { return nil }
-        return why
+    /// newline that can send a filled composer is refused, and so is any typing into a password field. A space or
+    /// newline typed while a control has focus presses it, so it follows the key rule (#427).
+    static func foregroundTypeRefusal(_ text: String, focus: ForegroundFocus, asksFirst: Bool = true,
+                                      declared: [String] = [], warningNoteLabels: [String] = []) -> String? {
+        guard let (el, inSheet) = resolved(focus) else { return nil }
+        if case .forbidden(let why) = classifyTypedReturn(text, into: el, inSheetOrDialog: inSheet) { return why }
+        let presses = text.filter { $0 == " " || $0.isNewline }.count
+        guard presses > 0 else { return nil }
+        return focusedPressRefusal(focus, single: presses == 1, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
     }
 
     // MARK: Clicks while the human lends the mouse (#357)

@@ -214,15 +214,37 @@ final class ComputerController {
         if err == .noValue { return .none }
         guard err == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return .unreadable }
         let el = value as! AXUIElement
-        return .field(ActionLadder.elementInfo(el), inSheetOrDialog: ActionLadder.inSheetOrDialog(el))
+        let info = ActionLadder.elementInfo(el)
+        let inSheet = AX.element(el, kAXWindowAttribute).flatMap { AX.string($0, kAXRoleAttribute) } == "AXSheet"
+        return .field(info, inSheetOrDialog: ActionLadder.inSheetOrDialog(el), inSheet: inSheet,
+                      inner: info.label.isEmpty ? innerLabel(el) : nil)
+    }
+
+    /// The first named text or picture inside a control without a name of its own: a web "Send" button often carries
+    /// its name only there. A click finds it under the pointer; a key has to look down.
+    private static func innerLabel(_ el: AXUIElement) -> IrreversibleGuard.ElementInfo? {
+        var queue = AX.children(el), seen = 0
+        while !queue.isEmpty, seen < 20 {
+            let next = queue.removeFirst()
+            seen += 1
+            let info = ActionLadder.elementInfo(next)
+            if ["AXStaticText", "AXImage"].contains(info.role ?? ""), !info.label.isEmpty || !(info.value ?? "").isEmpty { return info }
+            queue += AX.children(next)
+        }
+        return nil
     }
 
     /// #354: on the mouse loan, the refusal for a key, held key or typed text; nil when it may be posted (or no loan).
-    private func loanRefusal(_ name: String, _ text: String) -> ToolResult? {
+    /// `single` is false for a held or repeated key.
+    private func loanRefusal(_ name: String, _ text: String, single: Bool = true) -> ToolResult? {
         guard grantActive else { return nil }
         let focus = readForegroundFocus()
-        let why = name == "type" ? IrreversibleGuard.foregroundTypeRefusal(text, focus: focus)
-                                 : IrreversibleGuard.foregroundKeyRefusal(text, focus: focus)
+        let declared = ladder?.declaredIrreversible ?? declaredIrreversible
+        let warned = ladder?.warningNoteLabels ?? warningNoteLabels
+        let why = name == "type"
+            ? IrreversibleGuard.foregroundTypeRefusal(text, focus: focus, asksFirst: asksFirst, declared: declared, warningNoteLabels: warned)
+            : IrreversibleGuard.foregroundKeyRefusal(text, focus: focus, single: single, asksFirst: asksFirst,
+                                                     declared: declared, warningNoteLabels: warned)
         guard let why else { return nil }
         noteRefusal(TaskHandback.refusal(forbidden: why))
         return .text(IrreversibleGuard.foregroundRefusalMessage(why), isError: true)
@@ -887,14 +909,14 @@ final class ComputerController {
             caption("Pressing \(combo)")
             for _ in 0..<times {
                 if interrupted { return .text("Stopped.", isError: true) }
-                if let refused = loanRefusal(name, combo) { return refused }   // every repeat: focus may have moved
+                if let refused = loanRefusal(name, combo, single: times == 1) { return refused }   // every repeat: focus may have moved
                 guard press(combo) else { return .text("Unknown key: \(combo)", isError: true) }
                 await sleep(0.05)
             }
             return interrupted ? .text("Stopped.", isError: true) : .text("OK")
         case "hold_key":
             guard let combo = input["text"] as? String, let (code, flags) = Self.parseCombo(combo) else { return .text("Unknown key.", isError: true) }
-            if let refused = loanRefusal(name, combo) { return refused }
+            if let refused = loanRefusal(name, combo, single: false) { return refused }
             let d = min(30, (input["duration"] as? NSNumber)?.doubleValue ?? 1)
             caption("Holding \(combo)")
             post(key(code, down: true, flags: flags)); await sleep(d); post(key(code, down: false, flags: flags))

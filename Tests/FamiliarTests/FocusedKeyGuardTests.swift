@@ -169,6 +169,18 @@ struct FocusedKeyGuardTests {
         #expect(!result.isError)
     }
 
+    @Test
+    func aHeldKeyIsRefusedOnSendAndStillGoesOnAHarmlessControl() async {
+        let guarded = Fixture(Self.send)
+        let refused = await guarded.ladder.run("hold_key", ["text": "space", "duration": 1])
+        #expect(refused.isError)
+        #expect(guarded.held.isEmpty && guarded.asked.isEmpty)
+        let harmless = Fixture(Self.terms)
+        let result = await harmless.ladder.run("hold_key", ["text": "space", "duration": 1])
+        #expect(!result.isError)
+        #expect(harmless.held == [49])
+    }
+
     // MARK: do_steps
 
     @Test(arguments: ["space", "Return"])
@@ -238,6 +250,23 @@ struct FocusedKeyGuardTests {
     }
 
     @Test
+    func onTheLoanANamelessButtonIsReadByTheTextInsideIt() async {
+        let nameless = IrreversibleGuard.ForegroundFocus.field(E(role: "AXButton"), inSheetOrDialog: false,
+                                                               inner: E(role: "AXStaticText", value: "Send"))
+        let (control, posted) = Self.loan(nameless, asksFirst: true)
+        let result = await control.perform("key", ["text": "space"])
+        #expect(result.isError)
+        #expect(posted.events.isEmpty)
+    }
+
+    @Test
+    func onTheLoanTheFocusedDefaultButtonOfASheetIsRefusedAsAClickIs() {
+        let ok = E(role: "AXButton", title: "OK", isDefaultButton: true)
+        #expect(IrreversibleGuard.foregroundKeyRefusal("Return", focus: .field(ok, inSheetOrDialog: true, inSheet: true)) != nil)
+        #expect(IrreversibleGuard.foregroundKeyRefusal("Return", focus: .field(ok, inSheetOrDialog: true)) == nil)   // a dialog that isn't a sheet
+    }
+
+    @Test
     func onTheLoanHarmlessKeysStillGo() async {
         for (el, combo) in [(Self.terms, "space"), (Self.send, "Tab"), (Self.send, "Down"), (E(role: "AXSearchField", title: "Search posts", value: "x"), "Return"),
                             (E(role: "AXWebArea", title: "Send money"), "space")] {
@@ -279,6 +308,7 @@ struct FocusedKeyGuardTests {
         var afterKey: ((Fixture) -> Void)?
         var asked: [String] = []
         var keys: [CGKeyCode] = []
+        var held: [CGKeyCode] = []
         var refusals: [String] = []
         var logged: [String] = []
 
@@ -318,6 +348,7 @@ struct FocusedKeyGuardTests {
                 keys.append(code)
                 afterKey?(self)
             }
+            ladder.postHeldKey = { [weak self] _, code, _, _ in self?.held.append(code) }
             ladder.onRefused = { [weak self] in self?.refusals.append($0) }
             ladder.logBatch = { [weak self] in self?.logged.append($0) }
         }
