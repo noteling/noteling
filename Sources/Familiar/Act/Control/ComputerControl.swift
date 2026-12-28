@@ -180,7 +180,7 @@ final class ComputerController {
     var readForegroundFocus: () -> IrreversibleGuard.ForegroundFocus = ComputerController.systemFocus
     /// #429: the enabled default button of the window with keyboard focus, read just before each Return on the mouse
     /// loan; nil when there is none or it can't be read. Replaceable in tests.
-    var readForegroundDefaultButton: () -> IrreversibleGuard.PointPress? = { nil }
+    var readForegroundDefaultButton: () -> IrreversibleGuard.PointPress? = ComputerController.systemDefaultButton
     /// #357: what a click at a point (CG coordinates) would press, read just before each click on the mouse loan;
     /// replaceable in tests.
     var readPointPress: (CGPoint) -> IrreversibleGuard.PointPress = ComputerController.systemPointPress
@@ -223,6 +223,16 @@ final class ComputerController {
                       inner: info.label.isEmpty ? innerLabel(el) : nil)
     }
 
+    static func systemDefaultButton() -> IrreversibleGuard.PointPress? {
+        let system = AXUIElementCreateSystemWide()
+        let app = AX.element(system, kAXFocusedApplicationAttribute)
+        let focus = AX.element(system, kAXFocusedUIElementAttribute)
+        guard let window = focus.flatMap({ AX.element($0, kAXWindowAttribute) }) ?? app.flatMap({ AX.element($0, kAXFocusedWindowAttribute) }),
+              let button = ActionLadder.defaultButton(of: window) else { return nil }
+        let info = ActionLadder.elementInfo(button.element)
+        return .control(info, inSheet: button.inSheet, inner: info.label.isEmpty ? innerLabel(button.element) : nil)
+    }
+
     /// The first named text or picture inside a control without a name of its own: a web "Send" button often carries
     /// its name only there. A click finds it under the pointer; a key has to look down.
     private static func innerLabel(_ el: AXUIElement) -> IrreversibleGuard.ElementInfo? {
@@ -245,10 +255,12 @@ final class ComputerController {
         let declared = ladder?.declaredIrreversible ?? declaredIrreversible
         let warned = ladder?.warningNoteLabels ?? warningNoteLabels
         let typed = name == "type" || Self.typesAsCharacter(text)   // `press` types a literal " " or "\n" sent as a key
+        let returns = typed ? text.contains(where: \.isNewline) : IrreversibleGuard.isPlainReturn(text)
+        let button = returns ? readForegroundDefaultButton() : nil
         let why = typed
-            ? IrreversibleGuard.foregroundTypeRefusal(text, focus: focus, single: single, asksFirst: asksFirst,
+            ? IrreversibleGuard.foregroundTypeRefusal(text, focus: focus, defaultButton: button, single: single, asksFirst: asksFirst,
                                                       declared: declared, warningNoteLabels: warned)
-            : IrreversibleGuard.foregroundKeyRefusal(text, focus: focus, single: single, asksFirst: asksFirst,
+            : IrreversibleGuard.foregroundKeyRefusal(text, focus: focus, defaultButton: button, single: single, asksFirst: asksFirst,
                                                      declared: declared, warningNoteLabels: warned)
         guard let why else { return nil }
         noteRefusal(TaskHandback.refusal(forbidden: why))
