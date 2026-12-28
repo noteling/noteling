@@ -233,7 +233,8 @@ struct StoppedPartwayTests {
 
     typealias Call = (_ name: String, _ input: [String: Any]) async -> ToolResult
 
-    /// One task on a pretend window with one control, #1. Nothing real is read, pressed or captured.
+    /// One task on a pretend window: #1 is the control under test, #2 a harmless “Details” button, #3 a password field.
+    /// Nothing real is read, pressed or captured.
     @MainActor
     final class Fixture {
         static let press: [String: Any] = ["steps": [["press": 1]]]
@@ -255,10 +256,13 @@ struct StoppedPartwayTests {
             control = withWindow ? ComputerController(backgroundSession: ladder, mouseGranted: false) : ComputerController()
             desktop = DesktopExecutionService(control: control, activities: NativeActivityGate(), enablesPeek: false)
             ladder.refreshWindow = { _ in true }
-            ladder.setHitsForTesting([1: AXUIElementCreateApplication(-30461)])
-            ladder.readPressInfo = { _ in
-                label == "Close" ? IrreversibleGuard.ElementInfo(role: "AXButton", subrole: "AXCloseButton", title: label)
-                                 : IrreversibleGuard.ElementInfo(role: "AXButton", title: label)
+            let details = AXUIElementCreateApplication(-30462), password = AXUIElementCreateApplication(-30463)
+            ladder.setHitsForTesting([1: AXUIElementCreateApplication(-30461), 2: details, 3: password])
+            ladder.readPressInfo = { element in
+                if CFEqual(element, details) { return IrreversibleGuard.ElementInfo(role: "AXButton", title: "Details") }
+                if CFEqual(element, password) { return IrreversibleGuard.ElementInfo(role: "AXTextField", isSecure: true) }
+                return label == "Close" ? IrreversibleGuard.ElementInfo(role: "AXButton", subrole: "AXCloseButton", title: label)
+                                        : IrreversibleGuard.ElementInfo(role: "AXButton", title: label)
             }
             ladder.capturePressState = { _ in AXSnapshot() }
             ladder.performPress = { [unowned self] _ in presses += 1 }
