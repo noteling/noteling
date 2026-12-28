@@ -394,13 +394,18 @@ enum LiveType {
                 guard let now = AX.element(axApp, kAXFocusedUIElementAttribute), CFEqual(now, target) else { return false }
                 return AX.string(target, kAXSubroleAttribute) != "AXSecureTextField"
             },
-            submit: {
-                // Return: virtual key 36.
-                guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true),
-                      let up = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: false) else { return false }
-                down.postToPid(pid)
-                up.postToPid(pid)
-                return true
-            })
+            submit: { postReturn(to: pid) })
+    }
+
+    /// Return: virtual key 36.
+    static func postReturn(to pid: pid_t) -> Bool {
+        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: false) else { return false }
+        #if DEBUG
+        RealInputCheck.beforeSending("LiveType.postReturn")
+        #endif
+        down.postToPid(pid)
+        up.postToPid(pid)
+        return true
     }
 }

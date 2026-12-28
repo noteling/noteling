@@ -14,6 +14,9 @@ enum PidEvents {
     static func post(_ e: CGEvent?, to pid: pid_t) {
         guard let e else { return }
         e.setIntegerValueField(.eventSourceUserData, value: ComputerController.tag)
+        #if DEBUG
+        RealInputCheck.beforeSending("PidEvents.post")
+        #endif
         e.postToPid(pid)
     }
 

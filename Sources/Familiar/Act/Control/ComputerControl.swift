@@ -170,7 +170,12 @@ final class ComputerController {
     }()
 
     // Native event dispatch is replaceable for isolated controller transition tests.
-    var dispatchEvent: (CGEvent) -> Void = { $0.post(tap: .cghidEventTap) }
+    var dispatchEvent: (CGEvent) -> Void = { e in
+        #if DEBUG
+        RealInputCheck.beforeSending("ComputerController.dispatchEvent")
+        #endif
+        e.post(tap: .cghidEventTap)
+    }
     /// #354: the system-wide keyboard focus read before each key on the mouse loan; replaceable in tests.
     var readForegroundFocus: () -> IrreversibleGuard.ForegroundFocus = ComputerController.systemFocus
     /// #357: what a click at a point (CG coordinates) would press, read just before each click on the mouse loan;
