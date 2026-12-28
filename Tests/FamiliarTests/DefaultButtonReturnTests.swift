@@ -1,0 +1,300 @@
+import AppKit
+import ApplicationServices
+import FamiliarContracts
+import Testing
+@testable import Familiar
+
+/// #429: a plain Return can press the window's default button while something else has focus, so it gets that
+/// button's decision too.
+@Suite
+@MainActor
+struct DefaultButtonReturnTests {
+    typealias E = IrreversibleGuard.ElementInfo
+    private static let delete = E(role: "AXButton", title: "Delete", isDefaultButton: true)
+    private static let ok = E(role: "AXButton", title: "OK", isDefaultButton: true)
+    private static let cancel = E(role: "AXButton", title: "Cancel")
+    private static let send = E(role: "AXButton", title: "Send")
+    private static let name = E(role: "AXTextField", title: "Name", value: "x")
+
+    // MARK: background
+
+    @Test(arguments: ["Return", "enter", "KP_Enter"], [cancel, name, E(role: "AXSearchField", title: "Search"), nil])
+    func aReturnThatCanPressDeleteAsksForDeleteAndADeclinePostsNothing(combo: String, focused: E?) async {
+        let f = Fixture(focused, button: Self.delete)
+        f.answer = .denied
+        let result = await f.ladder.run("key", ["text": combo])
+        #expect(f.asked == ["Delete"])
+        #expect(f.keys.isEmpty)
+        #expect(result.isError)
+        #expect(f.refusals.count == 1)
+    }
+
+    @Test
+    func aYesPostsReturnOnce() async {
+        let f = Fixture(Self.cancel, button: Self.delete)
+        let result = await f.ladder.run("key", ["text": "Return"])
+        #expect(f.asked == ["Delete"])
+        #expect(f.keys == [36])
+        #expect(!result.isError)
+    }
+
+    @Test
+    func aSheetsDefaultButtonAsksWhateverItsName() async {
+        let f = Fixture(Self.name, button: Self.ok)
+        f.inSheet = true
+        f.answer = .denied
+        _ = await f.ladder.run("key", ["text": "Return"])
+        #expect(f.asked == ["OK"])
+        #expect(f.keys.isEmpty)
+    }
+
+    @Test
+    func whenBothAreGuardedOneQuestionNamesTheDefaultButton() async {
+        let f = Fixture(Self.send, button: Self.delete)
+        _ = await f.ladder.run("key", ["text": "Return"])
+        #expect(f.asked == ["Delete"])
+        #expect(f.keys == [36])
+    }
+
+    @Test
+    func aHarmlessDefaultButtonLeavesTheFocusedControlsQuestion() async {
+        let f = Fixture(Self.send, button: Self.ok)
+        _ = await f.ladder.run("key", ["text": "Return"])
+        #expect(f.asked == ["Send"])
+        #expect(f.keys == [36])
+    }
+
+    @Test
+    func aFocusedMenuItemIsStillRefusedWithoutAsking() async {
+        let f = Fixture(E(role: "AXMenuItem", title: "Open"), button: Self.delete)
+        let result = await f.ladder.run("key", ["text": "Return"])
+        #expect(result.isError)
+        #expect(f.asked.isEmpty)
+        #expect(f.keys.isEmpty)
+    }
+
+    enum Change: CaseIterable { case focusMoves, focusGone, buttonMoves, buttonRenamed, buttonGone }
+
+    /// Case by case: guarded default button, then guarded focused control with a harmless default button.
+    @Test(arguments: Change.allCases, [true, false])
+    func anyChangeWhileTheQuestionIsOpenPostsNothing(change: Change, defaultIsGuarded: Bool) async {
+        let f = Fixture(defaultIsGuarded ? Self.cancel : Self.send, button: defaultIsGuarded ? Self.delete : Self.ok)
+        f.duringApproval = { Self.apply(change, $0) }
+        let result = await f.ladder.run("key", ["text": "Return"])
+        #expect(f.asked.count == 1)
+        #expect(result.isError)
+        #expect(f.keys.isEmpty)
+    }
+
+    @Test(arguments: Change.allCases)
+    func anyChangeInTheLastLookAfterAYesPostsNothing(change: Change) async {
+        let f = Fixture(Self.cancel, button: Self.delete)
+        f.duringSnapshot = { Self.apply(change, $0) }
+        let result = await f.ladder.run("key", ["text": "Return"])
+        #expect(f.asked == ["Delete"])
+        #expect(result.isError)
+        #expect(f.keys.isEmpty)
+    }
+
+    private static func apply(_ change: Change, _ f: Fixture) {
+        switch change {
+        case .focusMoves: f.element = AXUIElementCreateApplication(-23582)
+        case .focusGone: f.focused = nil
+        case .buttonMoves: f.buttonElement = AXUIElementCreateApplication(-23583)
+        case .buttonRenamed: f.button = E(role: "AXButton", title: "Erase", isDefaultButton: true)
+        case .buttonGone: f.button = nil
+        }
+    }
+
+    @Test
+    func aDefaultButtonThatBecomesDeleteJustBeforeTheKeyPostsNothing() async {
+        let f = Fixture(Self.name, button: Self.ok)
+        f.duringSnapshot = { $0.button = Self.delete }
+        let result = await f.ladder.run("key", ["text": "Return"])
+        #expect(result.isError)
+        #expect(f.asked.isEmpty)
+        #expect(f.keys.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func aHeldOrRepeatedReturnIsRefusedWithoutAsking(asksFirst: Bool) async {
+        for (tool, input) in [("key", ["text": "Return", "repeat": 2]), ("hold_key", ["text": "Return", "duration": 0])] as [(String, [String: Any])] {
+            let f = Fixture(Self.cancel, button: Self.delete)
+            let control = ComputerController(backgroundSession: f.ladder, mouseGranted: false)
+            if !asksFirst { control.asksFirst = false }
+            defer { control.end() }
+            let result = await f.ladder.run(tool, input)
+            #expect(result.isError, "\(tool)")
+            #expect(f.asked.isEmpty && f.keys.isEmpty && f.held.isEmpty, "\(tool)")
+        }
+    }
+
+    @Test
+    func aRepeatedReturnStopsWhenTheDefaultButtonBecomesDelete() async {
+        let f = Fixture(Self.cancel, button: Self.ok)
+        f.afterKey = { $0.button = Self.delete }
+        let result = await f.ladder.run("key", ["text": "Return", "repeat": 3])
+        #expect(result.isError)
+        #expect(f.keys == [36])
+    }
+
+    @Test
+    func aDefaultButtonInAnotherWindowOfTheAppIsNotPressed() async {
+        let f = Fixture(Self.cancel, button: Self.delete)
+        f.belongsToTarget = false
+        let result = await f.ladder.run("key", ["text": "Return"])
+        #expect(result.isError)
+        #expect(f.asked.isEmpty && f.keys.isEmpty)
+    }
+
+    @Test
+    func aNarrowedRequestRefusesWithoutAsking() async {
+        let f = Fixture(Self.cancel, button: Self.delete)
+        f.ladder.pressRefusal = { $0.title == "Delete" ? "Not part of this request." : nil }
+        let result = await f.ladder.run("key", ["text": "Return"])
+        #expect(f.text(result) == "Not part of this request.")
+        #expect(f.asked.isEmpty && f.keys.isEmpty)
+    }
+
+    /// Space presses only the focused control, a text area takes Return as a new line, and modifiers aren't covered.
+    @Test
+    func keysThatDontReachTheDefaultButtonAskNothing() async {
+        for (focused, button, combo) in [(Self.cancel, Self.delete, "space"), (Self.cancel, Self.delete, "Tab"), (Self.cancel, Self.delete, "shift+Return"),
+                                         (E(role: "AXTextArea", value: ""), Self.delete, "Return"),
+                                         (Self.name, Self.ok, "Return"), (Self.cancel, nil, "Return")] as [(E, E?, String)] {
+            let f = Fixture(focused, button: button)
+            let result = await f.ladder.run("key", ["text": combo])
+            #expect(!result.isError, "\(combo) on \(focused.label)")
+            #expect(f.asked.isEmpty, "\(combo) on \(focused.label)")
+            #expect(f.keys.count == 1, "\(combo) on \(focused.label)")
+        }
+    }
+
+    @Test
+    func typedTextWithANewLineIsRefusedBeforeTypingAndWithoutOneItIsTyped() async {
+        for (text, goes) in [("report\n", false), ("\n", false), ("report", true)] {
+            let f = Fixture(Self.name, button: Self.delete)
+            let result = await f.ladder.run("type", ["text": text])
+            #expect(result.isError == !goes, "\(text.debugDescription)")
+            #expect(f.typed == (goes ? [text] : []), "\(text.debugDescription)")
+            #expect(f.asked.isEmpty)
+        }
+    }
+
+    // MARK: on the mouse loan
+
+    @Test(arguments: [("key", "Return"), ("key", "KP_Enter"), ("key", "\n"), ("type", "report\n")])
+    func onTheLoanAReturnThatCanPressDeleteIsRefusedWhileAskFirstIsOn(tool: String, text: String) async {
+        for focus in [IrreversibleGuard.ForegroundFocus.field(Self.cancel, inSheetOrDialog: true), .field(Self.name, inSheetOrDialog: true), .none] {
+            let (control, posted) = Self.loan(focus, button: Self.delete, asksFirst: true)
+            let result = await control.perform(tool, ["text": text])
+            #expect(result.isError)
+            #expect(posted.events.isEmpty)
+            #expect(control.refusedBy != nil)
+        }
+    }
+
+    @Test
+    func onTheLoanWithAskFirstOffOneReturnGoesAndAHeldOrRepeatedOneDoesNot() async {
+        for (tool, input, goes) in [("key", ["text": "Return"], true), ("key", ["text": "Return", "repeat": 2], false),
+                                    ("key", ["text": "\n", "repeat": 2], false), ("type", ["text": "\n\n"], false),
+                                    ("hold_key", ["text": "Return", "duration": 0], false)] as [(String, [String: Any], Bool)] {
+            let (control, posted) = Self.loan(.field(Self.cancel, inSheetOrDialog: true), button: Self.delete, asksFirst: false)
+            let result = await control.perform(tool, input)
+            #expect(result.isError == !goes, "\(tool) \(input)")
+            #expect(posted.events == (goes ? [.keyDown, .keyUp] : []), "\(tool) \(input)")
+        }
+    }
+
+    @Test
+    func onTheLoanOtherKeysStillGo() async {
+        for (focus, button, combo) in [(Self.cancel, Self.delete, "space"), (Self.cancel, Self.delete, "shift+Return"), (Self.name, Self.ok, "Return"),
+                                       (E(role: "AXTextArea", value: "draft"), Self.delete, "Return"), (Self.cancel, nil, "Return")] as [(E, E?, String)] {
+            let (control, posted) = Self.loan(.field(focus, inSheetOrDialog: true), button: button, asksFirst: true)
+            let result = await control.perform("key", ["text": combo])
+            #expect(!result.isError, "\(combo) on \(focus.label)")
+            #expect(posted.events == [.keyDown, .keyUp], "\(combo) on \(focus.label)")
+        }
+    }
+
+    // MARK: fixtures
+
+    @MainActor final class Posted { var events: [CGEventType] = [] }
+
+    private static func loan(_ focus: IrreversibleGuard.ForegroundFocus, button: E?, asksFirst: Bool) -> (ComputerController, Posted) {
+        let control = ComputerController(backgroundSession: Fixture(nil, button: nil).ladder, mouseGranted: true)
+        control.asksFirst = asksFirst
+        control.readForegroundFocus = { focus }
+        control.readForegroundDefaultButton = { button.map { .control($0, inSheet: false, inner: nil) } }
+        let posted = Posted()
+        control.dispatchEvent = { posted.events.append($0.type) }
+        return (control, posted)
+    }
+
+    @MainActor
+    private final class Fixture {
+        let ladder: ActionLadder
+        var element = AXUIElementCreateApplication(-23581)
+        var buttonElement = AXUIElementCreateApplication(-23584)
+        var focused: E?
+        var button: E?
+        var inSheet = false
+        var belongsToTarget = true
+        var answer: BackgroundActionApproval.Decision = .approved
+        var duringApproval: ((Fixture) -> Void)?
+        var duringSnapshot: ((Fixture) -> Void)?
+        var afterKey: ((Fixture) -> Void)?
+        var asked: [String] = []
+        var keys: [CGKeyCode] = []
+        var held: [CGKeyCode] = []
+        var typed: [String] = []
+        var refusals: [String] = []
+
+        init(_ focused: E?, button: E?) {
+            self.focused = focused
+            self.button = button
+            let window = AXUIElementCreateApplication(-23580)
+            let target = TargetWindow(pid: -23580, bundleID: "test.defaultbutton", appName: "Fixture", cgWindowID: 0,
+                                      axApp: window, axWindow: window, toolkit: .appKit, backingScale: 1,
+                                      scWindow: nil, frameCG: CGRect(x: 0, y: 0, width: 640, height: 480), title: "Fixture")
+            ladder = ActionLadder(target: target, maxLongEdge: 640)
+            ladder.refreshWindow = { _ in true }
+            // Weak: the loan tests keep the ladder longer than this fixture.
+            ladder.readTypingFocus = { [weak self] in
+                guard let self, let info = self.focused else { return nil }
+                return ActionLadder.TypingFocus(element: element, info: info, belongsToTarget: belongsToTarget, inSheetOrDialog: true)
+            }
+            ladder.readDefaultButton = { [weak self] in
+                guard let self, let info = self.button else { return nil }
+                return ActionLadder.DefaultButton(element: buttonElement, info: info, inSheet: inSheet, belongsToTarget: belongsToTarget)
+            }
+            ladder.approvalBindingOverride = { _ in true }
+            ladder.requestApproval = { [weak self] label in
+                guard let self else { return .cancelled }
+                asked.append(label)
+                duringApproval?(self)
+                return answer
+            }
+            ladder.makeMainForTyping = { _ in true }
+            ladder.captureTypingState = { [weak self] _ in
+                if let self { duringSnapshot?(self) }
+                return AXSnapshot()
+            }
+            ladder.verifyOverride = { _ in .confirmed("changed") }
+            ladder.clearOverride = { true }
+            ladder.postTypedText = { [weak self] _, text, _ in self?.typed.append(text) }
+            ladder.postKey = { [weak self] _, code, _ in
+                guard let self else { return }
+                keys.append(code)
+                afterKey?(self)
+            }
+            ladder.postHeldKey = { [weak self] _, code, _, _ in self?.held.append(code) }
+            ladder.onRefused = { [weak self] in self?.refusals.append($0) }
+        }
+
+        func text(_ result: ToolResult) -> String {
+            if let s = result.content as? String { return s }
+            return (result.content as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+        }
+    }
+}

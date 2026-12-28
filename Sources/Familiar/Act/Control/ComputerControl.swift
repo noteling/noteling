@@ -178,6 +178,9 @@ final class ComputerController {
     }
     /// #354: the system-wide keyboard focus read before each key on the mouse loan; replaceable in tests.
     var readForegroundFocus: () -> IrreversibleGuard.ForegroundFocus = ComputerController.systemFocus
+    /// #429: the enabled default button of the window with keyboard focus, read just before each Return on the mouse
+    /// loan; nil when there is none or it can't be read. Replaceable in tests.
+    var readForegroundDefaultButton: () -> IrreversibleGuard.PointPress? = { nil }
     /// #357: what a click at a point (CG coordinates) would press, read just before each click on the mouse loan;
     /// replaceable in tests.
     var readPointPress: (CGPoint) -> IrreversibleGuard.PointPress = ComputerController.systemPointPress

@@ -66,6 +66,14 @@ final class ActionLadder {
         /// The field's window is a sheet or a dialog, where Return answers the dialog (#333 leaves those alone).
         var inSheetOrDialog = false
     }
+    /// #429: the enabled default button of the window a Return goes to.
+    struct DefaultButton {
+        let element: AXUIElement
+        let info: IrreversibleGuard.ElementInfo
+        let inSheet: Bool
+        let belongsToTarget: Bool
+    }
+    var readDefaultButton: (() -> DefaultButton?)?
     // Keep the text-entry boundary testable without posting input to a real application.
     var readTypingFocus: (() -> TypingFocus?)?
     var makeMainForTyping: (TargetWindow) -> Bool = PidEvents.ensureMain
