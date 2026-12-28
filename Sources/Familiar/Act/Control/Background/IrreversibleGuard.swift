@@ -35,8 +35,8 @@ enum IrreversibleGuard {
         "cmd+m": "cmd+m minimizes the window",
     ]
 
-    /// Window chrome and menus: closing, minimizing or zooming the target loses the session's only window, and
-    /// menu AXPress silently no-ops in inactive apps anyway.
+    /// Window chrome and menus: closing, minimizing or zooming the target loses the session's only window, and the
+    /// Mac's own menus act on the whole app. Ordinary items in a web page's menu are let through (`classifyWebMenuItem`).
     private static let forbiddenSubroles: Set<String> = ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"]
     private static let forbiddenRoles: Set<String> = ["AXMenuBarItem", "AXMenuItem"]
 
@@ -85,7 +85,8 @@ enum IrreversibleGuard {
         return (mods.sorted() + [key]).joined(separator: "+")
     }
 
-    /// Pure. Forbidden: subrole AXCloseButton/AXMinimizeButton/AXZoomButton/AXFullScreenButton, role AXMenuBarItem/AXMenuItem.
+    /// Pure. Forbidden: subrole AXCloseButton/AXMinimizeButton/AXZoomButton/AXFullScreenButton, role AXMenuBarItem/AXMenuItem
+    /// (except an ordinary item in a web page's menu, #431).
     /// Confirm: label/value/domID matches a confirm word or an end-for-all phrase as a whole word (case-insensitive), or isDefaultButton inside a sheet,
     /// or NoteAnchor.norm(label) equals a normalised `declared` entry, or `warningNoteLabels` contains it. Else safe.
     /// The confirm payload is the label the session should ask about (falls back to value, then domID, when the
@@ -97,7 +98,10 @@ enum IrreversibleGuard {
     static func classifyPress(_ el: ElementInfo, inSheet: Bool, declared: [String], warningNoteLabels: [String],
                               ensure: Bool = false) -> Classification {
         if let subrole = el.subrole, forbiddenSubroles.contains(subrole) { return .forbidden("window controls (\(subrole))") }
-        if let role = el.role, forbiddenRoles.contains(role) { return .forbidden("menus (\(role))") }
+        if let role = el.role, forbiddenRoles.contains(role) {
+            guard role == "AXMenuItem", el.inWebMenu, !ensure else { return .forbidden("menus (\(role))") }
+            return classifyWebMenuItem(el, inSheet: inSheet, declared: declared, warningNoteLabels: warningNoteLabels)
+        }
         guard ensure else { return classifyLabelledPress(el, inSheet: inSheet, declared: declared, warningNoteLabels: warningNoteLabels) }
         let name = [el.label, el.value ?? "", el.domID ?? ""].first { !$0.isEmpty } ?? ""
         if let category = ensureNeverDoCategory(el) { return .forbidden("never in --ensure: \(category) (“\(name)”)") }
@@ -236,8 +240,37 @@ enum IrreversibleGuard {
 
     // MARK: Menu items in web pages (#431)
 
-    /// Whether the menu item `item` is in a web page's own menu, from the roles of its parents.
-    static func isInWebMenu<N>(_ item: N, role: (N) -> String?, parent: (N) -> N?) -> Bool { false }
+    private static let menuParentLimit = 128
+
+    /// Whether the menu item `item` is in a web page's own menu, from the roles of its parents: a menu, and a web area
+    /// above it. A dropdown or a menu bar on the way (a `<select>`'s options are menu items too), a parent that can't
+    /// be read, or no web area means no.
+    static func isInWebMenu<N>(_ item: N, role: (N) -> String?, parent: (N) -> N?) -> Bool {
+        var node = item, inMenu = false
+        for _ in 0..<menuParentLimit {
+            guard let next = parent(node), let r = role(next) else { return false }
+            switch r {
+            case "AXWebArea": return inMenu
+            case "AXPopUpButton", "AXMenuBar", "AXMenuBarItem": return false
+            case "AXMenu": inMenu = true
+            default: break
+            }
+            node = next
+        }
+        return false
+    }
+
+    /// Safe only for a named item that isn't greyed out and that a direct press wouldn't ask about. A guarded one is
+    /// forbidden rather than asked about, so it isn't pressed with ask-first off either.
+    private static func classifyWebMenuItem(_ el: ElementInfo, inSheet: Bool, declared: [String], warningNoteLabels: [String]) -> Classification {
+        guard [el.title, el.description].contains(where: { !($0 ?? "").isEmpty }) else { return .forbidden("menu items without a name") }
+        guard let enabled = el.menuItemEnabled else { return .forbidden("menu items that can't be read") }
+        guard enabled else { return .forbidden("greyed-out menu items") }
+        switch classifyLabelledPress(el, inSheet: inSheet, declared: declared, warningNoteLabels: warningNoteLabels) {
+        case .confirm: return .forbidden("menu items that would need approval")
+        case let other: return other
+        }
+    }
 
     // MARK: Space and Return on a focused control (#427)
 
