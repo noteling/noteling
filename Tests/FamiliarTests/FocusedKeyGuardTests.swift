@@ -140,6 +140,18 @@ struct FocusedKeyGuardTests {
         #expect(f.text(result) == "not in this request")
     }
 
+    /// A yes must not get a key past a narrowed request, so it isn't asked for.
+    @Test
+    func aNarrowedRequestRefusesTheKeyOnSendWithoutAsking() async {
+        let f = Fixture(Self.send)
+        f.answer = .approved
+        f.ladder.pressRefusal = { $0.label == "Send" ? "not in this request" : nil }
+        let result = await f.ladder.run("key", ["text": "Return"])
+        #expect(f.keys.isEmpty)
+        #expect(f.asked.isEmpty)
+        #expect(f.text(result) == "not in this request")
+    }
+
     // MARK: background, still free
 
     @Test
