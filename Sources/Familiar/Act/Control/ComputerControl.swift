@@ -108,6 +108,11 @@ final class ComputerController {
     /// The first step this request's guard refused or the person declined, in their words (#306). A refused task is
     /// not offered Keep going.
     private(set) var refusedBy: String?
+    /// What the model reported it leaves undone (`task_ending`).
+    private(set) var ending: TaskEnding?
+    /// The tools that only look.
+    static let onlyLooks: Set<String> = []
+    func taskEnding(_ input: [String: Any]) -> ToolResult { .text("Not available.") }
     private(set) var active = false
     private var stopReason = ""
     private var screen: NSScreen = NSScreen.main ?? NSScreen.screens[0]

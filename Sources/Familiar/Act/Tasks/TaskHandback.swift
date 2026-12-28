@@ -1,5 +1,12 @@
 import FamiliarContracts
 
+/// What the model says it leaves undone when it gives up on a background task (`task_ending`), for the task's card.
+struct TaskEnding: Equatable {
+    static let longest = 200
+    let stoppedAt: String
+    let next: String
+}
+
 /// How a background task that didn't finish is handed back (#306): where it stopped, in the person's words (no codes),
 /// and whether one tap may continue it. A refusal (a guard, or the person saying no) is never offered Keep going: a
 /// one-tap resume would undo their no. A typed follow-up still continues, since the turn's history is kept.
