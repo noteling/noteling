@@ -126,6 +126,21 @@ struct WebMenuItemTests {
         }
     }
 
+    /// The whole answer and log line, found first as a task does: the release check on a real page reads exactly these.
+    @Test(arguments: [true, false])
+    func aBatchRefusesAGuardedWebItemWithTheMenuReason(asksFirst: Bool) async {
+        let f = Fixture(Self.item("Delete view"))
+        f.ladder.asksFirst = asksFirst
+        f.ladder.matchOverride = { [unowned f] _, _ in [(f.element, "MenuItem")] }
+        _ = f.ladder.find("Delete view")
+        let result = await f.ladder.doSteps([["press": 1]])
+        #expect(f.logged == ["bg: find q=1 hits=1 empty=0", "bg: do_steps n=1 ran=1 end=refused at=press"])
+        #expect(result.content as? String == "1. not done: Not done: menu items that would need approval. Noteling never does that in the background.\nlook")
+        #expect(f.presses == 0)
+        #expect(f.asked.isEmpty)
+        #expect(result.isError)
+    }
+
     /// The menu can redraw while the window is captured, just before the press.
     @Test
     func anItemThatChangesJustBeforeThePressIsNotPressed() async {
@@ -208,6 +223,7 @@ struct WebMenuItemTests {
         var keys: [CGKeyCode] = []
         var asked: [String] = []
         var refusals: [String] = []
+        var logged: [String] = []
 
         init(_ info: E) {
             self.info = info
@@ -230,7 +246,7 @@ struct WebMenuItemTests {
             ladder.clearOverride = { true }
             ladder.finalLook = { .text("look") }
             ladder.onRefused = { [unowned self] in refusals.append($0) }
-            ladder.logBatch = { _ in }
+            ladder.logBatch = { [unowned self] in logged.append($0) }
         }
     }
 }
