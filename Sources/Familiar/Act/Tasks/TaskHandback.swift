@@ -5,6 +5,16 @@ struct TaskEnding: Equatable {
     static let longest = 200
     let stoppedAt: String
     let next: String
+
+    /// Nil unless both lines say something. Each is kept to one short line.
+    init?(stoppedAt: String?, next: String?) {
+        let lines = [stoppedAt, next].map { line in
+            String((line ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(Self.longest))
+        }
+        guard !lines.contains("") else { return nil }
+        self.stoppedAt = lines[0]
+        self.next = lines[1]
+    }
 }
 
 /// How a background task that didn't finish is handed back (#306): where it stopped, in the person's words (no codes),
@@ -13,21 +23,29 @@ struct TaskEnding: Equatable {
 struct TaskHandback: Equatable {
     let stoppedAt: String
     let canKeepGoing: Bool
+    /// The model's own line on where it stopped, when `stoppedAt` is Noteling's (a refusal, a failed step, a limit).
+    var also: String? = nil
+    /// What to do next, when the model said.
+    var next: String? = nil
 
     /// How a task's reply files: the person's Stop first, then a refusal, then a latched failure, the step limit or a
-    /// timeout (handed back), else a result.
-    static func end(ended: TurnEnd?, stopped: Bool, refusedBy: String?) -> (outcome: BackgroundTaskOutcome, handback: TaskHandback?) {
+    /// timeout (handed back), then the model's own report that it gave up (`left`, #428), else a result. The report
+    /// never changes an earlier one of these; it only adds its lines.
+    static func end(ended: TurnEnd?, stopped: Bool, refusedBy: String?,
+                    left: TaskEnding? = nil) -> (outcome: BackgroundTaskOutcome, handback: TaskHandback?) {
         if stopped { return (.stopped, nil) }
-        if let refusedBy { return (.failed, TaskHandback(stoppedAt: refusedBy, canKeepGoing: false)) }
-        guard let ended else { return (.completed, nil) }
-        if let step = ended.latchedBy {
-            return (.handedBack, TaskHandback(stoppedAt: "\(plainStep(step)) didn't work, so it stopped there.", canKeepGoing: true))
+        func back(_ line: String, keepGoing: Bool) -> TaskHandback {
+            TaskHandback(stoppedAt: line, canKeepGoing: keepGoing, also: left?.stoppedAt, next: left?.next)
         }
-        switch ended.kind {
-        case .toolLimit: return (.handedBack, TaskHandback(stoppedAt: "It used all \(ended.cap) steps it gets at a time.", canKeepGoing: true))
-        case .timeout: return (.handedBack, TaskHandback(stoppedAt: "It ran out of time.", canKeepGoing: true))
-        default: return (.completed, nil)
+        if let refusedBy { return (.failed, back(refusedBy, keepGoing: false)) }
+        if let step = ended?.latchedBy { return (.handedBack, back("\(plainStep(step)) didn't work, so it stopped there.", keepGoing: true)) }
+        switch ended?.kind {
+        case .toolLimit: return (.handedBack, back("It used all \(ended?.cap ?? 0) steps it gets at a time.", keepGoing: true))
+        case .timeout: return (.handedBack, back("It ran out of time.", keepGoing: true))
+        default: break
         }
+        guard let left else { return (.completed, nil) }
+        return (.handedBack, TaskHandback(stoppedAt: left.stoppedAt, canKeepGoing: true, next: left.next))
     }
 
     /// The person declined an ask-first approval.

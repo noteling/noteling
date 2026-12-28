@@ -121,6 +121,19 @@ struct StoppedPartwayTests {
         #expect(record.outcome == .completed)
     }
 
+    /// A pack's script may change something, so running one is going on too (this one has no file and fails).
+    @Test func aPackScriptCancelsTheReport() async throws {
+        let packs = try OpenURLTargetTests.PackFixture()
+        defer { packs.remove() }
+        let control = ComputerController()
+        let router = try ExecutionTools.make(registry: try await packs.registry(), context: nil, control: control,
+                                             background: true, lookAtScreen: { .text("unused") })
+        _ = await router.execute("task_ending", Self.report)
+        #expect(control.ending != nil)
+        _ = await router.execute("shared__inspect", [:])
+        #expect(control.ending == nil)
+    }
+
     /// While a press waits for the person's yes, a report can't be made: the press may still go through.
     @Test func noReportWhileAStepIsStillRunning() async throws {
         let f = Fixture(label: "Submit")

@@ -151,9 +151,9 @@ final class TaskExecution {
     /// Completion is explicit: a provider reply alone need not mean a valid
     /// ingestion result. The producer decides that before calling this method.
     /// A reply's end, filed by how the turn ended and what this task's control saw (#268, #306): the person's Stop, a
-    /// refusal, a handback (latched failure, step limit, timeout), or a result.
+    /// refusal, a handback (latched failure, step limit, timeout, the model giving up), or a result.
     func finish(reply text: String, ended: TurnEnd?, elapsed: TimeInterval) {
-        let (outcome, handback) = TaskHandback.end(ended: ended, stopped: receipt?.stopped == true, refusedBy: receipt?.refusedBy)
+        let (outcome, handback) = TaskHandback.end(ended: ended, stopped: receipt?.stopped == true, refusedBy: receipt?.refusedBy, left: receipt?.left)
         finish(outcome: outcome, text: text, elapsed: elapsed, handback: handback,
                window: handback?.canKeepGoing == true ? receipt?.window : nil)
     }
