@@ -47,6 +47,7 @@ import Testing
         let end = try await ChildEnd.of(child, limit: 0.2) { stoppedWhenLate.append(child.stopped) }
         #expect(end.seenRunning && end.timedOut && end.stopped && end.status == 9)
         #expect(child.stopped == 1)
+        #expect(end.lateLine(limit: 0.2, kept: URL(fileURLWithPath: "/tmp/kept")) == nil)   // hung, not late
         #expect(stoppedWhenLate == [0])   // sampled while it still ran
         #expect(end.told(child, log: "x").contains("was stopped after the limit, and ended with status 9"))
     }
@@ -55,9 +56,13 @@ import Testing
     @Test func aChildThatEndsByItselfAfterTheLimitIsLateNotStopped() async throws {
         let child = StandIn(overAfter: 4)   // a look every 0.1 s: past the limit, within the grace
         var late = 0
-        let end = try await ChildEnd.of(child, limit: 0.15, grace: 30) { late += 1 }
+        var end = try await ChildEnd.of(child, limit: 0.15, grace: 30) { late += 1 }
         #expect(end.seenRunning && end.timedOut && !end.stopped && end.status == 0)
         #expect(child.stopped == 0 && late == 1)
+        let by = try #require(end.lateBy)
+        #expect(by > 0 && by < 30)
+        end.lateBy = 4.25
+        #expect(end.lateLine(limit: 15, kept: URL(fileURLWithPath: "/tmp/kept")) == "late: the child ended by itself up to 4.2 s after its 15 s limit; files kept in /tmp/kept")
         #expect(end.told(child, log: "x").contains("was seen running and ended by itself after the limit, with status 0"))
     }
 

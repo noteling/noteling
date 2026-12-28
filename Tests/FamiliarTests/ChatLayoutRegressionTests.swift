@@ -25,7 +25,8 @@ struct ChatLayoutRegressionTests {
         child.standardError = handle
         try child.run()
         // As in the watch-draft test: on a busy Mac it takes longer, and one that ends by itself is late, not hung.
-        let end = try await ChildEnd.of(child, limit: 20, grace: 45) {
+        let limit: TimeInterval = 20
+        let end = try await ChildEnd.of(child, limit: limit, grace: 45) {
             await ChildEnd.sample(child, to: directory.appendingPathComponent("hang-sample.txt"), output: handle)
             FileHandle.standardOutput.write(Data("CHAT LAYOUT: failure artifacts: \(directory.path)\n".utf8))
         }
@@ -34,7 +35,8 @@ struct ChatLayoutRegressionTests {
         #expect(!end.stopped, "The chat main thread stopped responding after a follow-up. \(told)")
         #expect(end.status == 0, "Hosted chat failed. \(told)")
         #expect(log.contains("CHAT LAYOUT: conversation completed and chat responsive"), "The child did not finish the conversation. \(told)")
-        completed = !end.stopped && end.status == 0 && log.contains("CHAT LAYOUT: conversation completed and chat responsive")
+        if let late = end.lateLine(limit: limit, kept: directory) { FileHandle.standardOutput.write(Data("CHAT LAYOUT: \(late)\n".utf8)) }
+        completed = !end.timedOut && end.status == 0 && log.contains("CHAT LAYOUT: conversation completed and chat responsive")
     }
 }
 #endif

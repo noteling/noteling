@@ -24,6 +24,8 @@ struct ChildEnd {
     var timedOut = false
     /// It didn't end by itself, not even in the time allowed after the limit, so it was stopped.
     var stopped = false
+    /// For one that ended by itself after the limit: how many seconds after, at most (`late` runs meanwhile).
+    var lateBy: TimeInterval?
     /// Its exit status, or the signal that ended it; nil when its end was never reported, even after it was stopped.
     var status: Int32?
 
@@ -32,6 +34,7 @@ struct ChildEnd {
     /// is stopped too when the test itself is cancelled meanwhile.
     static func of(_ child: some WatchedChild, limit: TimeInterval, grace: TimeInterval = 0, afterStop: TimeInterval = 10, late: () async -> Void = {}) async throws -> ChildEnd {
         var end = ChildEnd()
+        let started = Date()
         func over(within seconds: TimeInterval) async throws -> Bool {
             let deadline = Date().addingTimeInterval(seconds)
             while child.isRunning {
@@ -49,6 +52,8 @@ struct ChildEnd {
                     end.stopped = true
                     child.stop()
                     guard try await over(within: afterStop) else { return end }
+                } else {
+                    end.lateBy = Date().timeIntervalSince(started) - limit
                 }
             }
         } catch {
@@ -80,6 +85,11 @@ struct ChildEnd {
         case (_, _, nil): "was not over at the limit, and its end was never reported (process \(Self.isOurs(child.processIdentifier) ? "still there" : "gone"))"
         }
         return "The child (pid \(child.processIdentifier)) was \(seenRunning ? "seen running" : "never seen running") and \(how). Its log:\n\(log.isEmpty ? "(empty)" : log)"
+    }
+
+    /// The line a run prints for a child that was late but not hung: its test passes, and its files stay to be read.
+    func lateLine(limit: TimeInterval, kept directory: URL) -> String? {
+        lateBy.map { String(format: "late: the child ended by itself up to %.1f s after its %.0f s limit; files kept in %@", $0, limit, directory.path) }
     }
 
     /// A sample of a child that stopped responding, for its failure artifacts. Bounded too.
