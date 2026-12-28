@@ -290,7 +290,29 @@ struct DoStepsTests {
 
         #expect(result.isError)
         #expect(f.pressed == [1])
-        #expect(f.logged.contains { $0.contains("check=\(changed)") }, "\(f.logged)")
+        #expect(f.logged.contains("bg: batch press refused check=\(changed)"), "\(f.logged)")
+        #expect(f.approvals == 0)
+        #expect(f.text(result).contains("changed since the steps began, before approval was requested"), "\(f.text(result))")
+    }
+
+    /// click_element shares the check but isn't a batch, so neither its reply nor its log line says it was.
+    @Test
+    func aWindowChangedDuringAGuardedClickElementIsRefusedAsAClick() async {
+        let f = foundTwo()
+        var refreshes = 0
+        f.ladder.refreshWindow = { t in      // call 1 is click_element's own; call 2 is just before approval
+            refreshes += 1
+            if refreshes == 2 { t = Self.window(t, windowID: 7) }
+            return true
+        }
+
+        let result = await f.ladder.clickElement(id: 2)
+
+        #expect(result.isError)
+        #expect(f.pressed.isEmpty)
+        #expect(f.approvals == 0)
+        #expect(f.logged == ["bg: press refused check=window_id"])
+        #expect(f.text(result).contains("changed since the click began, before approval was requested"), "\(f.text(result))")
     }
 
     @Test

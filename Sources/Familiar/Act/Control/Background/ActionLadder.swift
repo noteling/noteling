@@ -852,8 +852,8 @@ final class ActionLadder {
             let bound = batch?.started ?? target
             if let gone = refreshTarget() { return (gone, nil) }
             if let check = windowMismatch(bound) {
-                logBatch("bg: batch press refused check=\(check)")
-                return (staleApproval, nil)
+                logBatch("bg: \(batch == nil ? "press" : "batch press") refused check=\(check)")
+                return (.text("Not pressed: the target window changed since \(batch == nil ? "the click" : "the steps") began, before approval was requested. Inspect it again before pressing.", isError: true), nil)
             }
             let frame: CGRect
             if let approvalBindingOverride {
