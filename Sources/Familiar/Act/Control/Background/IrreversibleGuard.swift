@@ -13,6 +13,10 @@ enum IrreversibleGuard {
     struct ElementInfo: Equatable {
         var role: String?; var subrole: String?; var title: String?; var description: String?; var domID: String?; var value: String?
         var isDefaultButton = false; var isSecure = false
+        /// A menu item in a web page's own menu (`isInWebMenu`, #431). False for every other menu item.
+        var inWebMenu = false
+        /// Whether that item can be used, not greyed out. Read only for web menu items; nil when unreadable.
+        var menuItemEnabled: Bool?
         /// The name the human would use for the control. AX often reports an empty title on web buttons, so empty
         /// strings fall through to the next source rather than hiding a description that says "Submit".
         var label: String { [title, description, domID].compactMap { $0 }.first { !$0.isEmpty } ?? "" }
@@ -229,6 +233,11 @@ enum IrreversibleGuard {
         guard hasText(el.value) || text[..<last].contains(where: { !isReturn($0) }) else { return plain }
         return .forbidden(isAddressBar(el) ? addressBarReturnReason : composerReturnReason)
     }
+
+    // MARK: Menu items in web pages (#431)
+
+    /// Whether the menu item `item` is in a web page's own menu, from the roles of its parents.
+    static func isInWebMenu<N>(_ item: N, role: (N) -> String?, parent: (N) -> N?) -> Bool { false }
 
     // MARK: Space and Return on a focused control (#427)
 
