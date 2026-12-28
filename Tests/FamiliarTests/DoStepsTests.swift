@@ -400,6 +400,7 @@ struct DoStepsTests {
 
         let result = await f.ladder.doSteps([["key": "End"], ["press": 1], ["press": 2]])
 
+        #expect(f.keys == [119])   // End, once
         #expect(f.pressed == [1, 2])
         #expect(!result.isError)
         #expect(f.text(result).contains("key End changed nothing, carried on"))
@@ -858,6 +859,7 @@ struct DoStepsTests {
         var looks = 0
         var stopAfterPresses: Int?
         var posted: [String] = []
+        var keys: [CGKeyCode] = []
         var focusedID: Int?
         /// Ids whose control has left the page: every attribute reads as missing.
         var gone: Set<Int> = []
@@ -913,6 +915,7 @@ struct DoStepsTests {
             ladder.makeMainForTyping = { _ in true }
             ladder.captureTypingState = { _ in AXSnapshot() }
             ladder.postTypedText = { [unowned self] _, text, _ in posted.append(text) }
+            ladder.postKey = { [unowned self] _, code, _ in keys.append(code) }   // never a real key (#416)
             ladder.readTypingFocus = { [unowned self] in
                 guard let id = focusedID, let el = map[id] else { return nil }
                 return ActionLadder.TypingFocus(element: el, info: IrreversibleGuard.ElementInfo(role: roles[id] ?? "AXButton"),
