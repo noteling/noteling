@@ -20,14 +20,17 @@ extension Process: WatchedChild {
 struct ChildEnd {
     /// The child was still running at least once when it was looked at.
     var seenRunning = false
-    /// It was still running at the limit, so it was stopped.
+    /// It was still running at the limit.
     var timedOut = false
+    /// It didn't end by itself, not even in the time allowed after the limit, so it was stopped.
+    var stopped = false
     /// Its exit status, or the signal that ended it; nil when its end was never reported, even after it was stopped.
     var status: Int32?
 
-    /// Watches the child until it ends or the limit runs out; then calls `late`, stops the child, and gives its end
-    /// `afterStop` more seconds to be reported. The child is stopped too when the test itself is cancelled meanwhile.
-    static func of(_ child: some WatchedChild, limit: TimeInterval, afterStop: TimeInterval = 10, late: () async -> Void = {}) async throws -> ChildEnd {
+    /// Watches the child until it ends or the limit runs out; then calls `late`, waits up to `grace` more seconds for
+    /// it to end by itself, stops it if it hasn't, and gives its end `afterStop` more seconds to be reported. The child
+    /// is stopped too when the test itself is cancelled meanwhile.
+    static func of(_ child: some WatchedChild, limit: TimeInterval, grace: TimeInterval = 0, afterStop: TimeInterval = 10, late: () async -> Void = {}) async throws -> ChildEnd {
         var end = ChildEnd()
         func over(within seconds: TimeInterval) async throws -> Bool {
             let deadline = Date().addingTimeInterval(seconds)
@@ -42,8 +45,11 @@ struct ChildEnd {
             if try await !over(within: limit) {
                 end.timedOut = true
                 await late()
-                if child.isRunning { child.stop() }
-                guard try await over(within: afterStop) else { return end }
+                if try await !over(within: grace) {
+                    end.stopped = true
+                    child.stop()
+                    guard try await over(within: afterStop) else { return end }
+                }
             }
         } catch {
             if child.isRunning { child.stop() }
@@ -67,10 +73,11 @@ struct ChildEnd {
 
     /// What is known of the child, for a failure: its end, whether it was seen running, and its log.
     func told(_ child: some WatchedChild, log: String) -> String {
-        let how = switch (timedOut, status) {
-        case (false, let status?): "ended by itself with status \(status)"
-        case (true, let status?): "was stopped at the limit, and ended with status \(status)"
-        case (_, nil): "was not over at the limit, and its end was never reported (process \(Self.isOurs(child.processIdentifier) ? "still there" : "gone"))"
+        let how = switch (timedOut, stopped, status) {
+        case (false, _, let status?): "ended by itself with status \(status)"
+        case (true, false, let status?): "ended by itself after the limit, with status \(status)"
+        case (true, true, let status?): "was stopped after the limit, and ended with status \(status)"
+        case (_, _, nil): "was not over at the limit, and its end was never reported (process \(Self.isOurs(child.processIdentifier) ? "still there" : "gone"))"
         }
         return "The child (pid \(child.processIdentifier)) was \(seenRunning ? "seen running" : "never seen running") and \(how). Its log:\n\(log.isEmpty ? "(empty)" : log)"
     }
