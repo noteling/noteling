@@ -30,7 +30,7 @@ struct WebMenuItemTests {
 
     @Test(arguments: [
         ["AXMenu", "AXGroup", "AXWebArea", "AXGroup", "AXWindow"],                              // read in Chrome 159
-        ["AXGroup", "AXMenu", "AXGroup", "AXWebArea"],                                          // in a group in the menu
+        ["AXGroup", "AXMenu", "AXGroup", "AXWebArea"],                                          // in a group in the menu, read in Chrome 159
         ["AXGroup", "AXGroup", "AXMenu", "AXWebArea"],
         ["AXMenu", "AXMenuItem", "AXMenu", "AXGroup", "AXWebArea"],                             // an open submenu
     ])
@@ -46,7 +46,7 @@ struct WebMenuItemTests {
         ["AXMenu", "AXPopUpButton", "AXGroup", "AXWebArea"],                                    // <select> with its list around the option
         ["AXPopUpButton", "AXMenu", "AXWebArea"],                                               // a dropdown inside a menu
         ["AXMenuBar", "AXGroup", "AXWebArea"],                                                  // a web menu bar's own item
-        ["AXMenu", "AXMenuItem", "AXMenuBar", "AXWebArea"],                                     // an item opened from one
+        ["AXMenu", "AXMenuItem", "AXMenuBar", "AXGroup", "AXWebArea"],                          // an item in a menu opened from one, read in Chrome 159
         ["AXMenu", "AXMenuBarItem", "AXWebArea"],
         ["AXGroup", "AXWebArea"],                                                               // no menu around it
         ["AXWebArea", "AXMenu", "AXWebArea"],                                                   // the menu is outside the item's page
