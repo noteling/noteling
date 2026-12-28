@@ -484,15 +484,23 @@ struct TargetWindow {
         hasWebArea(under: root, role: { AX.string($0, kAXRoleAttribute) }, children: { AX.children($0) })
     }
 
+    /// The same search, given up (false) once `seconds` have passed: `--warm-ax` looks while the app's flags are on.
+    static func hasWebArea(under root: AXUIElement, seconds: TimeInterval) -> Bool {
+        let end = ProcessInfo.processInfo.systemUptime + seconds
+        return hasWebArea(under: root, role: { AX.string($0, kAXRoleAttribute) }, children: { AX.children($0) },
+                          late: { ProcessInfo.processInfo.systemUptime >= end })
+    }
+
     /// Breadth-first, depth ≤ `webAreaDepth`, with a node budget because a Chromium tree can be tens of thousands
     /// of elements.
-    static func hasWebArea<N>(under root: N, role: (N) -> String?, children: (N) -> [N]) -> Bool {
+    static func hasWebArea<N>(under root: N, role: (N) -> String?, children: (N) -> [N],
+                              late: () -> Bool = { false }) -> Bool {
         var level = [root], budget = 3000
         for _ in 0...webAreaDepth {
             var next: [N] = []
             for el in level {
                 budget -= 1
-                if budget < 0 { return false }
+                if budget < 0 || late() { return false }
                 if role(el) == "AXWebArea" { return true }
                 next.append(contentsOf: children(el))
             }

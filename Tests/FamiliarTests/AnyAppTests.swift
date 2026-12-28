@@ -170,10 +170,14 @@ struct AnyAppTests {
         var trace = [String]()
         var browser = HeadlessReadTests.browser(HeadlessReadTests.Told(), pages: [nil])
         browser.nativeFlags = { _ in
-            NativeFlags(get: { trace.append($0); return false },
-                        set: { trace.append("\($0)=\($1)"); return true })
+            var flags = NativeFlags(get: { trace.append($0); return false },
+                                    set: { trace.append("\($0)=\($1)"); return true })
+            flags.webArea = { trace.append("look"); return true }
+            return flags
         }
-        browser.wait = { trace.append("wait=\($0)") }
+        var t: TimeInterval = 100
+        browser.now = { t }
+        browser.wait = { trace.append("wait=\($0)"); t += $0 }
         browser.readWindow = { _ in trace.append("read"); return nil }
         let args = ["--find", "7", "--app", Self.bundle]
         _ = HeadlessRead.run(args, browser: browser) { _ in }
@@ -182,20 +186,22 @@ struct AnyAppTests {
         let code = HeadlessRead.run(args + ["--warm-ax"], browser: browser) { _ in trace.append("report") }
         let m = "AXManualAccessibility", e = "AXEnhancedUserInterface"
         #expect(code == 3)
-        #expect(trace == [m, e, m+"=true", e+"=true", "wait=0.5", "read", e+"=false", m+"=false", "report"])
+        #expect(trace == ["look", m, e, m+"=true", e+"=true", "look", "wait=0.25", "look", "wait=0.25", "look", "read", e+"=false", m+"=false", "report"])
     }
 
     @Test func warmAXWaitsWhenOnlyOneFlagIsOff() {
         let manual = "AXManualAccessibility", enhanced = "AXEnhancedUserInterface"
         for off in [manual, enhanced] {
             var trace = [String]()
-            let flags = NativeFlags(get: { $0 != off }, set: { name, value in
+            var flags = NativeFlags(get: { $0 != off }, set: { name, value in
                 trace.append("\(name)=\(value)")
                 return true
             })
-            let (_, status) = flags.read(wait: { trace.append("wait=\($0)") },
+            var t: TimeInterval = 100
+            flags.webArea = { true }
+            let (_, status) = flags.read(wait: { trace.append("wait=\($0)"); t += $0 }, now: { t },
                                          window: { trace.append("read"); return nil })
-            #expect(trace == [off+"=true", "wait=0.5", "read", off+"=false"])
+            #expect(trace == [off+"=true", "wait=0.25", "wait=0.25", "read", off+"=false"])
             #expect(status == (off == manual ? ["restored", "already_on"] : ["already_on", "restored"]))
         }
     }
@@ -211,11 +217,13 @@ struct AnyAppTests {
 
     @Test func warmAXReportsFailedSetAndFailedRestore() {
         var calls = [Bool]()
-        let flags = NativeFlags(get: { _ in false }, set: { key, value in
+        var flags = NativeFlags(get: { _ in false }, set: { key, value in
             calls.append(value)
             return key == "AXManualAccessibility" && value
         })
-        let (_, status) = flags.read(wait: { _ in }, window: { nil })
+        var t: TimeInterval = 100
+        flags.webArea = { true }
+        let (_, status) = flags.read(wait: { t += $0 }, now: { t }, window: { nil })
         #expect(calls == [true, true, false, false])
         #expect(status == ["restore_failed", "set_and_restore_failed"])
     }

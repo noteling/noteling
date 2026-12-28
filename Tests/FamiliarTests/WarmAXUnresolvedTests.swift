@@ -14,7 +14,10 @@ struct WarmAXUnresolvedTests {
 
     private func run(_ extra: [String], flags: NativeFlags?) -> (Int32, String, HeadlessRead.Report) {
         var browser = HeadlessReadTests.browser(HeadlessReadTests.Told(), pages: [nil], windows: [nil])
-        if let flags { browser.nativeFlags = { _ in flags } }
+        var t: TimeInterval = 100
+        browser.now = { t }
+        browser.wait = { t += $0 }
+        if var flags { flags.webArea = { true }; browser.nativeFlags = { _ in flags } }
         var out: [String] = []
         let code = HeadlessRead.run(["--find", "7", "--app", Self.bundle] + extra, browser: browser) { out.append($0) }
         return (code, out[0], try! JSONDecoder().decode(HeadlessRead.Report.self, from: Data(out[0].utf8)))
