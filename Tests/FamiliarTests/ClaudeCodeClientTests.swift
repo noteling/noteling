@@ -485,8 +485,11 @@ private struct FakeClaude {
         forbidden_values = ["API-KEY-MUST-NOT-BE-SENT", "PACK-KEY-MUST-NOT-BE-SENT", "HEADER-MUST-NOT-BE-SENT",
                             "https://gateway-must-not-be-used.example.test", "API-MODEL-MUST-NOT-BE-SENT"]
         has_api_configuration = any(secret in value for secret in forbidden_values for value in os.environ.values())
-        capture_file.write_text(json.dumps({"args": args, "stdin": request, "cwd": os.getcwd(), "pid": os.getpid(),
+        # Written whole, then given its name: a test may stop this process the moment the file is there.
+        partial_file = capture_file.with_suffix(".partial")
+        partial_file.write_text(json.dumps({"args": args, "stdin": request, "cwd": os.getcwd(), "pid": os.getpid(),
                                           "api_configuration_present": has_api_configuration}))
+        os.replace(partial_file, capture_file)
         \(script)
         """
         try Data(program.utf8).write(to: executable)

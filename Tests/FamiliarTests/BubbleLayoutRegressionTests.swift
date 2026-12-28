@@ -29,15 +29,19 @@ struct BubbleLayoutRegressionTests {
         child.standardOutput = handle
         child.standardError = handle
         try child.run()
-        let end = try await ChildEnd.of(child, limit: 15) {
+        // It takes about 11 s alone and longer on a busy Mac: one that ends by itself is late, not hung. A late one
+        // passes, but says so and keeps its files.
+        let limit: TimeInterval = 15
+        let end = try await ChildEnd.of(child, limit: limit, grace: 45) {
             await ChildEnd.sample(child, to: directory.appendingPathComponent("hang-sample.txt"), output: handle)
             Self.progress("failure artifacts: \(directory.path)")
         }
         let log = try String(contentsOf: output, encoding: .utf8)
         let told = end.told(child, log: log)
-        #expect(!end.timedOut, "The chat main thread stopped responding during Keep. \(told)")
+        #expect(!end.stopped, "The chat main thread stopped responding during Keep. \(told)")
         #expect(end.status == 0, "Hosted chat failed. \(told)")
         #expect(log.contains("LAYOUT: keep completed and chat responsive"), "The child did not finish the actual draft-to-Keep flow. \(told)")
+        if let late = end.lateLine(limit: limit, kept: directory) { Self.progress(late) }
         completed = !end.timedOut && end.status == 0 && log.contains("LAYOUT: keep completed and chat responsive")
     }
 
