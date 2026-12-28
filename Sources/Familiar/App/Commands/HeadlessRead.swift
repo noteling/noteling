@@ -386,11 +386,28 @@ struct NativeFlags {
         return (reading.page, reading.status)
     }
 
+    /// After a write the window is never read sooner than this: a web area that was there all along may still be empty.
+    static let leastWait: TimeInterval = 0.5
+
+    /// Looks for the web area every 250 ms until `leastWait` has passed and it is there, the app quits, or
+    /// `TargetWindow.webAreaWait` has passed; a look under way at the limit may finish. Never writes a flag: writing
+    /// Chrome's again restarts its build (#422).
+    private func waitForWebArea(wait: (TimeInterval) -> Void, now: () -> TimeInterval) -> (found: Bool, ms: Int) {
+        let start = now()
+        while !gone() {
+            let found = webArea(), waited = now() - start
+            if waited >= (found ? Self.leastWait : TargetWindow.webAreaWait) { return (found, Timing.ms(waited)) }
+            wait(min(0.25, TargetWindow.webAreaWait - waited))
+        }
+        return (false, Timing.ms(now() - start))
+    }
+
     /// `read`, plus each flag whose restore can't be confirmed, with its raw AXError, in restore order. An answer of
     /// attributeUnsupported or notImplemented is settled by reading the flag back once (#411); any other error counts.
     func readReporting(wait: (TimeInterval) -> Void, now: () -> TimeInterval = Timing.now,
                        window: () -> PageSnapshot?) -> Reading {
         let names = ["AXManualAccessibility", "AXEnhancedUserInterface"]
+        let before = webArea()   // before any write, so true means it was there without this call's help
         let original = names.map(get)
         let off = names.indices.filter { original[$0] == false }
         var status = original.map { $0 == nil ? "unknown" : "already_on" }
@@ -398,7 +415,8 @@ struct NativeFlags {
             let r = write(names[i], true)
             status[i] = TargetWindow.warmUpWriteLanded(r, names[i], on: true, get: get) ? "set" : "set_failed"
         }
-        if !off.isEmpty { wait(0.5) }
+        // A write that answered an error may still land, so it is waited for too. With nothing written: no wait.
+        let waited = off.isEmpty ? (found: before, ms: 0) : waitForWebArea(wait: wait, now: now)
         let page = window()
         var unresolved: [(flag: String, error: Int32)] = []
         for i in off.reversed() {
@@ -411,6 +429,7 @@ struct NativeFlags {
                 status[i] = "set_and_restore_failed"
             }
         }
-        return Reading(page: page, status: status, unresolved: unresolved, webAreaBefore: false, webArea: false, waitMs: 0)
+        return Reading(page: page, status: status, unresolved: unresolved, webAreaBefore: before,
+                       webArea: waited.found, waitMs: waited.ms)
     }
 }

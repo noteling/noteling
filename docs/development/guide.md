@@ -273,8 +273,17 @@ build/Noteling.app/Contents/MacOS/Noteling --background-click com.apple.calculat
 build/Noteling.app/Contents/MacOS/Noteling --find "Add to cart" [--role button] --json   # counts plus one named control on the front browser page; --role takes an Accessibility role (AXButton) or a kind word (button, link, checkbox, text field, pop-up button), any case; exit 0 means the name is in the read, on screen or not: `find.visible` counts the hits on screen (each hit also has its own `visible`)
 build/Noteling.app/Contents/MacOS/Noteling --find "Join" --app BUNDLE --pid PID --warm-ax --json
 # Native --find or --read-page --json only: temporarily request AXManualAccessibility and
-# AXEnhancedUserInterface on the bound app. Skip unknown or already-on values. Wait 500 ms
-# after any attempt, read once, then restore attempted flags in reverse order before reporting.
+# AXEnhancedUserInterface on the bound app. Skip unknown or already-on values. Write each
+# flag once; after any attempt wait at least 0.5 s and look for a web area under the window every
+# 250 ms for up to 5 s, then read once and restore attempted flags in reverse order before reporting.
+# The 0.5 s holds even if a web area is there at once: it may still be empty. An app with no web content
+# takes the full 5 s, so give the command at least 15 s: stopping it early leaves the flags on.
+# webAreaBefore, webArea, webAreaWaitMs (only with --warm-ax, once an app is bound): whether a web
+# area was there before any flag was written, whether one was there at the last look before the read,
+# and how long this call waited after writing. webArea false at about 5000: none came. false at 0: no
+# flag was written, so it looked once. false in between: the app quit. webAreaBefore true means it was
+# there without this call's help; if the read still finds little (ChatGPT gave 3 buttons), that
+# doesn't settle whether warming helps: the web area may have been there but not filled yet.
 # warmAX (manual, enhanced): unknown | already_on | restored | set_failed | restore_failed |
 # set_and_restore_failed. Status reflects AX replies (and that read-back), not tree readiness. Check both statuses
 # separately from read exit; restoration is best effort (timeouts, termination, concurrent changes).
