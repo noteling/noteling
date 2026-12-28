@@ -24,7 +24,11 @@ final class ActionLadder {
     var pressRefusal: ((IrreversibleGuard.ElementInfo) -> String?)?
     var requestApproval: ((String) async -> BackgroundActionApproval.Decision)?
     /// A guard refused a step or the person declined one (#306), in their words; the task then isn't offered Keep going.
-    var onRefused: ((String) -> Void)?
+    var onRefused: ((TaskRefusal) -> Void)?
+    /// A press, key or typed text was confirmed to have changed something (not a scroll, not the caret in a field).
+    var onConfirmed: (() -> Void)?
+    /// An approved message's Return went out. That it arrived is for the model to see in the window.
+    var onSent: (() -> Void)?
     /// Off: a guarded press is done without its approval, through borrowed input too (`ComputerController.asksFirst`).
     var asksFirst = true
     /// Why the window changed since the model last looked (scroll, resize, title, new sheet, human input); empty: fresh.
@@ -515,7 +519,7 @@ final class ActionLadder {
         let ok = await SkyLightClick.shared.click(target: target, globalCG: cg, local: space.local(fromCG: cg), button: .left, count: count, flags: flags)
         ghost?.pulse(count: count)
         peek?.pulse += count
-        let v = await verify(before: before, element: nil, cropAroundCG: cg, expecting: .anyChange)
+        let v = await verify(before: before, element: nil, cropAroundCG: cg, expecting: .anyChange, counts: true)
         Log.info("bg: rung=skylight ok=\(ok) \(v)")
         switch v {
         case .confirmed: return .text("OK")
@@ -550,7 +554,7 @@ final class ActionLadder {
         performPress(el)
         ghost?.pulse(count: 1)
         peek?.pulse += 1
-        let v = await verify(before: before, element: el, cropAroundCG: point, expecting: .anyChange)
+        let v = await verify(before: before, element: el, cropAroundCG: point, expecting: .anyChange, counts: true)
         Log.info("bg: rung=ax.press “\(info.label.prefix(40))” \(v)")
         report?(v)
         if permission.approval != nil {
@@ -626,7 +630,7 @@ final class ActionLadder {
             inputWasPosted = true
             await postTypedText(target.pid, text, isStopped)
             if isStopped() { return .text("Stopped.", isError: true) }
-            let v = await verify(before: before, element: field, cropAroundCG: nil, expecting: expecting)
+            let v = await verify(before: before, element: field, cropAroundCG: nil, expecting: expecting, counts: true)
             Log.info("bg: rung=pid.keys \(v)")
             report?(v)
             switch v {
@@ -649,7 +653,7 @@ final class ActionLadder {
             axSet(field, kAXFocusedAttribute, kCFBooleanTrue)
             axSet(field, kAXValueAttribute, ((info.value ?? "") + text) as CFString)
         }
-        let v = await verify(before: before, element: field, cropAroundCG: nil, expecting: expecting)
+        let v = await verify(before: before, element: field, cropAroundCG: nil, expecting: expecting, counts: true)
         Log.info("bg: rung=ax.value \(v)")
         report?(v)
         switch v {
@@ -704,6 +708,7 @@ final class ActionLadder {
         }
         caption("Sending the approved message")
         postMessageReturn(target.pid)
+        onSent?()
         return .text("Return was pressed once for the approved draft. Delivery is not yet verified; inspect the conversation and do not automatically repeat the send.")
     }
 
@@ -740,7 +745,7 @@ final class ActionLadder {
                 await sleep(0.05)
             }
         }
-        let v = await verify(before: before, element: field, cropAroundCG: nil, expecting: .anyChange)
+        let v = await verify(before: before, element: field, cropAroundCG: nil, expecting: .anyChange, counts: true)
         Log.info("bg: rung=pid.key \(combo) \(v)")
         report?(v)
         if case .confirmed = v { return .text("OK") }
@@ -939,7 +944,15 @@ final class ActionLadder {
         await ActionVerifier.snapshot(target: target, element: element, cropAroundCG: cropAroundCG)
     }
 
-    private func verify(before: AXSnapshot, element: AXUIElement?, cropAroundCG: CGPoint?, expecting: ActionVerifier.Expectation) async -> Verdict {
+    /// `counts`: a confirmed change here is a step that got somewhere, which a report after a refusal needs (#428).
+    private func verify(before: AXSnapshot, element: AXUIElement?, cropAroundCG: CGPoint?, expecting: ActionVerifier.Expectation,
+                        counts: Bool = false) async -> Verdict {
+        let verdict = await readVerdict(before: before, element: element, cropAroundCG: cropAroundCG, expecting: expecting)
+        if counts, case .confirmed = verdict { onConfirmed?() }
+        return verdict
+    }
+
+    private func readVerdict(before: AXSnapshot, element: AXUIElement?, cropAroundCG: CGPoint?, expecting: ActionVerifier.Expectation) async -> Verdict {
         if let verifyOverride { return await verifyOverride(expecting) }
         let t = target
         // Electron echoes AX writes without applying them, and a Chromium window with no web tree has nothing to read: pixels only.

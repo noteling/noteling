@@ -322,9 +322,9 @@ struct BackgroundTaskPanelView: View {
     private func result(_ record: BackgroundTaskRecord) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if let handback = record.handback {
-                // Where it stopped, in the person's words (#306); what it did follows as its own text.
+                // Where it stopped, or what was refused on the way to a result, in the person's words (#306); the reply follows.
                 Text(handback.stoppedAt).font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(handback.canKeepGoing ? Pad.ink : Pad.redInk)
+                    .foregroundStyle(handback.canKeepGoing || record.outcome == .completed ? Pad.ink : Pad.redInk)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 // The model's own lines (#428).
                 ForEach([handback.also, handback.next.map { "Next: \($0)" }].compactMap { $0 }, id: \.self) { line in

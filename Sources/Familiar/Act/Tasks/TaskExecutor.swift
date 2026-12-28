@@ -153,7 +153,8 @@ final class TaskExecution {
     /// A reply's end, filed by how the turn ended and what this task's control saw (#268, #306): the person's Stop, a
     /// refusal, a handback (latched failure, step limit, timeout, the model giving up), or a result.
     func finish(reply text: String, ended: TurnEnd?, elapsed: TimeInterval) {
-        let (outcome, handback) = TaskHandback.end(ended: ended, stopped: receipt?.stopped == true, refusedBy: receipt?.refusedBy, left: receipt?.left)
+        let (outcome, handback) = TaskHandback.end(ended: ended, stopped: receipt?.stopped == true, refusedBy: receipt?.refusedBy,
+                                                   left: receipt?.left, otherWay: receipt?.otherWay)
         finish(outcome: outcome, text: text, elapsed: elapsed, handback: handback,
                window: handback?.canKeepGoing == true ? receipt?.window : nil)
     }

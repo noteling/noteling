@@ -88,7 +88,7 @@ struct StoppedPartwayTests {
         let control = ComputerController()
         _ = control.taskEnding(Self.report)
         #expect(control.ending != nil)
-        control.noteRefusal("You said no to “Send”, so it wasn't done.")
+        control.noteRefusal(TaskHandback.refusal(declined: "Send"))
         #expect(control.ending == nil)
     }
 

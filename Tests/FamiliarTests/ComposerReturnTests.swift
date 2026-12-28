@@ -234,7 +234,7 @@ struct ComposerReturnLadderTests {
             ladder.finalLook = { .text("look") }
             ladder.postTypedText = { [unowned self] _, text, _ in typed.append(text) }
             ladder.postKey = { [unowned self] _, code, flags in keys.append((code, flags)) }
-            ladder.onRefused = { [unowned self] in refusals.append($0) }
+            ladder.onRefused = { [unowned self] in refusals.append($0.line) }
             ladder.logBatch = { [unowned self] in logged.append($0) }
         }
     }
