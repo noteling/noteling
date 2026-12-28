@@ -148,7 +148,11 @@ import AppKit
         }()
     }
 
-    private func postRecord(pid: pid_t, windowID: CGWindowID, activate: Bool) -> Bool {
+    /// Not private only so a test can check that it refuses there (#416).
+    func postRecord(pid: pid_t, windowID: CGWindowID, activate: Bool) -> Bool {
+        #if DEBUG
+        RealInputCheck.beforeSending("SkyLightClick.postRecord")
+        #endif
         guard let s = SPI.symbols else { return false }
         var psn = ProcessSerialNumber()
         guard s.getProcess(pid, &psn) == noErr else { return false }
