@@ -261,6 +261,44 @@ struct FocusedKeyGuardTests {
         #expect(posted.events.isEmpty)
     }
 
+    /// `key` types a character it has no key code for, so a literal space or newline follows the rule `type` has.
+    @Test(arguments: [" ", "\n", "\r"])
+    func onTheLoanALiteralSpaceOrNewlineAsAKeyOnSendIsRefused(text: String) async {
+        let (control, posted) = Self.loan(.field(Self.send, inSheetOrDialog: false), asksFirst: true)
+        let result = await control.perform("key", ["text": text])
+        #expect(result.isError)
+        #expect(posted.events.isEmpty)
+        #expect(control.refusedBy != nil)
+    }
+
+    @Test
+    func onTheLoanARepeatedLiteralSpaceOnSendIsRefusedEvenWithAskFirstOff() async {
+        let (control, posted) = Self.loan(.field(Self.send, inSheetOrDialog: false), asksFirst: false)
+        let result = await control.perform("key", ["text": " ", "repeat": 2])
+        #expect(result.isError)
+        #expect(posted.events.isEmpty)
+    }
+
+    @Test
+    func onTheLoanALiteralNewlineAsAKeyInAFilledMessageBoxIsRefused() async {
+        let (control, posted) = Self.loan(.field(E(role: "AXTextArea", value: "draft"), inSheetOrDialog: false), asksFirst: true)
+        let result = await control.perform("key", ["text": "\n"])
+        #expect(result.isError)
+        #expect(result.content as? String == IrreversibleGuard.composerReturnMessage(IrreversibleGuard.composerReturnReason))
+        #expect(posted.events.isEmpty)
+    }
+
+    @Test
+    func onTheLoanALiteralSpaceOrNewlineAsAKeyStillGoesWhereTypingItWould() async {
+        for (el, text, asksFirst) in [(Self.send, " ", false), (Self.terms, " ", true), (E(role: "AXTextArea", value: "draft"), " ", true),
+                                      (E(role: "AXTextArea", value: ""), "\n", true), (Self.send, "é", true)] {
+            let (control, posted) = Self.loan(.field(el, inSheetOrDialog: false), asksFirst: asksFirst)
+            let result = await control.perform("key", ["text": text])
+            #expect(!result.isError, "\(text.debugDescription) on \(el.label)")
+            #expect(posted.events == [.keyDown, .keyUp], "\(text.debugDescription) on \(el.label)")
+        }
+    }
+
     @Test
     func onTheLoanANamelessButtonIsReadByTheTextInsideIt() async {
         let nameless = IrreversibleGuard.ForegroundFocus.field(E(role: "AXButton"), inSheetOrDialog: false,
