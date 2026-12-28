@@ -685,6 +685,12 @@ If a value has the wrong kind (say `"maxTokens": "4096"`), that key uses its def
   `scripts/make-dev-cert.sh` once; the build script signs with the `Noteling Dev` identity it creates and grants persist.
   For other people's Macs this is replaced by an Apple Developer ID plus notarization (see Distribution below).
 
+### Tests before a release
+Run the full suite twice on the exact commit you will release:
+
+1. **One at a time:** `./scripts/test.sh --no-parallel`. It must pass. If a test fails, find the cause before publishing; don't rerun until it passes.
+2. **In parallel:** `./scripts/test.sh`. It doesn't have to pass: on a busy Mac some tests run past their own time limits. Read every failure and list it in [#408](https://github.com/noteling/noteling/issues/408). Get the release owner's go-ahead before publishing if a failure is a crash, a real hang, a wrong result that lateness doesn't explain, or a test not yet listed there.
+
 ## Distribution (Apple Developer account)
 One-time: install a **Developer ID Application** certificate (Keychain Access → Certificate Assistant → Request a
 Certificate From a Certificate Authority, upload the request on the developer portal, install the .cer), and store a
