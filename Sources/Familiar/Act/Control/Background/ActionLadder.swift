@@ -45,7 +45,13 @@ final class ActionLadder {
     private(set) var step = 0
     /// find_on_screen's ids for this task: every find adds its hits under new ids, and earlier ids keep naming their
     /// own elements, so an id never names a different element. A window move or target switch drops them all.
-    private var hits: [Int: AXUIElement] = [:]
+    private var hits: [Int: Hit] = [:]
+    private struct Hit {
+        let element: AXUIElement
+        /// The control as the find read it, so a batch can tell when the page has changed under an id (#409). In
+        /// memory only. Nil only for hits a test plants without a find.
+        let found: IrreversibleGuard.ElementInfo?
+    }
     /// The next id a find hands out. Never reset within a task, not even when hits are dropped, so an old id can't
     /// come back naming a different element; it is refused instead.
     private var nextHitID = 1
@@ -85,7 +91,8 @@ final class ActionLadder {
     var matchOverride: ((String, Int) -> [(AXUIElement, String)])?
     var finalLook: (() async -> ToolResult)?
     /// Tests stand in for the live checks that bind an approval to the exact control (frame, window, press action);
-    /// planted elements have no Accessibility tree. Nil in the app.
+    /// planted elements have no Accessibility tree. The target window's own checks still run, through refreshWindow.
+    /// Nil in the app.
     var approvalBindingOverride: ((AXUIElement) -> Bool)?
     /// Where do_steps writes its one line per batch (kinds and counts only); tests capture it.
     var logBatch: (String) -> Void = { Log.info($0) }
@@ -274,34 +281,38 @@ final class ActionLadder {
     /// Walks the target window for elements whose text contains `query`, giving each hit the task's next new id.
     private func collectHits(_ query: String, limit: Int) -> [String] {
         var lines: [String] = []
-        for (el, text) in matches(query, limit: limit) {
+        for (el, text, info) in matches(query, limit: limit) {
             let id = nextHitID
             nextHitID += 1
-            hits[id] = el
+            hits[id] = Hit(element: el, found: info)
             lines.append("#\(id) \(text)")
         }
         return lines
     }
 
-    /// The target window's elements whose text contains `query` (at most `limit`), each with its result text.
-    private func matches(_ query: String, limit: Int) -> [(AXUIElement, String)] {
-        if let matchOverride { return Array(matchOverride(query, limit).prefix(limit)) }
+    /// The target window's elements whose text contains `query` (at most `limit`), each with its result text and the
+    /// role and names it had.
+    private func matches(_ query: String, limit: Int) -> [(AXUIElement, String, IrreversibleGuard.ElementInfo)] {
+        if let matchOverride { return matchOverride(query, limit).prefix(limit).map { ($0.0, $0.1, readPressInfo?($0.0) ?? axInfo($0.0)) } }
         let q = query.lowercased()
-        var found: [(AXUIElement, String)] = []
+        var found: [(AXUIElement, String, IrreversibleGuard.ElementInfo)] = []
         var stack: [AXUIElement] = [target.axWindow]
         var visited = 0
         while let el = stack.popLast(), visited < 3000, found.count < limit {
             visited += 1
             let title = AX.string(el, kAXTitleAttribute), desc = AX.string(el, kAXDescriptionAttribute)
-            let texts = [title, desc, AX.string(el, kAXValueAttribute), AX.string(el, kAXPlaceholderValueAttribute), AX.string(el, "AXDOMIdentifier")]
+            let value = AX.string(el, kAXValueAttribute), domID = AX.string(el, "AXDOMIdentifier")
+            let texts = [title, desc, value, AX.string(el, kAXPlaceholderValueAttribute), domID]
                 .compactMap { $0 }.filter { !$0.isEmpty }
             if let t = texts.first(where: { $0.lowercased().contains(q) }), let frame = axFrame(el), frame.width > 0, frame.height > 0,
                desc != "Address and search bar" {   // Chrome's omnibox is the first text field in the tree; never the page's
                 let center = CGPoint(x: frame.midX, y: frame.midY)
                 let (x, y) = space.model(fromCG: center)
-                let role = (AX.string(el, kAXRoleAttribute) ?? "").replacingOccurrences(of: "AX", with: "")
+                let axRole = AX.string(el, kAXRoleAttribute)
+                let role = (axRole ?? "").replacingOccurrences(of: "AX", with: "")
                 let pressable = axActions(el).contains(kAXPressAction)
-                found.append((el, "\(role) “\(t.prefix(60))” center=[\(x), \(y)] size=\(Int(frame.width))x\(Int(frame.height))\(pressable ? " pressable" : "")\(space.contains(cg: center) ? "" : " (off the visible window)")"))
+                found.append((el, "\(role) “\(t.prefix(60))” center=[\(x), \(y)] size=\(Int(frame.width))x\(Int(frame.height))\(pressable ? " pressable" : "")\(space.contains(cg: center) ? "" : " (off the visible window)")",
+                              IrreversibleGuard.ElementInfo(role: axRole, title: title, description: desc, domID: domID, value: value)))
             }
             for k in AX.children(el).reversed() { stack.append(k) }
         }
@@ -309,7 +320,7 @@ final class ActionLadder {
     }
 
     /// Tests plant find results without an Accessibility tree.
-    func setHitsForTesting(_ planted: [Int: AXUIElement]) { hits = planted }
+    func setHitsForTesting(_ planted: [Int: AXUIElement]) { hits = planted.mapValues { Hit(element: $0, found: nil) } }
 
     static let maxSteps = 12
 
@@ -355,6 +366,7 @@ final class ActionLadder {
             return .text("Not done: no element #\(stale). \(Self.unknownIDAdvice) Nothing was done.", isError: true)
         }
         if let gone = refreshTarget() { logBatch("bg: do_steps n=\(parsed.count) ran=0 end=no_target"); return gone }
+        let started = target      // which process and window the ids belong to; its title and frame may change
         var lines: [String] = []
         var isError = false
         var ran = 0
@@ -364,7 +376,7 @@ final class ActionLadder {
             if isStopped() || Task.isCancelled { lines.append("\(n). Stopped."); isError = true; ran = n; endKind = "stopped at=\(step.kind)"; break }
             guard await clear() else { lines.append("\(n). waiting for you: the user is typing or holding the mouse, so it was not done"); ran = n; endKind = "waiting at=\(step.kind)"; break }
             ran = n
-            let end = await runBatchStep(step)
+            let end = await runBatchStep(step, started: started)
             switch end {
             case .verified: lines.append("\(n). done (\(describe(step)))"); continue
             case .carriedOn(let note): lines.append("\(n). \(note)"); continue
@@ -396,7 +408,7 @@ final class ActionLadder {
         }
     }
 
-    private func runBatchStep(_ item: BatchStep) async -> StepEnd {
+    private func runBatchStep(_ item: BatchStep, started: TargetWindow) async -> StepEnd {
         var verdict: Verdict?
         let record: (Verdict) -> Void = { verdict = $0 }
         func end(_ result: ToolResult?) -> StepEnd {
@@ -412,7 +424,8 @@ final class ActionLadder {
         }
         switch item {
         case .press(let id):
-            guard let el = hits[id] else { return .stop("no element #\(id)", kind: "other") }
+            guard let hit = hits[id] else { return .stop("no element #\(id)", kind: "other") }
+            let el = hit.element
             step += 1
             peek?.step = step
             let info = readPressInfo?(el) ?? axInfo(el)
@@ -421,10 +434,10 @@ final class ActionLadder {
             // as click_element's does, and a decline, cancel or timeout comes back as a refusal that ends the batch.
             caption("Pressing “\(plainName(info))”")
             if let frame = axFrame(el) { updateGhost(at: CGPoint(x: frame.midX, y: frame.midY)) }
-            let r = await press(el, info: info, then: { nil }, verdict: record)
+            let r = await press(el, info: info, batch: BatchPress(started: started, found: hit.found), then: { nil }, verdict: record)
             return end(r)
         case .type(let text, let id):
-            guard let el = hits[id] else { return .stop("no element #\(id)", kind: "other") }
+            guard let el = hits[id]?.element else { return .stop("no element #\(id)", kind: "other") }
             let info = readPressInfo?(el) ?? axInfo(el)
             guard let role = info.role, Self.textRoles.contains(role) else { return .stop("#\(id) is not a text field", kind: "not_text") }
             let f = await focus(el, info: info, verdict: record)
@@ -443,7 +456,7 @@ final class ActionLadder {
     static let unknownIDAdvice = "Call find_on_screen again; ids last until the window moves or another window is chosen."
 
     func clickElement(id: Int) async -> ToolResult {
-        guard let el = hits[id] else { return .text("No element #\(id). \(Self.unknownIDAdvice)", isError: true) }
+        guard let el = hits[id]?.element else { return .text("No element #\(id). \(Self.unknownIDAdvice)", isError: true) }
         if let gone = refreshTarget() { return gone }
         return await pressElement(el)
     }
@@ -512,10 +525,10 @@ final class ActionLadder {
     }
 
     /// Rung A press with the irreversible guard and verification. `then` supplies the fall-through result (nil = try the next rung).
-    private func press(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo, then fallback: () -> ToolResult?,
+    private func press(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo, batch: BatchPress? = nil, then fallback: () -> ToolResult?,
                        verdict report: ((Verdict) -> Void)? = nil) async -> ToolResult? {
         if let reason = pressRefusal?(info) { return .text(reason, isError: true) }
-        let permission = await guardPress(el, info: info)
+        let permission = await guardPress(el, info: info, batch: batch)
         if let blocked = permission.blocked { return blocked }
         ghost?.highlight(rectCG: axFrame(el), label: info.label.isEmpty ? nil : String(info.label.prefix(40)))
         defer { ghost?.highlight(rectCG: nil, label: nil) }
@@ -798,8 +811,34 @@ final class ActionLadder {
         .text("Not pressed: the target window or control changed while waiting for approval. Inspect it again before requesting a new approval.", isError: true)
     }
 
-    private func guardPress(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo) async -> (blocked: ToolResult?, approval: PressApproval?) {
-        switch IrreversibleGuard.classifyPress(info, inSheet: isInSheet(el), declared: declaredIrreversible, warningNoteLabels: warningNoteLabels) {
+    /// What a do_steps press must still match: the window the batch started in and the control its id was given to.
+    private struct BatchPress {
+        let started: TargetWindow
+        let found: IrreversibleGuard.ElementInfo?
+    }
+
+    /// Nil when `info` still describes the control the find returned; otherwise what differs, as a kind for the log.
+    /// The value isn't compared: typing and ticking change it.
+    private static func changedSinceFound(_ info: IrreversibleGuard.ElementInfo, _ found: IrreversibleGuard.ElementInfo) -> String? {
+        if info.role == nil { return "gone" }
+        if info.role != found.role { return "role" }
+        return info.label == found.label ? nil : "name"
+    }
+
+    private func guardPress(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo, batch: BatchPress? = nil) async -> (blocked: ToolResult?, approval: PressApproval?) {
+        func classify(_ info: IrreversibleGuard.ElementInfo) -> IrreversibleGuard.Classification {
+            IrreversibleGuard.classifyPress(info, inSheet: isInSheet(el), declared: declaredIrreversible, warningNoteLabels: warningNoteLabels)
+        }
+        let now = classify(info)
+        // The page may have changed since the batch began, and the refresh below accepts a new title. So a control
+        // that is guarded, or was when it was found, must still be the one its id was given to (#409).
+        // Forbidden keeps its own refusal below.
+        if !now.isForbidden, let found = batch?.found, now.needsApproval || classify(found).needsApproval,
+           let check = Self.changedSinceFound(info, found) {
+            logBatch("bg: batch press refused check=\(check)")
+            return (.text("Not pressed: “\(found.label)” changed since find_on_screen returned it. Call find_on_screen again before pressing it.", isError: true), nil)
+        }
+        switch now {
         case .safe: return (nil, nil)
         case .forbidden(let why):
             onRefused?(TaskHandback.refusal(forbidden: why))
@@ -807,6 +846,14 @@ final class ActionLadder {
         case .confirm(let label):
             guard let requestApproval else {
                 return (.text("Not pressed: “\(label)” needs approval in the background task screen, which is unavailable in this session.", isError: true), nil)
+            }
+            // Earlier steps can have changed the title or moved the window; the approval is for the window as it is now.
+            // It must still be the same window. Any change after this refuses (approvalMismatch).
+            let bound = batch?.started ?? target
+            if let gone = refreshTarget() { return (gone, nil) }
+            if let check = windowMismatch(bound) {
+                logBatch("bg: \(batch == nil ? "press" : "batch press") refused check=\(check)")
+                return (.text("Not pressed: the target window changed since \(batch == nil ? "the click" : "the steps") began, before approval was requested. Inspect it again before pressing.", isError: true), nil)
             }
             let frame: CGRect
             if let approvalBindingOverride {
@@ -846,16 +893,24 @@ final class ActionLadder {
         }
     }
 
+    /// Nil while the target is still the same window of the same process, whatever its title and frame.
+    private func windowMismatch(_ bound: TargetWindow) -> String? {
+        guard target.pid == bound.pid else { return "pid" }
+        guard target.cgWindowID == bound.cgWindowID else { return "window_id" }
+        guard CFEqual(target.axWindow, bound.axWindow) else { return "ax_window" }
+        return nil
+    }
+
     /// Nil while the approval still holds; otherwise the first check that no longer does, as a kind for the log.
     /// The checks and their order are the same as before the kinds were named (one short-circuit chain).
     private func approvalMismatch(_ approval: PressApproval, element: AXUIElement) -> String? {
-        if let approvalBindingOverride { return approvalBindingOverride(element) ? nil : "binding" }
-        guard target.refresh() else { return "target_gone" }
+        guard refreshWindow(&target) else { return "target_gone" }
         guard target.pid == approval.pid else { return "pid" }
         guard target.cgWindowID == approval.windowID else { return "window_id" }
         guard CFEqual(target.axWindow, approval.window) else { return "ax_window" }
         guard target.title == approval.windowTitle else { return "title" }
         guard target.frameCG == approval.windowFrame else { return "window_frame" }
+        if let approvalBindingOverride { return approvalBindingOverride(element) ? nil : "binding" }
         guard axFrame(element) == approval.elementFrame else { return "element_frame" }
         guard axInfo(element) == approval.info else { return "element_info" }
         guard isInSheet(element) == approval.inSheet else { return "in_sheet" }

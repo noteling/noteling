@@ -203,6 +203,193 @@ struct DoStepsTests {
         #expect(f.logged == ["bg: do_steps n=3 ran=3 end=done"])
     }
 
+    // MARK: a guarded press is tied to the window as it is when approval is requested (#409)
+
+    /// `t` as a later refresh might report it.
+    private static func window(_ t: TargetWindow, title: String? = nil, frame: CGRect? = nil, pid: pid_t? = nil,
+                               windowID: CGWindowID? = nil, axWindow: AXUIElement? = nil) -> TargetWindow {
+        TargetWindow(pid: pid ?? t.pid, bundleID: t.bundleID, appName: t.appName, cgWindowID: windowID ?? t.cgWindowID,
+                     axApp: t.axApp, axWindow: axWindow ?? t.axWindow, toolkit: t.toolkit, backingScale: t.backingScale,
+                     scWindow: nil, frameCG: frame ?? t.frameCG, title: title ?? t.title)
+    }
+
+    /// Ids 1 ("Next") and 2 (`second`) from a real find call, so each id carries what the find read for it.
+    private func foundTwo(second: String = "Send") -> Fixture {
+        let f = Fixture(ids: 2)
+        f.labels = [1: "Next", 2: second]
+        let els = f.elements
+        f.ladder.matchOverride = { query, _ in [(els[query == "Next" ? 1 : 2]!, "Button “\(query)”")] }
+        _ = f.ladder.find(queries: ["Next", second])
+        f.logged = []
+        return f
+    }
+
+    @Test
+    func aTitleAndFrameChangedEarlierInTheBatchDoNotRefuseAGuardedPress() async {
+        let f = foundTwo()
+        f.ladder.refreshWindow = { [unowned f] t in
+            if !f.pressed.isEmpty { t = Self.window(t, title: "Edited", frame: CGRect(x: 5, y: 5, width: 640, height: 480)) }
+            return true
+        }
+
+        let result = await f.ladder.doSteps([["press": 1], ["press": 2]])
+
+        #expect(!result.isError, "\(f.text(result))")
+        #expect(f.pressed == [1, 2])
+        #expect(f.approvals == 1)
+        #expect(f.logged == ["bg: do_steps n=2 ran=2 end=done"])
+    }
+
+    @Test
+    func aTitleThatChangesWhileApprovalIsPendingStillRefuses() async {
+        let f = foundTwo()
+        var title = "Fixture"
+        f.ladder.refreshWindow = { t in t = Self.window(t, title: title); return true }
+        f.ladder.requestApproval = { _ in title = "Another page"; return .approved }
+
+        let result = await f.ladder.doSteps([["press": 1], ["press": 2]])
+
+        #expect(result.isError)
+        #expect(f.pressed == [1])
+        #expect(f.logged.contains { $0.hasPrefix("bg: approved press refused at=granted check=title ") }, "\(f.logged)")
+    }
+
+    @Test
+    func aTitleThatChangesBetweenTheGrantAndThePressStillRefuses() async {
+        let f = foundTwo()
+        var title = "Fixture"
+        var captures = 0
+        f.ladder.refreshWindow = { t in t = Self.window(t, title: title); return true }
+        f.ladder.capturePressState = { _ in      // call 2 is the guarded press's, after its grant
+            captures += 1
+            if captures == 2 { title = "Another page" }
+            return AXSnapshot()
+        }
+
+        let result = await f.ladder.doSteps([["press": 1], ["press": 2]])
+
+        #expect(result.isError)
+        #expect(f.pressed == [1])
+        #expect(f.logged.contains { $0.hasPrefix("bg: approved press refused at=press check=title ") }, "\(f.logged)")
+    }
+
+    @Test(arguments: ["pid", "window_id", "ax_window"])
+    func theProcessWindowIDAndAXWindowMustStayTheOnesTheBatchStartedWith(changed: String) async {
+        let f = foundTwo()
+        f.ladder.refreshWindow = { [unowned f] t in
+            guard !f.pressed.isEmpty else { return true }
+            switch changed {
+            case "pid": t = Self.window(t, pid: -23457)
+            case "window_id": t = Self.window(t, windowID: 7)
+            default: t = Self.window(t, axWindow: AXUIElementCreateApplication(-23457))
+            }
+            return true
+        }
+
+        let result = await f.ladder.doSteps([["press": 1], ["press": 2]])
+
+        #expect(result.isError)
+        #expect(f.pressed == [1])
+        #expect(f.logged.contains("bg: batch press refused check=\(changed)"), "\(f.logged)")
+        #expect(f.approvals == 0)
+        #expect(f.text(result).contains("changed since the steps began, before approval was requested"), "\(f.text(result))")
+    }
+
+    /// click_element shares the check but isn't a batch, so neither its reply nor its log line says it was.
+    @Test
+    func aWindowChangedDuringAGuardedClickElementIsRefusedAsAClick() async {
+        let f = foundTwo()
+        var refreshes = 0
+        f.ladder.refreshWindow = { t in      // call 1 is click_element's own; call 2 is just before approval
+            refreshes += 1
+            if refreshes == 2 { t = Self.window(t, windowID: 7) }
+            return true
+        }
+
+        let result = await f.ladder.clickElement(id: 2)
+
+        #expect(result.isError)
+        #expect(f.pressed.isEmpty)
+        #expect(f.approvals == 0)
+        #expect(f.logged == ["bg: press refused check=window_id"])
+        #expect(f.text(result).contains("changed since the click began, before approval was requested"), "\(f.text(result))")
+    }
+
+    @Test
+    func aWindowGoneBeforeAGuardedPressPressesNothing() async {
+        let f = foundTwo()
+        f.ladder.refreshWindow = { [unowned f] _ in f.pressed.isEmpty }
+
+        let result = await f.ladder.doSteps([["press": 1], ["press": 2]])
+
+        #expect(result.isError)
+        #expect(f.pressed == [1])
+        #expect(f.approvals == 0)       // nobody is asked about a window that is gone
+    }
+
+    // The title used to catch a page that changed under the batch; now the control itself has to be the one found.
+
+    enum PageChange: String, CaseIterable { case gone, role, name, nameNowHarmless }
+
+    @Test(arguments: PageChange.allCases)
+    func aGuardedControlThatIsNoLongerTheOneFoundIsRefusedBeforeAsking(change: PageChange) async {
+        let f = foundTwo()
+        f.ladder.verifyOverride = { [unowned f] _ in    // the page redraws as the first press lands
+            switch change {
+            case .gone: f.gone = [2]
+            case .role: f.roles[2] = "AXLink"
+            case .name: f.labels[2] = "Delete account"
+            case .nameNowHarmless: f.labels[2] = "Cancel"
+            }
+            return .confirmed("changed")
+        }
+
+        let result = await f.ladder.doSteps([["press": 1], ["press": 2]])
+
+        #expect(result.isError)
+        #expect(f.pressed == [1])
+        #expect(f.approvals == 0)
+        #expect(f.text(result).contains("find_on_screen"))
+        let check = change == .gone ? "gone" : change == .role ? "role" : "name"
+        #expect(f.logged == ["bg: batch press refused check=\(check)", "bg: do_steps n=2 ran=2 end=refused at=press"])
+    }
+
+    /// Typing and ticking change a control's value; it is still the control that was found.
+    @Test
+    func aGuardedControlWhoseValueChangedIsStillPressed() async {
+        let f = foundTwo(second: "Send me the newsletter")
+        f.ladder.verifyOverride = { [unowned f] _ in f.values[2] = "1"; return .confirmed("changed") }
+
+        let result = await f.ladder.doSteps([["press": 1], ["press": 2]])
+
+        #expect(!result.isError, "\(f.text(result))")
+        #expect(f.pressed == [1, 2])
+        #expect(f.approvals == 1)
+    }
+
+    @Test
+    func aHarmlessControlThatBecameGuardedIsRefused() async {
+        let f = foundTwo(second: "Details")
+        f.ladder.verifyOverride = { [unowned f] _ in f.labels[2] = "Send"; return .confirmed("changed") }
+
+        let result = await f.ladder.doSteps([["press": 1], ["press": 2]])
+
+        #expect(result.isError)
+        #expect(f.pressed == [1])
+        #expect(f.approvals == 0)
+    }
+
+    @Test
+    func aHarmlessControlRenamedDuringTheBatchIsStillPressed() async {
+        let f = foundTwo(second: "Show more")
+        f.ladder.verifyOverride = { [unowned f] _ in f.labels[2] = "Show less"; return .confirmed("changed") }
+
+        let result = await f.ladder.doSteps([["press": 1], ["press": 2]])
+
+        #expect(!result.isError, "\(f.text(result))")
+        #expect(f.pressed == [1, 2])
+    }
+
     // A key that changes nothing is often harmless (End with the caret already at the end): note it and go on.
     // A press or a typing that changes nothing is a real failure and still stops (#381).
 
@@ -662,6 +849,7 @@ struct DoStepsTests {
         var verdicts: [Verdict] = []
         var labels: [Int: String] = [:]
         var roles: [Int: String] = [:]
+        var values: [Int: String] = [:]
         var approvals = 0
         var approvalAnswer: BackgroundActionApproval.Decision = .approved
         var refusals: [String] = []
@@ -671,6 +859,9 @@ struct DoStepsTests {
         var stopAfterPresses: Int?
         var posted: [String] = []
         var focusedID: Int?
+        /// Ids whose control has left the page: every attribute reads as missing.
+        var gone: Set<Int> = []
+        private(set) var elements: [Int: AXUIElement] = [:]
         var logged: [String] = []
         private var stopped = false
         private var verifyCalls = 0
@@ -685,13 +876,15 @@ struct DoStepsTests {
             var map: [Int: AXUIElement] = [:]
             for id in 0..<ids { map[id + 1] = AXUIElementCreateApplication(pid_t(-30000 - id - 1)) }
             ladder.setHitsForTesting(map)
+            elements = map
             // AXUIElementGetPid doesn't answer for these fake elements; match the planted handle instead.
             func idOf(_ el: AXUIElement) -> Int {
                 map.first(where: { CFEqual($0.value, el) })?.key ?? -1
             }
             ladder.readPressInfo = { [unowned self] el in
                 let id = idOf(el)
-                return IrreversibleGuard.ElementInfo(role: roles[id] ?? "AXButton", title: labels[id] ?? "Item \(id)")
+                if gone.contains(id) { return IrreversibleGuard.ElementInfo() }
+                return IrreversibleGuard.ElementInfo(role: roles[id] ?? "AXButton", title: labels[id] ?? "Item \(id)", value: values[id])
             }
             ladder.capturePressState = { _ in AXSnapshot() }
             ladder.performPress = { [unowned self] el in
