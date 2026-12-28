@@ -241,8 +241,10 @@ final class ComputerController {
         let focus = readForegroundFocus()
         let declared = ladder?.declaredIrreversible ?? declaredIrreversible
         let warned = ladder?.warningNoteLabels ?? warningNoteLabels
-        let why = name == "type"
-            ? IrreversibleGuard.foregroundTypeRefusal(text, focus: focus, asksFirst: asksFirst, declared: declared, warningNoteLabels: warned)
+        let typed = name == "type" || Self.typesAsCharacter(text)   // `press` types a literal " " or "\n" sent as a key
+        let why = typed
+            ? IrreversibleGuard.foregroundTypeRefusal(text, focus: focus, single: single, asksFirst: asksFirst,
+                                                      declared: declared, warningNoteLabels: warned)
             : IrreversibleGuard.foregroundKeyRefusal(text, focus: focus, single: single, asksFirst: asksFirst,
                                                      declared: declared, warningNoteLabels: warned)
         guard let why else { return nil }
@@ -1256,8 +1258,7 @@ final class ComputerController {
     @discardableResult
     private func press(_ combo: String) -> Bool {
         guard let (code, flags) = Self.parseCombo(combo) else {
-            // Single printable character with no code: type it.
-            if combo.count == 1 { var u = Array(combo.utf16); let d = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true); d?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u); post(d); let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false); up?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u); post(up); return true }
+            if Self.typesAsCharacter(combo) { var u = Array(combo.utf16); let d = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true); d?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u); post(d); let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false); up?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u); post(up); return true }
             return false
         }
         post(key(code, down: true, flags: flags))
@@ -1323,6 +1324,9 @@ final class ComputerController {
                               kVK_ANSI_K, kVK_ANSI_L, kVK_ANSI_M, kVK_ANSI_N, kVK_ANSI_O, kVK_ANSI_P, kVK_ANSI_Q, kVK_ANSI_R, kVK_ANSI_S, kVK_ANSI_T,
                               kVK_ANSI_U, kVK_ANSI_V, kVK_ANSI_W, kVK_ANSI_X, kVK_ANSI_Y, kVK_ANSI_Z]
     static let digitCodes = [kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
+
+    /// Whether `press` types this as text: one character that has no key code.
+    static func typesAsCharacter(_ combo: String) -> Bool { combo.count == 1 && parseCombo(combo) == nil }
 
     /// "cmd+s", "ctrl+shift+Tab", "Return", "alt+F4" → key code + flags. Modifier-only combos are rejected.
     static func parseCombo(_ combo: String) -> (CGKeyCode, CGEventFlags)? {

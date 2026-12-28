@@ -293,14 +293,15 @@ enum IrreversibleGuard {
 
     /// Pure. Why typed text is refused on the mouse loan, or nil. Posted keys turn each newline into Return, so a
     /// newline that can send a filled composer is refused, and so is any typing into a password field. A space or
-    /// newline typed while a control has focus presses it, so it follows the key rule (#427).
-    static func foregroundTypeRefusal(_ text: String, focus: ForegroundFocus, asksFirst: Bool = true,
+    /// newline typed while a control has focus presses it, so it follows the key rule (#427). `single` is false when
+    /// the text is a repeated key.
+    static func foregroundTypeRefusal(_ text: String, focus: ForegroundFocus, single: Bool = true, asksFirst: Bool = true,
                                       declared: [String] = [], warningNoteLabels: [String] = []) -> String? {
         guard let (el, inSheet) = resolved(focus) else { return nil }
         if case .forbidden(let why) = classifyTypedReturn(text, into: el, inSheetOrDialog: inSheet) { return why }
         let presses = text.filter { $0 == " " || $0.isNewline }.count
         guard presses > 0 else { return nil }
-        return focusedPressRefusal(focus, single: presses == 1, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
+        return focusedPressRefusal(focus, single: single && presses == 1, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
     }
 
     // MARK: Clicks while the human lends the mouse (#357)
