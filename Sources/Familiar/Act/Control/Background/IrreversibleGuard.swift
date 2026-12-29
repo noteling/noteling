@@ -152,9 +152,11 @@ enum IrreversibleGuard {
         return .safe
     }
 
-    /// Pure. isSecure → forbidden("a password field"); else safe.
+    static let passwordReason = "a password field"
+
+    /// Pure. isSecure → forbidden with `passwordReason`; else safe.
     static func classifyType(into el: ElementInfo) -> Classification {
-        el.isSecure ? .forbidden("a password field") : .safe
+        el.isSecure ? .forbidden(passwordReason) : .safe
     }
 
     // MARK: Return in a composer (#333, Quill ruling A + amendments 1-6)

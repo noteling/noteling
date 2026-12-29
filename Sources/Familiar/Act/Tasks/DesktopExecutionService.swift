@@ -17,6 +17,8 @@ final class DesktopExecutionService {
         var window: CGWindowID? = nil
         /// What the model reported it leaves undone (#428).
         var left: TaskEnding? = nil
+        /// The card's line when it was finished by another route after a refusal (#428).
+        var otherWay: String? = nil
     }
 
     let peek: PeekFeed
@@ -108,7 +110,7 @@ final class DesktopExecutionService {
     func finish(id: UUID) -> Receipt? {
         guard owner == id else { return nil }
         let receipt = control.summary.map { Receipt(steps: $0.steps, appName: $0.appName, stopped: control.stopped, refusedBy: control.refusedBy,
-                                                         window: control.ladder?.target.cgWindowID, left: control.ending) }
+                                                         window: control.ladder?.target.cgWindowID, left: control.ending, otherWay: control.otherWay) }
             // Given up before it had a window to work in: the report still counts.
             ?? control.ending.map { Receipt(steps: 0, appName: "", stopped: control.stopped, refusedBy: control.refusedBy, left: $0) }
         control.end()

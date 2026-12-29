@@ -911,7 +911,7 @@ struct DoStepsTests {
                 return approvalAnswer
             }
             ladder.approvalBindingOverride = { _ in true }
-            ladder.onRefused = { [unowned self] in refusals.append($0) }
+            ladder.onRefused = { [unowned self] in refusals.append($0.line) }
             ladder.makeMainForTyping = { _ in true }
             ladder.captureTypingState = { _ in AXSnapshot() }
             ladder.postTypedText = { [unowned self] _, text, _ in posted.append(text) }

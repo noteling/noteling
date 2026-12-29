@@ -43,8 +43,8 @@ enum ExecutionTools {
             guard let name = definition["name"] as? String else { continue }
             routes.append(ToolRoute(match: .tool(name: name), definition: definition) { _, input, _ in
                 if background, let control {
-                    if name == "look_at_screen" { return await control.lookAtTargetScreen() }
-                    if name == "read_screen" { return control.readTargetScreen() }
+                    if name == "look_at_screen" { return await control.tool(name) { await control.lookAtTargetScreen() } }
+                    if name == "read_screen" { return await control.tool(name) { control.readTargetScreen() } }
                 }
                 if name == "look_at_screen" { return await lookAtScreen() }
                 if name == "read_screen" {

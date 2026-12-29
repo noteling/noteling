@@ -245,7 +245,7 @@ struct WebMenuItemTests {
             ladder.verifyOverride = { _ in .confirmed("changed") }
             ladder.clearOverride = { true }
             ladder.finalLook = { .text("look") }
-            ladder.onRefused = { [unowned self] in refusals.append($0) }
+            ladder.onRefused = { [unowned self] in refusals.append($0.line) }
             ladder.logBatch = { [unowned self] in logged.append($0) }
         }
     }

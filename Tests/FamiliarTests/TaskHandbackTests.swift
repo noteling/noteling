@@ -52,17 +52,17 @@ struct TaskHandbackTests {
     @Test func theControllerKeepsTheFirstRefusalUntilTheNextRequest() {
         let control = ComputerController()
         #expect(control.refusedBy == nil)
-        control.noteRefusal("You said no to “Send”, so it wasn't pressed.")
-        control.noteRefusal("Later one")
+        control.noteRefusal(TaskRefusal(line: "You said no to “Send”, so it wasn't pressed.", byPerson: true))
+        control.noteRefusal(TaskRefusal(line: "Later one", byPerson: true))
         #expect(control.refusedBy == "You said no to “Send”, so it wasn't pressed.")
         control.reset()
         #expect(control.refusedBy == nil)
     }
 
     @Test func refusalLinesAreInThePersonsWords() {
-        #expect(TaskHandback.refusal(declined: "Send") == "You said no to “Send”, so it wasn't done.")
-        #expect(TaskHandback.refusal(forbidden: "window controls (AXCloseButton)") == "It stopped at something Noteling never does on its own: window controls.")
-        #expect(TaskHandback.refusal(forbidden: "cmd+q quits the app") == "It stopped at something Noteling never does on its own: cmd+q quits the app.")
+        #expect(TaskHandback.refusal(declined: "Send").line == "You said no to “Send”, so it wasn't done.")
+        #expect(TaskHandback.refusal(forbidden: "window controls (AXCloseButton)").line == "It stopped at something Noteling never does on its own: window controls.")
+        #expect(TaskHandback.refusal(forbidden: "cmd+q quits the app").line == "It stopped at something Noteling never does on its own: cmd+q quits the app.")
         #expect(TaskHandback.plainStep("left_click") == "A click")
         #expect(TaskHandback.plainStep("type") == "Typing")
         #expect(TaskHandback.plainStep("some_new_tool") == "A step")
