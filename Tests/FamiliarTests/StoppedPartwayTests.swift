@@ -166,7 +166,7 @@ struct StoppedPartwayTests {
         #expect(record.outcome == .failed)
         #expect(record.handback?.canKeepGoing == false)
         #expect(record.handback?.stoppedAt == f.control.refusedBy)
-        #expect(String(describing: record.handback).contains("I couldn't find Search by Id."))
+        #expect(record.handback?.also == "I couldn't find Search by Id.")
         #expect(String(describing: record.handback).contains("Open the search menu."))
     }
 
