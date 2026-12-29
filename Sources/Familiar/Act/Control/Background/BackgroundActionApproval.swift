@@ -4,7 +4,8 @@ import Foundation
 /// answer a later request, including a later request for the same control label.
 @MainActor
 final class BackgroundActionApproval {
-    enum Decision: Equatable { case approved, denied, timedOut, cancelled, unavailable }
+    /// `notAsked`: go ahead because the person turned asking first off. It isn't their approval, so nothing may say it is.
+    enum Decision: Equatable { case approved, notAsked, denied, timedOut, cancelled, unavailable }
 
     private struct Pending {
         let id: UUID
@@ -73,6 +74,7 @@ final class BackgroundActionApproval {
                 feed.phase = decision == .cancelled ? .stopped : .working
                 switch decision {
                 case .approved: feed.caption = pending.message == nil ? "Checking the approved control" : "Checking the approved draft"
+                case .notAsked: break   // only for a request that is never made
                 case .denied: feed.caption = "Approval declined"
                 case .timedOut: feed.caption = "Approval timed out"
                 case .cancelled: feed.caption = "Stopped"

@@ -93,6 +93,7 @@ mouse, and it uses the company's own notes and scripts for the tool you are in.
    mouse or pressing Esc stops it). **Smooth by default** (`backgroundAsksFirst` off, Settings → "Ask before sending,
    deleting or paying in the background"): the background lane finishes the job without stopping for a yes. Guarded
    presses and `send_message` go ahead (the draft and recipient are still checked) and the caption says what was pressed;
+   the model is told that nobody was asked, so it doesn't say the person approved it;
    `ask_for_the_mouse` is granted on its own once the person's hands have been
    still for 1.5 s (`ComputerController.waitForPause`, up to 20 s, then it asks); the prompt's control and background
    rules swap their ask-first lines for "finish what they asked, never beyond it" (`Prompt.control(smooth:)`,
