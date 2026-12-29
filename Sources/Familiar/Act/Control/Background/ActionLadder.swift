@@ -82,6 +82,8 @@ final class ActionLadder {
     var postMessageReturn: (pid_t) -> Void = { PidEvents.press(pid: $0, code: 36, flags: []) }
     /// The key rung's one posted key (tests count presses instead of posting them).
     var postKey: (pid_t, CGKeyCode, CGEventFlags) -> Void = { PidEvents.press(pid: $0, code: $1, flags: $2) }
+    /// The key rung's held key (tests record it instead of posting it).
+    var postHeldKey: (pid_t, CGKeyCode, CGEventFlags, Double) async -> Void = { await PidEvents.holdKey(pid: $0, code: $1, flags: $2, seconds: $3) }
     // do_steps seams (tests): a scripted verdict instead of reading the app, a scripted answer from the yield, and the
     // one look at the end of a batch.
     var verifyOverride: ((ActionVerifier.Expectation) async -> Verdict)?
@@ -446,7 +448,7 @@ final class ActionLadder {
             let r = await type(text, verdict: record)
             return end(r)
         case .key(let combo):
-            let r = await key(combo, times: 1, hold: nil, verdict: record)
+            let r = await key(combo, times: 1, hold: nil, batch: BatchPress(started: started, found: nil), verdict: record)
             // A key often has nothing to change (End with the caret already at the end): say so and go on.
             if case .noEffect? = verdict, !isStopped(), !Task.isCancelled { return .carriedOn("key \(combo) changed nothing, carried on") }
             return end(r)
@@ -553,21 +555,24 @@ final class ActionLadder {
         let v = await verify(before: before, element: el, cropAroundCG: point, expecting: .anyChange)
         Log.info("bg: rung=ax.press “\(info.label.prefix(40))” \(v)")
         report?(v)
-        if permission.approval != nil {
-            let approved = "The user approved pressing this exact control, “\(info.label)”, once in the background task screen. That approval was consumed by this press."
-            switch v {
-            case .confirmed(let evidence):
-                return .text("\(approved) OK — pressed once and verified a change: \(evidence).")
-            case .unverifiable(let why):
-                return .text("\(approved) One approved press was attempted, but its outcome is not fully verified (\(why)). Inspect the window to check the result; do not press again using this approval.")
-            case .noEffect:
-                return .text("\(approved) One approved press was attempted, but no change was detected. Inspect the window before deciding what to do next; do not press again using this approval.")
-            }
-        }
+        if permission.approval != nil { return Self.approvedPressResult(info.label, v) }
         switch v {
         case .confirmed: return .text("OK — pressed “\(info.label)”")
         case .unverifiable(let why): return .text("OK — pressed “\(info.label)”; no change seen yet (\(why)). Screenshot to check.")
         case .noEffect: return fallback()
+        }
+    }
+
+    /// What the model reads after the one press an approval allowed, by AXPress or by a key (#427).
+    private static func approvedPressResult(_ label: String, _ v: Verdict) -> ToolResult {
+        let approved = "The user approved pressing this exact control, “\(label)”, once in the background task screen. That approval was consumed by this press."
+        switch v {
+        case .confirmed(let evidence):
+            return .text("\(approved) OK — pressed once and verified a change: \(evidence).")
+        case .unverifiable(let why):
+            return .text("\(approved) One approved press was attempted, but its outcome is not fully verified (\(why)). Inspect the window to check the result; do not press again using this approval.")
+        case .noEffect:
+            return .text("\(approved) One approved press was attempted, but no change was detected. Inspect the window before deciding what to do next; do not press again using this approval.")
         }
     }
 
@@ -707,7 +712,42 @@ final class ActionLadder {
         return .text("Return was pressed once for the approved draft. Delivery is not yet verified; inspect the conversation and do not automatically repeat the send.")
     }
 
-    private func key(_ combo: String, times: Int, hold: Double?, verdict report: ((Verdict) -> Void)? = nil) async -> ToolResult {
+    /// #427: the control Space or Return would press now, in whichever window of the app has focus. Nil for any other
+    /// key, for a text field or a page, and when focus can't be read.
+    private func focusedPress(_ combo: String) -> TypingFocus? {
+        guard IrreversibleGuard.isPressingKey(combo), let focus = typingFocus(), IrreversibleGuard.pressedByKeys(focus.info) else { return nil }
+        return focus
+    }
+
+    /// #427: the decision a direct press of the focused control gets, asked for here when it needs asking.
+    private func guardFocusedPress(_ focus: TypingFocus, single: Bool, batch: BatchPress?) async -> (blocked: ToolResult?, approval: PressApproval?) {
+        if let reason = pressRefusal?(focus.info) { return (.text(reason, isError: true), nil) }
+        if case .confirm(let label) = classify(focus.info, focus.element) {
+            guard single else {
+                return (.text("Not pressed: “\(label)” is only ever pressed by one single key, not a held or repeated one.", isError: true), nil)
+            }
+            guard focus.belongsToTarget else {
+                return (.text("Not pressed: “\(label)” has focus in another window of \(target.appName), so the key would press it there.", isError: true), nil)
+            }
+        }
+        return await guardPress(focus.element, info: focus.info, batch: batch, byKey: true)
+    }
+
+    /// #427: the last look before each key, with no suspension between it and the key: the approved control must still
+    /// be the one with focus, and without an approval focus must not have moved to a control that needs one.
+    private func lateKeyRefusal(_ combo: String, approved: (approval: PressApproval, element: AXUIElement)?) -> ToolResult? {
+        if let approved {
+            guard let check = approvalMismatch(approved.approval, element: approved.element) else { return nil }
+            logApprovedRefusal(approved.approval, at: "key", check: check)
+            return staleApproval
+        }
+        guard let focus = focusedPress(combo) else { return nil }
+        if let reason = pressRefusal?(focus.info) { return .text(reason, isError: true) }
+        if case .safe = classify(focus.info, focus.element) { return nil }
+        return .text("Not pressed: focus moved to “\(focus.info.label)” before the key. Look at the window again before pressing it.", isError: true)
+    }
+
+    private func key(_ combo: String, times: Int, hold: Double?, batch: BatchPress? = nil, verdict report: ((Verdict) -> Void)? = nil) async -> ToolResult {
         if case .forbidden(let why) = IrreversibleGuard.classifyKey(combo) {
             onRefused?(TaskHandback.refusal(forbidden: why))
             return .text("Not done: \(why). Noteling never does that in the background.", isError: true)
@@ -729,19 +769,39 @@ final class ActionLadder {
         guard await clear() else { return busyResult }
         // Making the window main and waiting for the person can move focus or fill the box: look again.
         if let refused = composerReturnRefusal(combo) { return refused }
-        let field = focus?.element ?? focusedElement()
+        // #427: Space or Return presses the control that has focus, so it gets the decision a direct press gets.
+        var approved: (approval: PressApproval, element: AXUIElement)?
+        if let pressed = focusedPress(combo) {
+            let permission = await guardFocusedPress(pressed, single: hold == nil && times == 1, batch: batch)
+            if let blocked = permission.blocked { return blocked }
+            if let approval = permission.approval {
+                approved = (approval, pressed.element)
+                // The answer may have taken a while and is itself a click: make the window ready for the key again.
+                guard makeMainForTyping(target) else { return .text("Not done: I couldn't make the window take keys (it isn't the app's main window).") }
+                guard await clear() else { return busyResult }
+            }
+        }
+        let field = approved?.element ?? focus?.element ?? focusedElement()
         let before = await typingSnapshot(field)
+        if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
+        if let refused = lateKeyRefusal(combo, approved: approved) { return refused }
         if let hold {
-            await PidEvents.holdKey(pid: target.pid, code: code, flags: flags, seconds: hold)
+            await postHeldKey(target.pid, code, flags, hold)
         } else {
-            for _ in 0..<times {
+            for i in 0..<times {
                 if isStopped() { return .text("Stopped.", isError: true) }
+                if i > 0, let refused = lateKeyRefusal(combo, approved: nil) { return refused }   // focus may have moved
                 postKey(target.pid, code, flags)
                 await sleep(0.05)
             }
         }
         let v = await verify(before: before, element: field, cropAroundCG: nil, expecting: .anyChange)
         Log.info("bg: rung=pid.key \(combo) \(v)")
+        if let approved {
+            // A batch carries on after a key that changed nothing; after a guarded press it must stop and look.
+            if case .noEffect(let why) = v { report?(.unverifiable(why)) } else { report?(v) }
+            return Self.approvedPressResult(approved.approval.info.label, v)
+        }
         report?(v)
         if case .confirmed = v { return .text("OK") }
         return .text("OK — pressed \(combo); no visible change (that can be normal for this key). Screenshot to check.")
@@ -796,6 +856,8 @@ final class ActionLadder {
         let elementFrame: CGRect
         let info: IrreversibleGuard.ElementInfo
         let inSheet: Bool
+        /// The control is pressed by a key, so it must also keep focus (#427).
+        var byKey = false
         /// When the human's answer came (uptime ns), for the refusal log only.
         var grantedAt: UInt64 = 0
     }
@@ -825,15 +887,17 @@ final class ActionLadder {
         return info.label == found.label ? nil : "name"
     }
 
-    private func guardPress(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo, batch: BatchPress? = nil) async -> (blocked: ToolResult?, approval: PressApproval?) {
-        func classify(_ info: IrreversibleGuard.ElementInfo) -> IrreversibleGuard.Classification {
-            IrreversibleGuard.classifyPress(info, inSheet: isInSheet(el), declared: declaredIrreversible, warningNoteLabels: warningNoteLabels)
-        }
-        let now = classify(info)
+    private func classify(_ info: IrreversibleGuard.ElementInfo, _ el: AXUIElement) -> IrreversibleGuard.Classification {
+        IrreversibleGuard.classifyPress(info, inSheet: isInSheet(el), declared: declaredIrreversible, warningNoteLabels: warningNoteLabels)
+    }
+
+    private func guardPress(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo, batch: BatchPress? = nil,
+                            byKey: Bool = false) async -> (blocked: ToolResult?, approval: PressApproval?) {
+        let now = classify(info, el)
         // The page may have changed since the batch began, and the refresh below accepts a new title. So a control
         // that is guarded, or was when it was found, must still be the one its id was given to (#409).
         // Forbidden keeps its own refusal below.
-        if !now.isForbidden, let found = batch?.found, now.needsApproval || classify(found).needsApproval,
+        if !now.isForbidden, let found = batch?.found, now.needsApproval || classify(found, el).needsApproval,
            let check = Self.changedSinceFound(info, found) {
             logBatch("bg: batch press refused check=\(check)")
             return (.text("Not pressed: “\(found.label)” changed since find_on_screen returned it. Call find_on_screen again before pressing it.", isError: true), nil)
@@ -860,14 +924,14 @@ final class ActionLadder {
                 guard approvalBindingOverride(el) else { return (staleApproval, nil) }
                 frame = axFrame(el) ?? .zero
             } else {
-                guard let f = axFrame(el), elementBelongsToTarget(el), axActions(el).contains(kAXPressAction) else {
+                guard let f = axFrame(el), elementBelongsToTarget(el), byKey || axActions(el).contains(kAXPressAction) else {
                     return (staleApproval, nil)
                 }
                 frame = f
             }
             var approval = PressApproval(pid: target.pid, windowID: target.cgWindowID, window: target.axWindow,
                                          windowTitle: target.title, windowFrame: target.frameCG, elementFrame: frame,
-                                         info: info, inSheet: isInSheet(el))
+                                         info: info, inSheet: isInSheet(el), byKey: byKey)
             let decision = await requestApproval(label)
             guard !isStopped(), !Task.isCancelled else {
                 return (.text("Stopped before pressing “\(label)”.", isError: true), nil)
@@ -910,12 +974,15 @@ final class ActionLadder {
         guard CFEqual(target.axWindow, approval.window) else { return "ax_window" }
         guard target.title == approval.windowTitle else { return "title" }
         guard target.frameCG == approval.windowFrame else { return "window_frame" }
+        if approval.byKey {
+            guard let focus = typingFocus(), CFEqual(focus.element, element) else { return "focus" }
+        }
         if let approvalBindingOverride { return approvalBindingOverride(element) ? nil : "binding" }
         guard axFrame(element) == approval.elementFrame else { return "element_frame" }
         guard axInfo(element) == approval.info else { return "element_info" }
         guard isInSheet(element) == approval.inSheet else { return "in_sheet" }
         guard elementBelongsToTarget(element) else { return "detached" }
-        guard axActions(element).contains(kAXPressAction) else { return "no_press_action" }
+        guard approval.byKey || axActions(element).contains(kAXPressAction) else { return "no_press_action" }
         var enabled: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabled) == .success,
            let enabled = enabled as? NSNumber, !enabled.boolValue { return "disabled" }
