@@ -343,7 +343,7 @@ final class WatchRecorder {
     /// A glimpse of a clicked control's value, or nothing when it could be a secret or a document: secure fields,
     /// anything named like a password/token, text areas and web areas (their value is the content), and terminals.
     static func safeValue(_ el: AXElementInfo, bundle: String?) -> String? {
-        if el.subrole == "AXSecureTextField" { return nil }
+        if el.isSecure { return nil }
         if el.role == "AXTextArea" || el.role == "AXWebArea" || el.role == "AXScrollArea" { return nil }
         if looksSecret(el.title) || looksSecret(el.description) || looksSecret(el.placeholder) { return nil }
         if let bundle, terminalBundles.contains(bundle) { return nil }
@@ -756,7 +756,7 @@ final class WatchRecorder {
     static func field(bundle: String, role: String, subrole: String?, title: String?, description: String?,
                       placeholder: String?, parentTitle: String?) -> Field {
         if terminalBundles.contains(bundle) { return .hidden(why: "terminal") }
-        if subrole == kAXSecureTextFieldSubrole || subrole == "AXSecureTextField" { return .hidden(why: "password field") }
+        if AX.isPasswordField(role: role, subrole: subrole) { return .hidden(why: "password field") }
         let name = [title, description, placeholder].compactMap { $0 }.first { !$0.isEmpty } ?? parentTitle
         if looksSecret(title) || looksSecret(description) || looksSecret(placeholder) || looksSecret(name) {
             return .hidden(why: "password field")

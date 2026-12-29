@@ -75,7 +75,7 @@ enum ScreenText {
                 let title = AX.string(el, kAXTitleAttribute) ?? ""
                 let desc = AX.string(el, kAXDescriptionAttribute) ?? ""
                 var value = AX.string(el, kAXValueAttribute) ?? ""
-                if !value.isEmpty, !safeValue(value, subrole: AX.string(el, kAXSubroleAttribute), names: [title, desc, AX.string(el, kAXPlaceholderValueAttribute) ?? ""]) {
+                if !value.isEmpty, !safeValue(value, role: AX.string(el, kAXRoleAttribute), subrole: AX.string(el, kAXSubroleAttribute), names: [title, desc, AX.string(el, kAXPlaceholderValueAttribute) ?? ""]) {
                     value = "(hidden)"
                 }
                 let text = [title, desc, value].filter { !$0.isEmpty }.joined(separator: " | ")
@@ -94,7 +94,7 @@ enum ScreenText {
 
     /// Whether an element's value may be read out: not a password field's, one named like a secret, or a value that
     /// looks like a key or a card number.
-    static func safeValue(_ value: String, subrole: String?, names: [String]) -> Bool {
-        subrole != "AXSecureTextField" && !names.contains(where: { SecretWords.looksSecret($0) }) && !PageWalk.looksLikeSecretValue(value)
+    static func safeValue(_ value: String, role: String? = nil, subrole: String?, names: [String]) -> Bool {
+        !AX.isPasswordField(role: role, subrole: subrole) && !names.contains(where: { SecretWords.looksSecret($0) }) && !PageWalk.looksLikeSecretValue(value)
     }
 }

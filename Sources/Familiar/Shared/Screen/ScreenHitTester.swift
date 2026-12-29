@@ -28,7 +28,7 @@ struct AXElementInfo {
         if role == "AXStaticText" { return PageWalk.nameOfText(value) }
         return [title, description, placeholder].compactMap { $0 }.first { !$0.isEmpty }
     }
-    var isSecure: Bool { subrole == "AXSecureTextField" || role == "AXSecureTextField" }
+    var isSecure: Bool { AX.isPasswordField(role: role, subrole: subrole) }
 
     /// Of a page's class names for a control, the ones a page gives by hand rather than generates (`css-1x2y3z`,
     /// `sc-AbCdE`, `jsx-123`), at most six; nil when none.

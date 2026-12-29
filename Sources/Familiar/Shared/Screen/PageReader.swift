@@ -333,7 +333,7 @@ enum PageWalk {
         let domID = node.string("AXDOMIdentifier").flatMap { $0.isEmpty ? nil : $0 }
         // A field is secret by its kind, its name, its placeholder, the page's id for it, or, for one named only by
         // the text beside it, that text.
-        let secret = subrole == "AXSecureTextField" || SecretWords.looksSecret(label) || SecretWords.looksSecret(placeholder)
+        let secret = AX.isPasswordField(role: role, subrole: subrole) || SecretWords.looksSecret(label) || SecretWords.looksSecret(placeholder)
             || SecretWords.looksSecret(domID.map(words)) || (editable.contains(role) && label == nil && SecretWords.looksSecret(hint))
         var value = role == "AXHeading" || secret ? nil : clip(node.string(kAXValueAttribute), 200)
         if let shown = value, looksLikeSecretValue(shown) { value = nil }
@@ -593,7 +593,7 @@ enum PageReader {
     /// The text selected in the focused element, unless that element could hold a secret or the text looks like one.
     private static func selectedText(_ axApp: AXUIElement) -> String? {
         guard let focused = AX.element(axApp, kAXFocusedUIElementAttribute),
-              AX.string(focused, kAXSubroleAttribute) != "AXSecureTextField",
+              !AX.isPasswordField(focused),
               ![kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute].contains(where: { SecretWords.looksSecret(AX.string(focused, $0)) }),
               let text = AX.string(focused, kAXSelectedTextAttribute)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty, !PageWalk.looksLikeSecretValue(text) else { return nil }

@@ -448,7 +448,7 @@ extension HeadlessClick {
     /// looks like a secret. Also what `--named-approval` must equal, so a withheld name can't be approved.
     static func shownName(_ e: PageElement) -> String? {
         guard let label = e.label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty,
-              e.subrole != "AXSecureTextField", e.kind != "password field",
+              !AX.isPasswordField(role: e.role, subrole: e.subrole), e.kind != "password field",
               !SecretWords.looksSecret(label), !PageWalk.looksLikeSecretValue(label) else { return nil }
         return String(label.prefix(80))
     }

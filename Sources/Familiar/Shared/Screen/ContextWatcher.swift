@@ -29,6 +29,16 @@ struct ScreenContext {
 }
 
 enum AX {
+    /// Whether an element with this role and subrole is a password field. macOS says so in the subrole, on an ordinary
+    /// AXTextField; the role is asked too in case an app puts it there. Every check for one goes through here.
+    static func isPasswordField(role: String?, subrole: String?) -> Bool {
+        role == kAXSecureTextFieldSubrole || subrole == kAXSecureTextFieldSubrole
+    }
+
+    static func isPasswordField(_ el: AXUIElement) -> Bool {
+        isPasswordField(role: string(el, kAXRoleAttribute), subrole: string(el, kAXSubroleAttribute))
+    }
+
     static func string(_ el: AXUIElement, _ attr: String) -> String? {
         var v: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success, let v else { return nil }

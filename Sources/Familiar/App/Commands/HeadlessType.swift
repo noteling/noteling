@@ -39,7 +39,7 @@ extension HeadlessClick {
     /// What `classifyType` is told: a password field by subrole or kind, or a field named like a secret (the same
     /// names whose values the page read already withholds).
     static func isSecureField(_ e: PageElement) -> Bool {
-        e.subrole == "AXSecureTextField" || e.kind == "password field" || SecretWords.looksSecret(e.label)
+        AX.isPasswordField(role: e.role, subrole: e.subrole) || e.kind == "password field" || SecretWords.looksSecret(e.label)
     }
 
     static func typeGuard(_ e: PageElement) -> IrreversibleGuard.Classification {
@@ -304,7 +304,7 @@ enum LiveType {
         guard let i = chain.prefix(LivePress.climb).firstIndex(where: { $0.role.map(PageWalk.editable.contains) == true })
         else { return nil }
         let el = chain[i]
-        guard el.role == hit.role, el.subrole != "AXSecureTextField", el.enabled != false, el.settable else { return nil }
+        guard el.role == hit.role, !AX.isPasswordField(role: el.role, subrole: el.subrole), el.enabled != false, el.settable else { return nil }
         let label = [el.title, el.description, el.placeholder]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
         guard NoteAnchor.norm(label) == NoteAnchor.norm(hit.label) else { return nil }
@@ -392,7 +392,7 @@ enum LiveType {
             },
             focused: {
                 guard let now = AX.element(axApp, kAXFocusedUIElementAttribute), CFEqual(now, target) else { return false }
-                return AX.string(target, kAXSubroleAttribute) != "AXSecureTextField"
+                return !AX.isPasswordField(target)
             },
             submit: { postReturn(to: pid) })
     }
