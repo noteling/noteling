@@ -5,7 +5,8 @@ enum CommandHelp {
     /// The text to print, or nil when these arguments (without the program) don't ask for it. Asked for as the first
     /// argument, or as the one after a command: `--type --help`. Anywhere else it can be a value, such as text to type.
     static func answer(_ args: [String]) -> String? {
-        nil
+        let asksForHelp: (String?) -> Bool = { $0 == "--help" || $0 == "-h" }
+        return asksForHelp(args.first) || args.count == 2 && asksForHelp(args.last) ? text : nil
     }
 
     static let text = """
