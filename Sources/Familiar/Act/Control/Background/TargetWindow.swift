@@ -190,8 +190,8 @@ struct TargetWindow {
                                      title: AX.string(axWindow, kAXTitleAttribute) ?? ""))
     }
 
-    /// Pure given its inputs. Bundle id prefixes for the Chromium family, Safari is WebKit, an app bundle carrying
-    /// the Electron framework is Electron, anything else with a bundle is AppKit.
+    /// Bundle id prefixes for the Chromium family, Safari is WebKit, an app bundle carrying the Electron framework is
+    /// Electron, one carrying Chromium under another name is Chromium, anything else with a bundle is AppKit.
     static func toolkit(bundleID: String, bundleURL: URL?) -> Toolkit {
         let chromium = ["com.google.Chrome", "org.chromium", "com.brave", "com.microsoft.edgemac"]
         if chromium.contains(where: { bundleID.hasPrefix($0) }) { return .chromium }
@@ -200,7 +200,36 @@ struct TargetWindow {
            FileManager.default.fileExists(atPath: u.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path) {
             return .electron
         }
+        if let u = bundleURL, ChromiumBundles.shared.contains(u) { return .chromium }
         return bundleID.isEmpty && bundleURL == nil ? .unknown : .appKit
+    }
+
+    /// Apps whose bundle carries Chromium under any framework name (#392: ChatGPT's is "Codex Framework.framework"),
+    /// told by two files every Chromium framework ships. Each app's bundle is read once per run of Noteling; one that
+    /// couldn't be read counts as not Chromium and is read again next time.
+    final class ChromiumBundles: @unchecked Sendable {
+        static let shared = ChromiumBundles()
+        private var known: [String: Bool] = [:]
+        private let lock = NSLock()
+
+        func contains(_ app: URL) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if let answer = known[app.path] { return answer }
+            let answer = Self.carriesChromium(app)
+            known[app.path] = answer
+            return answer ?? false
+        }
+
+        /// Whether one framework in the bundle has both files; nil when the frameworks can't be listed.
+        private static func carriesChromium(_ app: URL) -> Bool? {
+            let fm = FileManager.default, folder = app.appendingPathComponent("Contents/Frameworks").path
+            guard let names = try? fm.contentsOfDirectory(atPath: folder) else { return nil }
+            return names.contains { name in
+                guard name.hasSuffix(".framework"),
+                      let files = try? fm.contentsOfDirectory(atPath: "\(folder)/\(name)/Resources") else { return false }
+                return files.contains("icudtl.dat") && files.contains { $0.hasPrefix("v8_context_snapshot") && $0.hasSuffix(".bin") }
+            }
+        }
     }
 
     // MARK: State
