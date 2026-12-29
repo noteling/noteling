@@ -684,8 +684,17 @@ final class ActionLadder {
         }
     }
 
-    /// #333: the refusal for a Return that can send in the focused, filled message box; nil when the key may go.
-    private func composerReturnRefusal(_ combo: String) -> ToolResult? {
+    /// The refusal for a key that would type into the focused password field or sign in from it; nil when the key may go.
+    private func passwordKeyRefusal(_ combo: String) -> ToolResult? {
+        guard let info = typingFocus()?.info, case .forbidden(let why) = IrreversibleGuard.classifyPasswordKey(combo, into: info) else { return nil }
+        onRefused?(TaskHandback.refusal(forbidden: why))
+        return .text("Not done: \(why). Noteling never types there or presses Return in it; filling it in and signing in are the person's own steps.", isError: true)
+    }
+
+    /// `passwordKeyRefusal`, or (#333) the refusal for a Return that can send in the focused, filled message box; nil
+    /// when the key may go.
+    private func focusedFieldRefusal(_ combo: String) -> ToolResult? {
+        if let refused = passwordKeyRefusal(combo) { return refused }
         let focus = typingFocus()
         guard case .forbidden(let why) = IrreversibleGuard.classifyKey(combo, focused: focus?.info, inSheetOrDialog: focus?.inSheetOrDialog ?? false),
               why == IrreversibleGuard.composerReturnReason || why == IrreversibleGuard.addressBarReturnReason else { return nil }
@@ -847,6 +856,7 @@ final class ActionLadder {
             logApprovedRefusal(approved.approval, at: "key", check: check)
             return staleApproval
         }
+        if let refused = passwordKeyRefusal(combo) { return refused }
         if let button = defaultPress(combo) {
             if let reason = pressRefusal?(button.info) { return .text(reason, isError: true) }
             guard case .safe = classify(button) else {
@@ -867,7 +877,7 @@ final class ActionLadder {
         // #333: Return (or Cmd/Ctrl+Return) in a filled message box sends it; that goes through send_message, which
         // asks. Refused in ask-first and smooth alike, before any key is posted. Any focused field of the app counts,
         // not only the target window's: the key goes to whichever has focus.
-        if let refused = composerReturnRefusal(combo) { return refused }
+        if let refused = focusedFieldRefusal(combo) { return refused }
         let focus = typingFocus().flatMap { $0.belongsToTarget ? $0 : nil }
         caption(hold == nil ? "Pressing \(combo)" : "Holding \(combo)")
         guard let (code, flags) = ComputerController.parseCombo(combo) else {
@@ -880,7 +890,7 @@ final class ActionLadder {
         guard makeMainForTyping(target) else { return .text("Not done: I couldn't make the window take keys (it isn't the app's main window).") }
         guard await clear() else { return busyResult }
         // Making the window main and waiting for the person can move focus or fill the box: look again.
-        if let refused = composerReturnRefusal(combo) { return refused }
+        if let refused = focusedFieldRefusal(combo) { return refused }
         // #427: Space or Return presses the control that has focus, so it gets the decision a direct press gets.
         // #429: a plain Return can press the window's default button instead, so that button's decision counts too.
         var approved: (approval: PressApproval, element: AXUIElement)?
@@ -1252,16 +1262,22 @@ final class ActionLadder {
     func axInfo(_ el: AXUIElement) -> IrreversibleGuard.ElementInfo { Self.elementInfo(el) }
 
     static func elementInfo(_ el: AXUIElement) -> IrreversibleGuard.ElementInfo {
-        var info = IrreversibleGuard.ElementInfo()
-        info.role = AX.string(el, kAXRoleAttribute)
-        info.subrole = AX.string(el, kAXSubroleAttribute)
-        info.title = AX.string(el, kAXTitleAttribute)
-        info.description = AX.string(el, kAXDescriptionAttribute)
-        info.domID = AX.string(el, "AXDOMIdentifier")
-        info.value = AX.string(el, kAXValueAttribute)
-        info.isSecure = info.role == "AXSecureTextField"
+        var info = elementInfo(reading: { AX.string(el, $0) })
         if let w = AX.element(el, kAXWindowAttribute), let def = AX.element(w, kAXDefaultButtonAttribute) { info.isDefaultButton = CFEqual(def, el) }
         readMenuPlace(el, into: &info)
+        return info
+    }
+
+    /// What the element says about itself, by attribute name.
+    static func elementInfo(reading string: (String) -> String?) -> IrreversibleGuard.ElementInfo {
+        var info = IrreversibleGuard.ElementInfo()
+        info.role = string(kAXRoleAttribute)
+        info.subrole = string(kAXSubroleAttribute)
+        info.title = string(kAXTitleAttribute)
+        info.description = string(kAXDescriptionAttribute)
+        info.domID = string("AXDOMIdentifier")
+        info.value = string(kAXValueAttribute)
+        info.isSecure = AX.isPasswordField(role: info.role, subrole: info.subrole)
         return info
     }
 

@@ -42,7 +42,7 @@ struct KeyboardMessageDraft {
               let focusedWindow = AX.element(target.axApp, kAXFocusedWindowAttribute), CFEqual(focusedWindow, target.axWindow),
               let field = AX.element(target.axApp, kAXFocusedUIElementAttribute),
               let role = AX.string(field, kAXRoleAttribute), ["AXTextField", "AXTextArea"].contains(role),
-              AX.string(field, kAXSubroleAttribute) != "AXSecureTextField",
+              !AX.isPasswordField(field),
               let text = AX.string(field, kAXValueAttribute) else { return nil }
         var context: [String] = []
         var node: AXUIElement? = field

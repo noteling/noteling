@@ -152,10 +152,33 @@ enum IrreversibleGuard {
         return .safe
     }
 
-    /// Pure. isSecure → forbidden("a password field"); else safe.
+    static let passwordReason = "a password field"
+
+    /// Pure. isSecure → forbidden with `passwordReason`; else safe.
     static func classifyType(into el: ElementInfo) -> Classification {
-        el.isSecure ? .forbidden("a password field") : .safe
+        el.isSecure ? .forbidden(passwordReason) : .safe
     }
+
+    /// Pure. As `classifyType`, for one key: forbidden in a password field when it types, pastes or, as a Return, could
+    /// sign in. That is the person's own step.
+    static func classifyPasswordKey(_ combo: String, into el: ElementInfo) -> Classification {
+        typesOrSubmits(combo) ? classifyType(into: el) : .safe
+    }
+
+    /// Pure. Any Return, Command+V, and every key that types. With Command or Control the others are shortcuts. A
+    /// character without a key code goes in as typed text, which `classifyType` checks.
+    static func typesOrSubmits(_ combo: String) -> Bool {
+        guard let (code, modifiers) = ComputerController.parseCombo(combo) else { return false }
+        if [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(code)) { return true }
+        if modifiers.contains(.maskCommand) { return Int(code) == kVK_ANSI_V }
+        return !modifiers.contains(.maskControl) && !typeNothing.contains(Int(code))
+    }
+
+    private static let typeNothing: Set<Int> = [
+        kVK_Tab, kVK_Escape, kVK_Delete, kVK_ForwardDelete,
+        kVK_UpArrow, kVK_DownArrow, kVK_LeftArrow, kVK_RightArrow, kVK_Home, kVK_End, kVK_PageUp, kVK_PageDown,
+        kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10, kVK_F11, kVK_F12,
+    ]
 
     // MARK: Return in a composer (#333, Quill ruling A + amendments 1-6)
 
@@ -312,7 +335,8 @@ enum IrreversibleGuard {
         }
     }
 
-    /// Pure. Why a key or held key is refused on the mouse loan, or nil when it may be posted: the forbidden combos,
+    /// Pure. Why a key or held key is refused on the mouse loan, or nil when it may be posted: a key that types or
+    /// signs in from a password field, then the forbidden combos,
     /// then a Return that can send in a filled (or unreadable) message box, as in the background lane, then Space or
     /// Return on a focused control that a click would be refused on (#427), then a Return whose window has such a
     /// default button (#429). `single` is false for a held or repeated key.
@@ -320,6 +344,7 @@ enum IrreversibleGuard {
                                      single: Bool = true, asksFirst: Bool = true,
                                      declared: [String] = [], warningNoteLabels: [String] = []) -> String? {
         let f = resolved(focus)
+        if let el = f?.0, case .forbidden(let why) = classifyPasswordKey(combo, into: el) { return why }
         if case .forbidden(let why) = classifyKey(combo, focused: f?.0, inSheetOrDialog: f?.1 ?? false) { return why }
         guard isPressingKey(combo) else { return nil }
         if let why = focusedPressRefusal(focus, single: single, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels) { return why }
