@@ -69,21 +69,12 @@ enum IrreversibleGuard {
     }
 
     /// "Shift + Command + W" → "cmd+shift+w". Nil when a modifier token is not one we know, since the combo then
-    /// cannot be one of the forbidden ones (the key is always the last token).
+    /// is not posted at all (the key is always the last token).
     private static func canonicalCombo(_ combo: String) -> String? {
         let parts = combo.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        guard let key = parts.last else { return nil }
-        var mods = Set<String>()
-        for m in parts.dropLast() {
-            switch m {
-            case "cmd", "command", "super", "meta", "⌘": mods.insert("cmd")
-            case "shift", "⇧": mods.insert("shift")
-            case "option", "alt", "opt", "⌥": mods.insert("option")
-            case "ctrl", "control", "^", "⌃": mods.insert("ctrl")
-            default: return nil
-            }
-        }
-        return (mods.sorted() + [key]).joined(separator: "+")
+        guard let key = parts.last, let flags = ComputerController.modifiers(parts.dropLast()) else { return nil }
+        let names: [(CGEventFlags, String)] = [(.maskCommand, "cmd"), (.maskControl, "ctrl"), (.maskAlternate, "option"), (.maskShift, "shift")]
+        return (names.filter { flags.contains($0.0) }.map(\.1) + [key]).joined(separator: "+")
     }
 
     /// Pure. Forbidden: subrole AXCloseButton/AXMinimizeButton/AXZoomButton/AXFullScreenButton, role AXMenuBarItem/AXMenuItem
@@ -206,14 +197,7 @@ enum IrreversibleGuard {
     static func isSendingReturn(_ combo: String) -> Bool {
         let parts = combo.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         guard let key = parts.last, ["return", "enter", "kp_enter"].contains(key) else { return false }
-        var mods = Set<String>()
-        for m in parts.dropLast() {
-            switch m {
-            case "shift", "⇧": mods.insert("shift")
-            default: mods.insert(m)   // anything else (cmd, ctrl, option, an unknown token) keeps it a Return that can send
-            }
-        }
-        return mods != ["shift"]
+        return ComputerController.modifiers(parts.dropLast()) != .maskShift
     }
 
     /// Pure. classifyKey's forbidden combos first; then a Return that can send in a filled composer is forbidden with
@@ -294,7 +278,7 @@ enum IrreversibleGuard {
     // MARK: Return and a window's default button (#429)
 
     /// Pure. Whether this key can press the window's default button while `focused` has focus (nil: nothing has). Read
-    /// from the key as it is posted, so a modifier the key names don't know doesn't count. Measured in AppKit: Return
+    /// from the key as it is posted, so not for one with an unknown modifier, which isn't posted. Measured in AppKit: Return
     /// alone or with Shift, and keypad Enter with any modifier. A multi-line text area keeps them all as a new line,
     /// except Cmd+keypad Enter, which is a key equivalent and goes to the window's buttons first.
     static func reachesDefaultButton(_ combo: String, from focused: ElementInfo?) -> Bool {
