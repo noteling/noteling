@@ -313,8 +313,10 @@ final class ActionLadder {
                 let axRole = AX.string(el, kAXRoleAttribute)
                 let role = (axRole ?? "").replacingOccurrences(of: "AX", with: "")
                 let pressable = axActions(el).contains(kAXPressAction)
+                var info = IrreversibleGuard.ElementInfo(role: axRole, title: title, description: desc, domID: domID, value: value)
+                Self.readMenuPlace(el, into: &info)
                 found.append((el, "\(role) “\(t.prefix(60))” center=[\(x), \(y)] size=\(Int(frame.width))x\(Int(frame.height))\(pressable ? " pressable" : "")\(space.contains(cg: center) ? "" : " (off the visible window)")",
-                              IrreversibleGuard.ElementInfo(role: axRole, title: title, description: desc, domID: domID, value: value)))
+                              info))
             }
             for k in AX.children(el).reversed() { stack.append(k) }
         }
@@ -545,9 +547,14 @@ final class ActionLadder {
             logApprovedRefusal(approval, at: "press", check: check)
             return staleApproval
         }
-        if let reason = pressRefusal?(readPressInfo?(el) ?? axInfo(el)) {
+        let late = readPressInfo?(el) ?? axInfo(el)
+        if let reason = pressRefusal?(late) {
             if let approval = permission.approval { logApprovedRefusal(approval, at: "press", check: "press_refusal") }
             return .text(reason, isError: true)
+        }
+        // A menu can redraw or close during the capture: the item must still be one that may be pressed (#431).
+        if info.role == "AXMenuItem", late.role != info.role || classify(late, el) != .safe {
+            return .text("Not pressed: the menu changed before “\(info.label)” could be pressed. Look at the window again before pressing it.", isError: true)
         }
         performPress(el)
         ghost?.pulse(count: 1)
@@ -895,9 +902,9 @@ final class ActionLadder {
                             byKey: Bool = false) async -> (blocked: ToolResult?, approval: PressApproval?) {
         let now = classify(info, el)
         // The page may have changed since the batch began, and the refresh below accepts a new title. So a control
-        // that is guarded, or was when it was found, must still be the one its id was given to (#409).
-        // Forbidden keeps its own refusal below.
-        if !now.isForbidden, let found = batch?.found, now.needsApproval || classify(found, el).needsApproval,
+        // that is guarded, or was when it was found, must still be the one its id was given to (#409). A web menu item
+        // found guarded or greyed out counts too (#431). Forbidden keeps its own refusal below.
+        if !now.isForbidden, let found = batch?.found, now.needsApproval || classify(found, el) != .safe,
            let check = Self.changedSinceFound(info, found) {
             logBatch("bg: batch press refused check=\(check)")
             return (.text("Not pressed: “\(found.label)” changed since find_on_screen returned it. Call find_on_screen again before pressing it.", isError: true), nil)
@@ -1118,7 +1125,18 @@ final class ActionLadder {
         info.value = AX.string(el, kAXValueAttribute)
         info.isSecure = info.role == "AXSecureTextField"
         if let w = AX.element(el, kAXWindowAttribute), let def = AX.element(w, kAXDefaultButtonAttribute) { info.isDefaultButton = CFEqual(def, el) }
+        readMenuPlace(el, into: &info)
         return info
+    }
+
+    /// #431: for a menu item only, whether it is in a web page's own menu and, if so, whether it is greyed out.
+    private static func readMenuPlace(_ el: AXUIElement, into info: inout IrreversibleGuard.ElementInfo) {
+        guard info.role == "AXMenuItem" else { return }
+        info.inWebMenu = IrreversibleGuard.isInWebMenu(el, role: { AX.string($0, kAXRoleAttribute) }, parent: { AX.element($0, kAXParentAttribute) })
+        guard info.inWebMenu else { return }
+        var enabled: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXEnabledAttribute as CFString, &enabled) == .success else { return }
+        info.menuItemEnabled = (enabled as? NSNumber)?.boolValue
     }
 
     /// A sheet, or a window whose subrole says dialog: Return there answers the dialog, not a message box.
