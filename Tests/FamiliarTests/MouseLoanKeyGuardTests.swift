@@ -32,7 +32,7 @@ struct MouseLoanKeyGuardTests {
     func sendingReturnInAFilledComposerIsRefusedWithNothingPosted(_ combo: String) async {
         let fixture = Fixture(focus: Self.filledComposer)
         let result = await fixture.control.perform("key", ["text": combo])
-        #expect(result.isError)
+        #expect(result.isError && result.refused)
         #expect(result.content as? String == IrreversibleGuard.composerReturnMessage(IrreversibleGuard.composerReturnReason))
         #expect(fixture.posted.isEmpty)
         #expect(fixture.control.refusedBy != nil)

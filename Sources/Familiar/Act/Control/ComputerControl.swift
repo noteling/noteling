@@ -280,7 +280,7 @@ final class ComputerController {
                                                      declared: declared, warningNoteLabels: warned)
         guard let why else { return nil }
         noteRefusal(TaskHandback.refusal(forbidden: why))
-        return .text(IrreversibleGuard.foregroundRefusalMessage(why), isError: true)
+        return .refusal(IrreversibleGuard.foregroundRefusalMessage(why))
     }
 
     /// #357: on the mouse loan, the refusal for a click at this point (CG coordinates); nil when it may be posted (or no loan).
@@ -291,7 +291,7 @@ final class ComputerController {
                                                                 warningNoteLabels: ladder?.warningNoteLabels ?? warningNoteLabels)
         else { return nil }
         noteRefusal(TaskHandback.refusal(forbidden: why))
-        return .text(IrreversibleGuard.foregroundRefusalMessage(why), isError: true)
+        return .refusal(IrreversibleGuard.foregroundRefusalMessage(why))
     }
 
     init() {}
@@ -353,8 +353,8 @@ final class ComputerController {
     // MARK: the model's report that it gives up partway (#428)
 
     /// The tools that only look or tidy up. Any other call is going on with the task, even one that then fails.
-    static let onlyLooks: Set<String> = ["screenshot", "zoom", "cursor_position", "wait", "look_at_screen", "read_screen", "find_on_screen",
-                                         "target_window", "give_the_mouse_back", "task_ending"]
+    static let onlyLooks: Set<String> = TurnEnd.looks.union(["look_at_screen", "read_screen", "find_on_screen",
+                                                              "target_window", "give_the_mouse_back", "task_ending"])
 
     /// Runs one tool call. One that may change something makes an earlier report out of date.
     func tool(_ name: String, _ run: () async -> ToolResult) async -> ToolResult {

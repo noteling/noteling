@@ -647,6 +647,28 @@ struct ClaudeClientTests {
         #expect(ToolHistory.isWellFormed(messages))
     }
 
+    /// How a turn's computer actions ended: "no" is refused, "bad" really failed, the rest didn't run. A failure counts
+    /// over a refusal whichever came first, and of what a refusal stopped, only an action counts.
+    @Test(arguments: [
+        ("no", "key was refused", "key", true, nil), ("no no2", "key was refused", "key", true, nil),
+        ("no bad", "left_click failed", "left_click", false, nil), ("bad no", "left_click failed", "left_click", false, nil),
+        ("no screenshot", "key was refused", "key", true, nil), ("no screenshot type scroll", "key was refused, type not run", "key", true, "type"),
+        ("bad type", "left_click failed", "left_click", false, nil),
+    ] as [(String, String, String, Bool, String?)])
+    func aTurnSaysWhetherItWasRefusedOrFailed(steps: String, line: String, by: String, refused: Bool, blocked: String?) {
+        var end = TurnEnd(kind: .answer, calls: 1, cap: 40)
+        for step in steps.split(separator: " ").map(String.init) {
+            switch step {
+            case "no": end.computerActionFailed("key", refused: true)
+            case "no2": end.computerActionFailed("hold_key", refused: true)
+            case "bad": end.computerActionFailed("left_click", refused: false)
+            default: end.computerActionBlocked(step)
+            }
+        }
+        #expect(end == TurnEnd(kind: .answer, calls: 1, cap: 40, latchedBy: by, latchedByRefusal: refused, blockedAction: blocked))
+        #expect(end.line == "turn: ended answer, 1 of 40 tool calls, computer actions stopped after \(line)")
+    }
+
     @Test
     func aTurnThatAnswersWithoutTheCapEndsAsAnAnswer() async throws {
         let fixture = try HTTPFixture(responses: [

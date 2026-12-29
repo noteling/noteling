@@ -167,7 +167,7 @@ struct ComposerReturnLadderTests {
         let f = Fixture(role: "AXTextField", value: "hello")
         f.ladder.asksFirst = asksFirst
         let result = await f.ladder.run("type", ["text": " team\n"])
-        #expect(result.isError)
+        #expect(result.isError && result.refused)
         #expect(f.typed.isEmpty)
         #expect(f.refusals.count == 1)
         #expect((result.content as? String)?.contains("send_message") == true)

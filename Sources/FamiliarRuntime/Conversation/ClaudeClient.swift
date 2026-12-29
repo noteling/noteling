@@ -68,9 +68,11 @@ package final class ClaudeClient: ConversationClient, ModelSwitchable, StreamsTe
         // How the turn ended (#306), as Claude Code reports it: the cap once the summarizing round starts, and the
         // first computer action the batch rule stopped on.
         var capped = false
-        var latchedBy: String?
+        var latch = TurnEnd(kind: .failed, calls: 0, cap: 0)   // only which computer action stopped the later ones
         func ended(_ kind: TurnEnd.Kind) -> TurnEnd {
-            TurnEnd(kind: capped ? .toolLimit : kind, calls: toolCalls, cap: maxToolRounds, latchedBy: latchedBy)
+            var end = latch
+            end.kind = capped ? .toolLimit : kind; end.calls = toolCalls; end.cap = maxToolRounds
+            return end
         }
         while true {
             let json = try await post(system: system, tools: tools, messages: messages, maxTokens: budget)
@@ -136,6 +138,7 @@ package final class ClaudeClient: ConversationClient, ModelSwitchable, StreamsTe
                         block["is_error"] = true
                     } else if toolset == "computer", computerFailed {
                         // Batch rule: run in order, stop at the first failed computer action.
+                        latch.computerActionBlocked(name)
                         block["content"] = "Not executed: an earlier computer action in this turn failed."
                         block["is_error"] = true
                     } else {
@@ -148,7 +151,7 @@ package final class ClaudeClient: ConversationClient, ModelSwitchable, StreamsTe
                             block["is_error"] = true
                             if toolset == "computer" {
                                 computerFailed = true
-                                if latchedBy == nil { latchedBy = name }
+                                latch.computerActionFailed(name, refused: r.refused)
                             }
                             logger("tool error: \(toolset.map { "\($0)." } ?? "")\(name): \(Self.errorLine(r.content))")
                         }
@@ -158,7 +161,7 @@ package final class ClaudeClient: ConversationClient, ModelSwitchable, StreamsTe
                 messages.append(["role": "user", "content": results])
                 if stopped {
                     return ClaudeReply(text: "Stopped.", inputTokens: totalIn, outputTokens: totalOut, cacheRead: cacheRead, toolCalls: toolCalls,
-                                       ended: TurnEnd(kind: .stopped, calls: toolCalls, cap: maxToolRounds, latchedBy: latchedBy))
+                                       ended: ended(.stopped))
                 }
                 onStatus("Thinking…")
                 continue
