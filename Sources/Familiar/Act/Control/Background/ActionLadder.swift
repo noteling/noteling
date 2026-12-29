@@ -69,6 +69,8 @@ final class ActionLadder {
         let belongsToTarget: Bool
         /// The field's window is a sheet or a dialog, where Return answers the dialog (#333 leaves those alone).
         var inSheetOrDialog = false
+        /// It is a sheet, where Return is left alone only when its default button gets checked (`returnAnswersDialog`).
+        var inSheet = false
     }
     /// #429: the enabled default button of the window a Return goes to.
     struct DefaultButton {
@@ -632,7 +634,7 @@ final class ActionLadder {
         // #333: posted keys turn "\n" into Return, which can send a filled composer. A text area takes the newlines
         // through the Accessibility insert below instead (no key is posted); any other field refuses before typing.
         var keysMaySend = false
-        if case .forbidden(let why) = IrreversibleGuard.classifyTypedReturn(text, into: info, inSheetOrDialog: focus.inSheetOrDialog) {
+        if case .forbidden(let why) = IrreversibleGuard.classifyTypedReturn(text, into: info, inSheetOrDialog: returnAnswersDialog("Return", focus)) {
             guard role == "AXTextArea" else {
                 onRefused?(TaskHandback.refusal(forbidden: why))
                 return .text(IrreversibleGuard.composerReturnMessage(why), isError: true)
@@ -700,7 +702,7 @@ final class ActionLadder {
     private func focusedFieldRefusal(_ combo: String) -> ToolResult? {
         if let refused = passwordKeyRefusal(combo) { return refused }
         let focus = typingFocus()
-        guard case .forbidden(let why) = IrreversibleGuard.classifyKey(combo, focused: focus?.info, inSheetOrDialog: focus?.inSheetOrDialog ?? false),
+        guard case .forbidden(let why) = IrreversibleGuard.classifyKey(combo, focused: focus?.info, inSheetOrDialog: focus.map { returnAnswersDialog(combo, $0) } ?? false),
               why == IrreversibleGuard.composerReturnReason || why == IrreversibleGuard.addressBarReturnReason else { return nil }
         onRefused?(TaskHandback.refusal(forbidden: why))
         return .text(IrreversibleGuard.composerReturnMessage(why), isError: true)
@@ -710,7 +712,12 @@ final class ActionLadder {
         if let readTypingFocus { return readTypingFocus() }
         guard let field = focusedElement() else { return nil }
         return TypingFocus(element: field, info: axInfo(field), belongsToTarget: elementBelongsToTarget(field),
-                           inSheetOrDialog: isInSheetOrDialog(field))
+                           inSheetOrDialog: isInSheetOrDialog(field), inSheet: isInSheet(field))
+    }
+
+    private func returnAnswersDialog(_ combo: String, _ focus: TypingFocus) -> Bool {
+        IrreversibleGuard.returnAnswersDialog(combo, from: focus.info, inSheetOrDialog: focus.inSheetOrDialog, inSheet: focus.inSheet,
+                                              sheetHasDefaultButton: focus.inSheet && defaultPress(combo)?.inSheet == true)
     }
 
     private var typingNeedsFocus: ToolResult {
@@ -754,8 +761,8 @@ final class ActionLadder {
         guard IrreversibleGuard.reachesDefaultButton(combo, from: focus?.info) else { return nil }
         let found: DefaultButton? = if let readDefaultButton { readDefaultButton() } else { liveDefaultButton(focus) }
         guard var button = found else { return nil }
-        // The window named it, so it is the default button whatever the button itself says: `elementInfo` looks in
-        // AXWindow, which for a control in a sheet may be the window behind the sheet.
+        // The window named it, so it is the default button whatever the button itself says: an app may not answer
+        // AXTopLevelUIElement, and then `elementInfo` looks in the window behind the sheet.
         button.info.isDefaultButton = true
         return button
     }
@@ -1276,7 +1283,7 @@ final class ActionLadder {
 
     static func elementInfo(_ el: AXUIElement) -> IrreversibleGuard.ElementInfo {
         var info = elementInfo(reading: { AX.string(el, $0) })
-        if let w = AX.element(el, kAXWindowAttribute), let def = AX.element(w, kAXDefaultButtonAttribute) { info.isDefaultButton = CFEqual(def, el) }
+        info.isDefaultButton = SheetReading.live.isDefaultButton(el)
         readMenuPlace(el, into: &info)
         return info
     }
@@ -1305,18 +1312,9 @@ final class ActionLadder {
     }
 
     /// A sheet, or a window whose subrole says dialog: Return there answers the dialog, not a message box.
-    private func isInSheetOrDialog(_ el: AXUIElement) -> Bool { Self.inSheetOrDialog(el) }
+    private func isInSheetOrDialog(_ el: AXUIElement) -> Bool { SheetReading.live.inSheetOrDialog(el) }
 
-    static func inSheetOrDialog(_ el: AXUIElement) -> Bool {
-        guard let w = AX.element(el, kAXWindowAttribute) else { return false }
-        if AX.string(w, kAXRoleAttribute) == "AXSheet" { return true }
-        return ["AXDialog", "AXSystemDialog"].contains(AX.string(w, kAXSubroleAttribute) ?? "")
-    }
-
-    private func isInSheet(_ el: AXUIElement) -> Bool {
-        guard let w = AX.element(el, kAXWindowAttribute) else { return false }
-        return AX.string(w, kAXRoleAttribute) == "AXSheet"
-    }
+    private func isInSheet(_ el: AXUIElement) -> Bool { SheetReading.live.inSheet(el) }
 
     /// Frame in CG global coordinates (kAXPosition is already top-left CG).
     private func axFrame(_ el: AXUIElement) -> CGRect? {
