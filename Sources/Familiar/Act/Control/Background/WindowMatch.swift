@@ -68,7 +68,21 @@ enum WindowMatch {
         let role: (Element) -> String?
         let same: (Element, Element) -> Bool
 
-        func contains(_ element: Element, in target: Element) -> Bool { true }
+        /// Whether an element the app found at a point belongs to `target`. One in another window doesn't, nor in a sheet
+        /// on another. A menu hangs on the app and says no window: it counts, as it is in front of them all.
+        func contains(_ element: Element, in target: Element) -> Bool {
+            let its = window(element)
+            if let its, same(its, target) { return true }
+            var node = element
+            for _ in 0..<128 {
+                if same(node, target) { return true }
+                let kind = role(node)
+                if kind == kAXApplicationRole { return its == nil }
+                guard kind != kAXWindowRole, let up = parent(node) else { return false }
+                node = up
+            }
+            return false
+        }
     }
 
     static func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {
