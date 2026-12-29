@@ -696,10 +696,19 @@ If a value has the wrong kind (say `"maxTokens": "4096"`), that key uses its def
   For other people's Macs this is replaced by an Apple Developer ID plus notarization (see Distribution below).
 
 ### Tests before a release
-Run the full suite twice on the exact commit you will release:
+Run the full suite twice on the exact commit you will release, and keep both logs. Nothing may be skipped.
 
-1. **One at a time:** `./scripts/test.sh --no-parallel`. It must pass. If a test fails, find the cause before publishing; don't rerun until it passes. Also search the output for `LAYOUT: late:`. A chat layout test prints that line when its chat took longer than the limit but still finished, so the test passed. Read the files it kept and list it in [#408](https://github.com/noteling/noteling/issues/408).
-2. **In parallel:** `./scripts/test.sh`. It doesn't have to pass: on a busy Mac some tests run past their own time limits. Read every failure and list it in [#408](https://github.com/noteling/noteling/issues/408). Get the release owner's go-ahead before publishing if a failure is a crash, a real hang, a wrong result that lateness doesn't explain, or a test not yet listed there.
+1. **One at a time:** `./scripts/test.sh --no-parallel`. Also search the output for `LAYOUT: late:`. A chat layout test prints that line when its chat took longer than the limit but still finished, so the test passed. Read the files it kept and list it in [#408](https://github.com/noteling/noteling/issues/408).
+2. **In parallel:** `./scripts/test.sh`. On a busy Mac some tests run past their own time limits.
+
+If a test fails, in these runs or any other:
+
+1. Keep the log and run that test alone on the same commit.
+2. **It fails alone too:** it is a real failure. Fix it before you merge or release.
+3. **It passes alone:** find in the first log what disturbed it, such as a time limit or a shared file or port. If that explains the failure, it doesn't hold up the merge or release, and the full suite doesn't need another run. List it in [#408](https://github.com/noteling/noteling/issues/408) and fix the test afterwards.
+4. **Passing alone isn't enough** for a crash, a real hang, a wrong result that lateness doesn't explain, or a cause you can't find. Get the release owner's go-ahead before publishing.
+
+**Blocking tests:** if a test failed beside other work, passes alone and can't sensibly be written another way, put `// BLOCKING TEST: <reason>` directly above it and run it with nothing else going on. Being listed in #408 is not enough for the mark.
 
 ## Distribution (Apple Developer account)
 One-time: install a **Developer ID Application** certificate (Keychain Access → Certificate Assistant → Request a
