@@ -90,6 +90,11 @@ final class ActionLadder {
     // The press boundary is injectable so policy revalidation can be checked without
     // granting tests permission to press a real application's controls.
     var readPressInfo: ((AXUIElement) -> IrreversibleGuard.ElementInfo)?
+    /// Whether a control can take a press now. One whose state can't be read counts as active.
+    enum ControlState { case active, greyedOut, gone }
+    var readControlState: ((AXUIElement) -> ControlState)?
+    /// What a click by coordinates finds under its point; nil reads the app.
+    var pointReading: TargetWindow.PointReading<AXUIElement>?
     var capturePressState: ((AXUIElement) async -> AXSnapshot)?
     var performPress: (AXUIElement) -> Void = { _ = AXUIElementPerformAction($0, kAXPressAction as CFString) }
     var refreshWindow: (inout TargetWindow) -> Bool = { $0.refresh() }
@@ -332,12 +337,17 @@ final class ActionLadder {
                 let pressable = axActions(el).contains(kAXPressAction)
                 var info = IrreversibleGuard.ElementInfo(role: axRole, title: title, description: desc, domID: domID, value: value)
                 Self.readMenuPlace(el, into: &info)
-                found.append((el, "\(role) “\(t.prefix(60))” center=[\(x), \(y)] size=\(Int(frame.width))x\(Int(frame.height))\(pressable ? " pressable" : "")\(space.contains(cg: center) ? "" : " (off the visible window)")",
+                found.append((el, "\(role) “\(t.prefix(60))” center=[\(x), \(y)] size=\(Int(frame.width))x\(Int(frame.height))\(Self.hitState(role: axRole, pressable: pressable, enabled: { nil }))\(space.contains(cg: center) ? "" : " (off the visible window)")",
                               info))
             }
             for k in AX.children(el).reversed() { stack.append(k) }
         }
         return found
+    }
+
+    /// What a find says about whether the control can be pressed. `enabled` is only read for one that could be.
+    static func hitState(role: String?, pressable: Bool, enabled: () -> Bool?) -> String {
+        pressable ? " pressable" : ""
     }
 
     /// Tests plant find results without an Accessibility tree.
@@ -505,15 +515,16 @@ final class ActionLadder {
         let flags = ComputerController.flags(input["text"] as? String)
         if count == 1, flags.isEmpty {
             // Rung A: a text field wants focus, a control wants a press.
-            if let el = target.element(atCG: cg, pressable: false) {
-                let info = axInfo(el)
+            let point = pointReading ?? target.pointReading
+            if let el = point.hit(cg) {
+                let info = readPressInfo?(el) ?? axInfo(el)
                 if let role = info.role, Self.textRoles.contains(role) {
                     caption("Clicking into the \(plainName(info))")
                     if let r = await focus(el, info: info) { return r }
                 }
             }
-            if let el = target.element(atCG: cg, pressable: true) {
-                let info = axInfo(el)
+            if let el = TargetWindow.controlToPress(at: cg, reading: point) {
+                let info = readPressInfo?(el) ?? axInfo(el)
                 caption("Pressing “\(plainName(info))”")
                 let r = await press(el, info: info, then: { nil as ToolResult? })
                 if let r { return r }
@@ -1293,6 +1304,9 @@ final class ActionLadder {
         try? await Task.sleep(nanoseconds: UInt64(max(0, s) * 1_000_000_000))
     }
 
+    /// What reading the control's role, its window's role and its enabled state says about it.
+    static func controlState(role: AXError, windowRole: () -> AXError, enabled: () -> Bool?) -> ControlState { .active }
+
     // MARK: Accessibility helpers
 
     private func focusedElement() -> AXUIElement? { AX.element(target.axApp, kAXFocusedUIElementAttribute) }
@@ -1374,7 +1388,7 @@ final class ActionLadder {
 
     /// The scroll bar of the nearest scroll area around a point.
     private func scrollBar(atCG p: CGPoint, vertical: Bool) -> AXUIElement? {
-        var el = target.element(atCG: p, pressable: false)
+        var el = target.element(atCG: p)
         var hops = 0
         while let cur = el, hops < 12 {
             if AX.string(cur, kAXRoleAttribute) == "AXScrollArea" {

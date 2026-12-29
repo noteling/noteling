@@ -288,17 +288,38 @@ struct TargetWindow {
 
     // MARK: Elements
 
-    /// The AX element under a CG global point in this app, climbing to the nearest ancestor that lists
-    /// `kAXPressAction` when `pressable` is true.
-    func element(atCG p: CGPoint, pressable: Bool) -> AXUIElement? {
+    /// The AX element under a CG global point in this app.
+    func element(atCG p: CGPoint) -> AXUIElement? {
         // A fresh application element so the short timeout doesn't stick to the shared axApp.
         let app = Self.application(pid, timeout: 0.3)
         var out: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &out) == .success, var el = out else { return nil }
-        guard pressable else { return el }
+        guard AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &out) == .success else { return nil }
+        return out
+    }
+
+    /// How a click reads what is under its point, so its choice can be tested without an app.
+    struct PointReading<Element> {
+        let hit: (CGPoint) -> Element?
+        /// Whether it lists `kAXPressAction`.
+        let pressable: (Element) -> Bool
+        let role: (Element) -> String?
+        /// Nil when it can't be read.
+        let enabled: (Element) -> Bool?
+        let parent: (Element) -> Element?
+    }
+
+    var pointReading: PointReading<AXUIElement> {
+        PointReading(hit: { element(atCG: $0) }, pressable: { Self.actions(of: $0).contains(kAXPressAction) },
+                     role: { AX.string($0, kAXRoleAttribute) }, enabled: { Self.bool($0, kAXEnabledAttribute) },
+                     parent: { AX.element($0, kAXParentAttribute) })
+    }
+
+    /// The control a click at `p` is for: the nearest one, from the element there outwards, that can be pressed.
+    static func controlToPress<Element>(at p: CGPoint, reading: PointReading<Element>) -> Element? {
+        guard var el = reading.hit(p) else { return nil }
         for _ in 0..<12 {
-            if Self.actions(of: el).contains(kAXPressAction) { return el }
-            guard let parent = AX.element(el, kAXParentAttribute) else { return nil }
+            if reading.pressable(el) { return el }
+            guard let parent = reading.parent(el) else { return nil }
             el = parent
         }
         return nil
