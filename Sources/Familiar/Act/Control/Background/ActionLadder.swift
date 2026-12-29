@@ -69,7 +69,7 @@ final class ActionLadder {
     /// #429: the enabled default button of the window a Return goes to.
     struct DefaultButton {
         let element: AXUIElement
-        let info: IrreversibleGuard.ElementInfo
+        var info: IrreversibleGuard.ElementInfo
         let inSheet: Bool
         let belongsToTarget: Bool
     }
@@ -732,7 +732,11 @@ final class ActionLadder {
         let focus = typingFocus()
         guard IrreversibleGuard.returnReachesDefaultButton(from: focus?.info) else { return nil }
         let found: DefaultButton? = if let readDefaultButton { readDefaultButton() } else { liveDefaultButton(focus) }
-        return found
+        guard var button = found else { return nil }
+        // The window named it, so it is the default button whatever the button itself says: `elementInfo` looks in
+        // AXWindow, which for a control in a sheet may be the window behind the sheet.
+        button.info.isDefaultButton = true
+        return button
     }
 
     private func liveDefaultButton(_ focus: TypingFocus?) -> DefaultButton? {
@@ -1105,7 +1109,10 @@ final class ActionLadder {
         } else {
             guard axFrame(element) == approval.elementFrame else { return "element_frame" }
         }
-        if let now = readApprovedInfo?(element) ?? (approvalBindingOverride == nil ? axInfo(element) : nil) {
+        if var now = readApprovedInfo?(element) ?? (approvalBindingOverride == nil ? axInfo(element) : nil) {
+            // keyMismatch just found this button to be the default one still, so its own mark, which may be read from
+            // the wrong window (`defaultPress`), doesn't count (#429). Everything else must be the same.
+            if let button = approval.key?.button, CFEqual(button.element, element) { now.isDefaultButton = approval.info.isDefaultButton }
             guard now == approval.info else { return "element_info" }
         }
         if approvalBindingOverride != nil { return nil }

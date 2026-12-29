@@ -256,7 +256,7 @@ final class ComputerController {
         let warned = ladder?.warningNoteLabels ?? warningNoteLabels
         let typed = name == "type" || Self.typesAsCharacter(text)   // `press` types a literal " " or "\n" sent as a key
         let returns = typed ? text.contains(where: \.isNewline) : IrreversibleGuard.isPlainReturn(text)
-        let button = returns ? readForegroundDefaultButton() : nil
+        let button = returns ? readForegroundDefaultButton()?.asDefaultButton : nil
         let why = typed
             ? IrreversibleGuard.foregroundTypeRefusal(text, focus: focus, defaultButton: button, single: single, asksFirst: asksFirst,
                                                       declared: declared, warningNoteLabels: warned)

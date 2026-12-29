@@ -341,7 +341,16 @@ enum IrreversibleGuard {
     /// (`unreadable`, refused: the guard can't see what the click would hit), or the first pressable element up from
     /// the hit element, with the hit element itself when it is a label or picture inside it (a web "Send" button often
     /// carries its name only on its text child).
-    enum PointPress: Equatable { case nothing, unreadable, control(ElementInfo, inSheet: Bool, inner: ElementInfo?) }
+    enum PointPress: Equatable {
+        case nothing, unreadable, control(ElementInfo, inSheet: Bool, inner: ElementInfo?)
+
+        /// The same control as its window's default button, whatever the control's own reading says (#429).
+        var asDefaultButton: PointPress {
+            guard case .control(var el, let inSheet, let inner) = self else { return self }
+            el.isDefaultButton = true
+            return .control(el, inSheet: inSheet, inner: inner)
+        }
+    }
 
     /// Why the point can't be read, as the session logs and counts it.
     static let unreadablePointReason = "the control under the click can't be read"
