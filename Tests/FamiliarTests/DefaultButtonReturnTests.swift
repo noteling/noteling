@@ -4,7 +4,7 @@ import FamiliarContracts
 import Testing
 @testable import Familiar
 
-/// #429: a plain Return can press the window's default button while something else has focus, so it gets that
+/// #429: a Return can press the window's default button while something else has focus, so it gets that
 /// button's decision too.
 @Suite
 @MainActor
@@ -18,7 +18,9 @@ struct DefaultButtonReturnTests {
 
     // MARK: background
 
-    @Test(arguments: ["Return", "enter", "KP_Enter"], [cancel, name, E(role: "AXSearchField", title: "Search"), nil])
+    /// With Shift too, and keypad Enter with any modifier: AppKit gives those to the default button. A modifier the key
+    /// names don't know ("⇧") is dropped when the key is posted, so it is a plain Return.
+    @Test(arguments: ["Return", "enter", "KP_Enter", "shift+Return", "⇧+Return", "shift+KP_Enter", "ctrl+KP_Enter", "opt+KP_Enter", "cmd+KP_Enter"], [cancel, name, E(role: "AXSearchField", title: "Search"), nil])
     func aReturnThatCanPressDeleteAsksForDeleteAndADeclinePostsNothing(combo: String, focused: E?) async {
         let f = Fixture(focused, button: Self.delete)
         f.answer = .denied
@@ -36,6 +38,29 @@ struct DefaultButtonReturnTests {
         #expect(f.asked == ["Delete"])
         #expect(f.keys == [36])
         #expect(!result.isError)
+    }
+
+    @Test(arguments: [("shift+Return", 36), ("cmd+KP_Enter", 76)] as [(String, CGKeyCode)])
+    func aYesPostsAReturnWithAModifierOnce(combo: String, code: CGKeyCode) async {
+        let f = Fixture(Self.cancel, button: Self.delete)
+        let result = await f.ladder.run("key", ["text": combo])
+        #expect(f.asked == ["Delete"])
+        #expect(f.keys == [code])
+        #expect(!result.isError)
+    }
+
+    /// Cmd makes keypad Enter a key equivalent, which the window's buttons get before the text area does.
+    @Test
+    func inATextAreaOnlyCommandKeypadEnterAsks() async {
+        let area = E(role: "AXTextArea", value: "")
+        for (combo, asks) in [("cmd+KP_Enter", true), ("KP_Enter", false), ("shift+KP_Enter", false), ("ctrl+KP_Enter", false), ("shift+Return", false)] {
+            let f = Fixture(area, button: Self.delete)
+            f.answer = .denied
+            let result = await f.ladder.run("key", ["text": combo])
+            #expect(f.asked == (asks ? ["Delete"] : []), "\(combo)")
+            #expect(result.isError == asks, "\(combo)")
+            #expect(f.keys.isEmpty == asks, "\(combo)")
+        }
     }
 
     @Test
@@ -231,10 +256,12 @@ struct DefaultButtonReturnTests {
         return el
     }
 
-    /// Space presses only the focused control, a text area takes Return as a new line, and modifiers aren't covered.
+    /// Space presses only the focused control, a text area takes Return as a new line, and Return with Ctrl, Option or
+    /// Cmd didn't press the default button in AppKit.
     @Test
     func keysThatDontReachTheDefaultButtonAskNothing() async {
-        for (focused, button, combo) in [(Self.cancel, Self.delete, "space"), (Self.cancel, Self.delete, "Tab"), (Self.cancel, Self.delete, "shift+Return"),
+        for (focused, button, combo) in [(Self.cancel, Self.delete, "space"), (Self.cancel, Self.delete, "Tab"), (Self.cancel, Self.delete, "ctrl+Return"),
+                                         (Self.cancel, Self.delete, "opt+Return"), (Self.cancel, Self.delete, "cmd+Return"), (Self.cancel, Self.delete, "shift+cmd+Return"),
                                          (E(role: "AXTextArea", value: ""), Self.delete, "Return"),
                                          (Self.name, Self.ok, "Return"), (Self.cancel, nil, "Return")] as [(E, E?, String)] {
             let f = Fixture(focused, button: button)
@@ -258,7 +285,7 @@ struct DefaultButtonReturnTests {
 
     // MARK: on the mouse loan
 
-    @Test(arguments: [("key", "Return"), ("key", "KP_Enter"), ("key", "\n"), ("type", "report\n")])
+    @Test(arguments: [("key", "Return"), ("key", "KP_Enter"), ("key", "shift+Return"), ("key", "⇧+Return"), ("key", "cmd+KP_Enter"), ("key", "\n"), ("type", "report\n")])
     func onTheLoanAReturnThatCanPressDeleteIsRefusedWhileAskFirstIsOn(tool: String, text: String) async {
         for focus in [IrreversibleGuard.ForegroundFocus.field(Self.cancel, inSheetOrDialog: true), .field(Self.name, inSheetOrDialog: true), .none] {
             let (control, posted) = Self.loan(focus, button: Self.delete, asksFirst: true)
@@ -293,13 +320,22 @@ struct DefaultButtonReturnTests {
 
     @Test
     func onTheLoanOtherKeysStillGo() async {
-        for (focus, button, combo) in [(Self.cancel, Self.delete, "space"), (Self.cancel, Self.delete, "shift+Return"), (Self.name, Self.ok, "Return"),
+        for (focus, button, combo) in [(Self.cancel, Self.delete, "space"), (Self.cancel, Self.delete, "cmd+Return"), (Self.name, Self.ok, "Return"),
+                                       (E(role: "AXTextArea", value: "draft"), Self.delete, "shift+KP_Enter"),
                                        (E(role: "AXTextArea", value: "draft"), Self.delete, "Return"), (Self.cancel, nil, "Return")] as [(E, E?, String)] {
             let (control, posted) = Self.loan(.field(focus, inSheetOrDialog: true), button: button, asksFirst: true)
             let result = await control.perform("key", ["text": combo])
             #expect(!result.isError, "\(combo) on \(focus.label)")
             #expect(posted.events == [.keyDown, .keyUp], "\(combo) on \(focus.label)")
         }
+    }
+
+    @Test
+    func onTheLoanCommandKeypadEnterInATextAreaIsRefusedWhileAskFirstIsOn() async {
+        let (control, posted) = Self.loan(.field(E(role: "AXTextArea", value: "draft"), inSheetOrDialog: true), button: Self.delete, asksFirst: true)
+        let result = await control.perform("key", ["text": "cmd+KP_Enter"])
+        #expect(result.isError)
+        #expect(posted.events.isEmpty)
     }
 
     // MARK: which button (#429: the choice itself, without an app)
