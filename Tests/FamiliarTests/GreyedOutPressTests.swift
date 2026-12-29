@@ -195,6 +195,89 @@ struct GreyedOutPressTests {
         #expect(f.text(result).hasPrefix("Not pressed: focus moved away from “Continue”"))
     }
 
+    /// Active only after the last look of the wait: what was read before belongs to the greyed-out control, so the
+    /// answer is still "greyed out", whatever it has become.
+    @Test(arguments: Way.allCases)
+    func aButtonThatBecomesActiveJustAfterTheWaitIsNotPressed(way: Way) async {
+        for now in [Self.order, E(role: "AXButton", title: "Skip"), Self.next] {
+            let f = Fixture(Self.next, .greyedOut)
+            f.whenActive(atRead: 6) { $0.info = now }       // one look before the wait, four in it
+            let result = await f.act(way)
+            #expect(f.asked.isEmpty, "\(now.label)")
+            #expect(f.presses == 0 && f.keys.isEmpty, "\(now.label)")
+            #expect(f.text(result) == Self.greyed("Continue"), "\(now.label)")
+            #expect(!result.isError, "\(now.label)")
+        }
+    }
+
+    @Test(arguments: Way.allCases)
+    func aControlThatGoesAwayDuringTheWaitIsSaidToBeGone(way: Way) async {
+        let f = Fixture(Self.next, .greyedOut)
+        f.whenActive { $0.state = .gone }
+        let result = await f.act(way)
+        #expect(f.presses == 0 && f.keys.isEmpty)
+        #expect(f.text(result) == Self.gone("Continue"))
+    }
+
+    // MARK: changed in the last look
+
+    private static func changed(_ from: String, _ to: String) -> String {
+        "Not pressed: “\(from)” changed just before the press\(from == to ? "" : " and is now “\(to)”"). Look again and call find_on_screen before pressing anything."
+    }
+
+    /// Harmless when it was checked, guarded or forbidden once the picture before the press was taken.
+    @Test
+    func aControlThatNeedsAYesByTheLastLookIsNotPressed() async {
+        for now in [Self.order, E(role: "AXButton", title: "Continue", value: "Submit"),
+                    E(role: "AXButton", subrole: "AXCloseButton", title: "Close")] {
+            for answer in [BackgroundActionApproval.Decision.approved, .notAsked] {
+                let f = Fixture(Self.next)
+                f.answer = answer
+                f.duringSnapshot = { $0.info = now }
+                let result = await f.ladder.clickElement(id: 1)
+                #expect(f.asked.isEmpty, "\(now.label)")
+                #expect(f.presses == 0, "\(now.label)")
+                #expect(f.text(result) == Self.changed("Continue", now.label))
+                #expect(!result.isError, "\(now.label)")
+                #expect(f.refusals.isEmpty, "\(now.label)")
+                #expect(f.logged == ["bg: not pressed state=changed"])
+            }
+        }
+    }
+
+    @Test
+    func aBatchStopsAtAControlThatChangedInTheLastLook() async {
+        let f = Fixture(Self.next)
+        f.duringSnapshot = { $0.info = Self.order }
+        let result = await f.ladder.doSteps([["press": 1], ["press": 1]])
+        #expect(f.presses == 0)
+        #expect(f.asked.isEmpty)
+        #expect(!result.isError)
+        #expect(f.text(result) == "1. stopped: \(Self.changed("Continue", "Submit order"))\n2. not run (press #1)\nlook")
+    }
+
+    /// It changes at the very look that says it can be pressed, so its name has to be read after that look.
+    @Test(arguments: Way.allCases)
+    func aControlThatChangesAtTheLastStateLookIsNotPressed(way: Way) async {
+        let f = Fixture(Self.next)
+        f.whenActive(atRead: 3) { $0.info = Self.order }    // before the guard, in the guard, before the press
+        let result = await f.act(way)
+        #expect(f.asked.isEmpty)
+        #expect(f.presses == 0 && f.keys.isEmpty)
+        #expect(f.text(result).contains("“Submit order”"))
+        #expect(f.stateReads == 3)
+    }
+
+    /// A counter or a label that moves on, still harmless: pressed as before.
+    @Test
+    func aControlThatStaysHarmlessInTheLastLookIsPressed() async {
+        let f = Fixture(Self.next)
+        f.duringSnapshot = { $0.info = E(role: "AXButton", title: "Continue (2)") }
+        let result = await f.ladder.clickElement(id: 1)
+        #expect(f.presses == 1)
+        #expect(f.text(result) == "OK — pressed “Continue”")
+    }
+
     @Test(arguments: Way.allCases)
     func aStopDuringTheWaitAsksAndPressesNothing(way: Way) async {
         let f = Fixture(Self.send, .greyedOut)
@@ -368,7 +451,8 @@ struct GreyedOutPressTests {
         var logged: [String] = []
         var worked = 0
         var looks = 0
-        private var stateReads = 0
+        private(set) var stateReads = 0
+        private var activeAt = 3
         private var onActive: ((Fixture) -> Void)?
         private var nodes: [(element: AXUIElement, node: Node)] = []
 
@@ -387,7 +471,7 @@ struct GreyedOutPressTests {
             ladder.readControlState = { [unowned self] el in
                 if let i = index(el) { return nodes[i].node.enabled == false ? .greyedOut : .active }
                 stateReads += 1
-                if let onActive, stateReads == 3 { self.state = .active; onActive(self) }
+                if let onActive, stateReads == activeAt { self.state = .active; onActive(self) }
                 return self.state
             }
             ladder.readPressInfo = { [unowned self] el in
@@ -416,8 +500,9 @@ struct GreyedOutPressTests {
 
         private func index(_ el: AXUIElement) -> Int? { nodes.firstIndex { CFEqual($0.element, el) } }
 
-        /// The control becomes active at the second look of the wait, and `change` happens with it.
-        func whenActive(_ change: @escaping (Fixture) -> Void) { onActive = change }
+        /// The control becomes active at this look at its state, and `change` happens with it. By default that is the
+        /// second look of the wait.
+        func whenActive(atRead read: Int = 3, _ change: @escaping (Fixture) -> Void) { activeAt = read; onActive = change }
 
         /// Finds the control as a task does, so its id carries what it was; the find's log line is dropped.
         func find() {
