@@ -459,7 +459,7 @@ private let relocationScript = #"""
                           "result": "Computer tool sequence complete.", "usage": {}}))
         """#
 
-private struct FakeClaude {
+struct FakeClaude {
     let directory: URL
     let executable: URL
     var captureFile: URL { directory.appendingPathComponent("capture.json") }
