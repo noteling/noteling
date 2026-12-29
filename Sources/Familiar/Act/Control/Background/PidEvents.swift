@@ -88,8 +88,10 @@ enum PidEvents {
 
     /// Make the target window main so posted keys have a first responder: AX set kAXMinimized=false (if minimized)
     /// then kAXMain=true; returns the resulting kAXMain value. AX return codes are meaningless, so the state is read back.
-    static func ensureMain(_ target: TargetWindow) -> Bool {
+    /// For a sheet that is the window under it (#449).
+    static func ensureMain(_ target: TargetWindow, keyWindow: KeyWindow<AXUIElement>) -> Bool {
         let w = target.axWindow
+        if keyWindow.isSheet(w) { return keyWindow.makeMain(under: w) }
         let wasMinimized = target.isMinimized
         if wasMinimized { AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanFalse) }
         AXUIElementSetAttributeValue(w, kAXMainAttribute as CFString, kCFBooleanTrue)
