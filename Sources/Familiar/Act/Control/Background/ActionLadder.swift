@@ -565,7 +565,8 @@ final class ActionLadder {
         var info = first
         if let reason = pressRefusal?(info) { return .text(reason, isError: true) }
         var renamed: ToolResult?
-        if await becameActive(el, info) {
+        let wait = await waitUntilActive(el, info)
+        if wait == .becameActive {
             // The page redrew it while we waited, and a greyed-out "Next" can come back as "Place order". Everything
             // below decides from what it is now.
             info = readPressInfo?(el) ?? axInfo(el)
@@ -574,7 +575,7 @@ final class ActionLadder {
         }
         if isStopped() || Task.isCancelled { return .text("Stopped before pressing the control.", isError: true) }
         let name = info.label.isEmpty ? found?.label ?? "" : info.label
-        let permission = await guardPress(el, info: info, name: name, batch: batch)
+        let permission = await guardPress(el, info: info, name: name, batch: batch, after: wait)
         if let blocked = permission.blocked { return blocked }
         if let renamed, permission.approval?.asked != true { return renamed }
         ghost?.highlight(rectCG: axFrame(el), label: info.label.isEmpty ? nil : String(info.label.prefix(40)))
@@ -597,6 +598,11 @@ final class ActionLadder {
         // A menu can redraw or close during the capture: the item must still be one that may be pressed (#431).
         if info.role == "AXMenuItem", late.role != info.role || classify(late, el) != .safe {
             return .text("Not pressed: the menu changed before “\(info.label)” could be pressed. Look at the window again before pressing it.", isError: true)
+        }
+        // Nor may a harmless control that turned into a guarded one during the capture be pressed: nobody said yes to it.
+        if permission.approval == nil, classify(late, el) != .safe {
+            logBatch("bg: not pressed state=changed")
+            return Self.changedBeforePress(from: name, to: late.label)
         }
         performPress(el)
         ghost?.pulse(count: 1)
@@ -886,17 +892,19 @@ final class ActionLadder {
 
     /// #427, #429: the decision a direct press gets, for the focused control and for the default button a Return can
     /// press, asked for here when it needs asking. At most one question; a guarded default button is the one it names.
-    private func guardKeyPress(_ focus: TypingFocus?, key: KeyBinding, single: Bool, batch: BatchPress?) async -> (blocked: ToolResult?, approval: (approval: PressApproval, element: AXUIElement)?) {
+    private func guardKeyPress(_ focus: TypingFocus?, key: KeyBinding, single: Bool, batch: BatchPress?, after wait: Wait) async -> (blocked: ToolResult?, approval: (approval: PressApproval, element: AXUIElement)?) {
         let button = key.button
         for info in [focus?.info, button?.info].compactMap({ $0 }) {
             if let reason = pressRefusal?(info) { return (.text(reason, isError: true), nil) }
         }
         let focusDecision = focus.map { classify($0.info, $0.element) } ?? .safe
         let pressed: (element: AXUIElement, info: IrreversibleGuard.ElementInfo, belongsToTarget: Bool, decision: IrreversibleGuard.Classification)
+        var waited = Wait.notNeeded     // the wait was for the focused control, not for a default button
         if let button, !focusDecision.isForbidden, classify(button) != .safe {
             pressed = (button.element, button.info, button.belongsToTarget, classify(button))
         } else if let focus {
             pressed = (focus.element, focus.info, focus.belongsToTarget, focusDecision)
+            waited = wait
         } else { return (nil, nil) }
         if case .confirm(let label) = pressed.decision {
             guard single else {
@@ -906,7 +914,7 @@ final class ActionLadder {
                 return (.text("Not pressed: “\(label)” is in another window of \(target.appName), and the key would press it there.", isError: true), nil)
             }
         }
-        let permission = await guardPress(pressed.element, info: pressed.info, decision: pressed.decision, batch: batch, key: key)
+        let permission = await guardPress(pressed.element, info: pressed.info, decision: pressed.decision, batch: batch, key: key, after: waited)
         return (permission.blocked, permission.approval.map { ($0, pressed.element) })
     }
 
@@ -956,7 +964,9 @@ final class ActionLadder {
         var approved: (approval: PressApproval, element: AXUIElement)?
         var binding = keyBinding(combo), pressed = focusedPress(combo, binding.focus)
         var renamed: ToolResult?
-        if let waited = pressed, await becameActive(waited.element, waited.info) {
+        var wait = Wait.notNeeded
+        if let waited = pressed { wait = await waitUntilActive(waited.element, waited.info) }
+        if let waited = pressed, wait == .becameActive {
             guard await clear() else { return busyResult }
             binding = keyBinding(combo)
             pressed = focusedPress(combo, binding.focus)
@@ -967,7 +977,7 @@ final class ActionLadder {
         }
         if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
         if pressed != nil || binding.button != nil {
-            let permission = await guardKeyPress(pressed, key: binding, single: hold == nil && times == 1, batch: batch)
+            let permission = await guardKeyPress(pressed, key: binding, single: hold == nil && times == 1, batch: batch, after: wait)
             if let blocked = permission.blocked { return blocked }
             if let renamed, permission.approval?.approval.asked != true { return renamed }
             if let approval = permission.approval {
@@ -980,9 +990,10 @@ final class ActionLadder {
         let field = approved?.element ?? focus?.element ?? focusedElement()
         let before = await typingSnapshot(field)
         if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
-        if let refused = lateKeyRefusal(combo, approved: approved) { return refused }
         // Only before the first key: a repeated one may itself have used the control up, and then it does nothing.
+        // Before the last look at what it is, so a control that becomes active in between is judged by its new name.
         if approved == nil, let late = focusedPress(combo), let refused = notPressable(late.element, late.info, name: late.info.label) { return refused }
+        if let refused = lateKeyRefusal(combo, approved: approved) { return refused }
         if let hold {
             await postHeldKey(target.pid, code, flags, hold)
         } else {
@@ -1138,26 +1149,33 @@ final class ActionLadder {
         return enabled() == false ? .greyedOut : .active
     }
 
-    /// True when the control was greyed out and became active while this waited. It may have changed too, so the caller
-    /// must read it again before deciding anything.
-    private func becameActive(_ el: AXUIElement, _ info: IrreversibleGuard.ElementInfo) async -> Bool {
-        guard controlState(el, info) == .greyedOut else { return false }
+    /// How the wait for a greyed-out control went. `ended`: it never became active, and this is the last thing seen.
+    private enum Wait: Equatable { case notNeeded, becameActive, ended(ControlState) }
+
+    /// Gives a greyed-out control a moment to become active. It may have changed too, so after `becameActive` the caller
+    /// must read it again before deciding anything; after `ended` it must not press, whatever a later look says.
+    private func waitUntilActive(_ el: AXUIElement, _ info: IrreversibleGuard.ElementInfo) async -> Wait {
+        guard controlState(el, info) == .greyedOut else { return .notNeeded }
         for wait in Self.activeWaits {
             await sleep(wait)
-            if isStopped() || Task.isCancelled { return false }
+            if isStopped() || Task.isCancelled { break }
             switch controlState(el, info) {
             case .greyedOut: continue
-            case .active: return true
-            case .gone: return false
+            case .active: return .becameActive
+            case .gone: return .ended(.gone)
             }
         }
-        return false
+        return .ended(.greyedOut)
     }
 
     /// Nil when the control can take a press; otherwise what the model reads. Not an error: an error from a click ends
     /// every later computer action of the turn, and the model may only have to fill in a field.
-    private func notPressable(_ el: AXUIElement, _ info: IrreversibleGuard.ElementInfo, name: String) -> ToolResult? {
-        switch controlState(el, info) {
+    /// A wait that ran out decides by itself: a control that becomes active a moment later may be another one by then,
+    /// and `info` is what was read before the wait.
+    private func notPressable(_ el: AXUIElement, _ info: IrreversibleGuard.ElementInfo, name: String, after wait: Wait = .notNeeded) -> ToolResult? {
+        let state: ControlState
+        if case .ended(let last) = wait { state = last } else { state = controlState(el, info) }
+        switch state {
         case .active: return nil
         case .greyedOut:
             logBatch("bg: not pressed state=greyed_out")
@@ -1195,9 +1213,13 @@ final class ActionLadder {
         return .text("Not pressed: \(quoted(first.label)) was greyed out and then changed to \(quoted(now.label)). Look again and call find_on_screen before pressing anything.")
     }
 
+    private static func changedBeforePress(from name: String, to now: String) -> ToolResult {
+        .text("Not pressed: \(quoted(name)) changed just before the press\(now == name ? "" : " and is now \(quoted(now))"). Look again and call find_on_screen before pressing anything.")
+    }
+
     /// `name`: what to call the control when it can't say so itself any more.
     private func guardPress(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo, name: String? = nil, decision: IrreversibleGuard.Classification? = nil,
-                            batch: BatchPress? = nil, key: KeyBinding? = nil) async -> (blocked: ToolResult?, approval: PressApproval?) {
+                            batch: BatchPress? = nil, key: KeyBinding? = nil, after wait: Wait = .notNeeded) async -> (blocked: ToolResult?, approval: PressApproval?) {
         let now = decision ?? classify(info, el)
         // The page may have changed since the batch began, and the refresh below accepts a new title. So a control
         // that is guarded, or was when it was found, must still be the one its id was given to (#409). A web menu item
@@ -1208,7 +1230,7 @@ final class ActionLadder {
             return (.text("Not pressed: “\(found.label)” changed since find_on_screen returned it. Call find_on_screen again before pressing it.", isError: true), nil)
         }
         // Before the question: nobody should be asked about a control that can't be pressed.
-        if !now.isForbidden, let refused = notPressable(el, info, name: name ?? info.label) { return (refused, nil) }
+        if !now.isForbidden, let refused = notPressable(el, info, name: name ?? info.label, after: wait) { return (refused, nil) }
         switch now {
         case .safe: return (nil, nil)
         case .forbidden(let why):
