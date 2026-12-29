@@ -755,12 +755,17 @@ final class ActionLadder {
             }))
     }
 
-    /// The window's enabled default button. A window with an open sheet gives Return to the sheet's.
+    /// The enabled default button of the innermost open sheet, or of the window when it has none. A sheet can have its
+    /// own sheet ("Replace?" on a Save sheet). It never falls back to a button behind the sheet. The depth limit only
+    /// keeps a tree that loops from hanging this.
     static func defaultButton<Element>(of window: Element, reading: WindowReading<Element>) -> (element: Element, inSheet: Bool)? {
-        let isSheet = reading.role(window) == "AXSheet"
-        let sheet = isSheet ? nil : reading.children(window).first { reading.role($0) == "AXSheet" }
-        guard let button = reading.defaultButton(sheet ?? window), reading.enabled(button) != false else { return nil }
-        return (button, isSheet || sheet != nil)
+        var front = window
+        for _ in 0..<8 {
+            guard let sheet = reading.children(front).first(where: { reading.role($0) == "AXSheet" }) else { break }
+            front = sheet
+        }
+        guard let button = reading.defaultButton(front), reading.enabled(button) != false else { return nil }
+        return (button, reading.role(front) == "AXSheet")
     }
 
     private func classify(_ button: DefaultButton) -> IrreversibleGuard.Classification {
