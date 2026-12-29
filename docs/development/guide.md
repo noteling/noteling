@@ -270,6 +270,7 @@ context to your configured Claude connection.
 .build/release/Familiar --render-background-task /tmp/tasks # task screen states, fabricated content, no model or desktop capture
 .build/release/Familiar --render-jobs /tmp/jobs            # the Jobs window: the list, a job's page and a matter's page, from fictional files
 .build/release/Familiar --render-pen /tmp/pen               # the pen overlay over a fake page: stickers and the note editor, as a PNG
+build/Noteling.app/Contents/MacOS/Noteling --help          # or -h, also after a command (--type --help): prints the main commands and exits 0; doesn't start the app, read its settings or write anything
 build/Noteling.app/Contents/MacOS/Noteling --ask "question" [url] [--shot] [--control] [--claude-cli]   # headless Claude call, real tool loop
 build/Noteling.app/Contents/MacOS/Noteling --background-click com.apple.calculator --label "7" [--title part] [--say word] [--trust]   # one SkyLight coordinate click in that app's window while another app stays in front; PASS/FAIL per promise; --say prints what the window then says, --trust skips the self-test
 build/Noteling.app/Contents/MacOS/Noteling --find "Add to cart" [--role button] --json   # counts plus one named control on the front browser page; --role takes an Accessibility role (AXButton) or a kind word (button, link, checkbox, text field, pop-up button), any case; exit 0 means the name is in the read, on screen or not: `find.visible` counts the hits on screen (each hit also has its own `visible`)

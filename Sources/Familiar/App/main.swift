@@ -15,6 +15,12 @@ func runApp() {
     withExtendedLifetime(quitSignals) { app.run() }
 }
 
+// First of all (#448): it reads no settings, touches no Keychain, writes nothing and doesn't start the app.
+if let help = CommandHelp.answer(Array(CommandLine.arguments.dropFirst())) {
+    print(help)
+    exit(0)
+}
+
 // Every exit() writes what was already logged (#307). Log writes on its own queue, and the headless commands exit
 // straight after their last timing line; without this, those lines could be lost with the queue.
 atexit { Log.flush() }
