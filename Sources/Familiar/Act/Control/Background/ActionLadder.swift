@@ -735,14 +735,31 @@ final class ActionLadder {
                              belongsToTarget: elementBelongsToTarget(found.element))
     }
 
-    /// The window's enabled default button. A window with an open sheet gives Return to the sheet's.
+    /// How `defaultButton(of:)` reads a window, so its choice can be tested without an app.
+    struct WindowReading<Element> {
+        let children: (Element) -> [Element]
+        let role: (Element) -> String?
+        let defaultButton: (Element) -> Element?
+        /// Nil when it can't be read.
+        let enabled: (Element) -> Bool?
+    }
+
     static func defaultButton(of window: AXUIElement) -> (element: AXUIElement, inSheet: Bool)? {
-        let isSheet = AX.string(window, kAXRoleAttribute) == "AXSheet"
-        let sheet = isSheet ? nil : AX.children(window).first { AX.string($0, kAXRoleAttribute) == "AXSheet" }
-        guard let button = AX.element(sheet ?? window, kAXDefaultButtonAttribute) else { return nil }
-        var enabled: CFTypeRef?
-        if AXUIElementCopyAttributeValue(button, kAXEnabledAttribute as CFString, &enabled) == .success,
-           let enabled = enabled as? NSNumber, !enabled.boolValue { return nil }
+        defaultButton(of: window, reading: WindowReading(
+            children: { AX.children($0) }, role: { AX.string($0, kAXRoleAttribute) },
+            defaultButton: { AX.element($0, kAXDefaultButtonAttribute) },
+            enabled: {
+                var enabled: CFTypeRef?
+                guard AXUIElementCopyAttributeValue($0, kAXEnabledAttribute as CFString, &enabled) == .success else { return nil }
+                return (enabled as? NSNumber)?.boolValue
+            }))
+    }
+
+    /// The window's enabled default button. A window with an open sheet gives Return to the sheet's.
+    static func defaultButton<Element>(of window: Element, reading: WindowReading<Element>) -> (element: Element, inSheet: Bool)? {
+        let isSheet = reading.role(window) == "AXSheet"
+        let sheet = isSheet ? nil : reading.children(window).first { reading.role($0) == "AXSheet" }
+        guard let button = reading.defaultButton(sheet ?? window), reading.enabled(button) != false else { return nil }
         return (button, isSheet || sheet != nil)
     }
 

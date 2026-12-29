@@ -217,6 +217,73 @@ struct DefaultButtonReturnTests {
         }
     }
 
+    // MARK: which button (#429: the choice itself, without an app)
+
+    /// A window as a tree of names. Every sheet is a child of what it is attached to.
+    private struct Tree {
+        var children: [String: [String]] = [:]
+        var buttons: [String: String] = [:]
+        var enabled: [String: Bool] = [:]
+
+        @MainActor func pick(from start: String) -> String? {
+            let found = ActionLadder.defaultButton(of: start, reading: .init(
+                children: { children[$0] ?? [] }, role: { $0.hasPrefix("sheet") ? "AXSheet" : $0 == "window" ? "AXWindow" : "AXGroup" },
+                defaultButton: { buttons[$0] }, enabled: { enabled[$0] }))
+            return found.map { "\($0.element)\($0.inSheet ? " in sheet" : "")" }
+        }
+    }
+
+    private static let stacked = Tree(children: ["window": ["group", "sheet1"], "sheet1": ["group", "sheet2"]],
+                                      buttons: ["window": "Open", "sheet1": "Save", "sheet2": "Replace"],
+                                      enabled: ["Open": true, "Save": true, "Replace": true])
+
+    @Test
+    func withoutASheetTheWindowsOwnButtonCounts() {
+        #expect(Tree(children: ["window": ["group"]], buttons: ["window": "Open"], enabled: ["Open": true]).pick(from: "window") == "Open")
+        #expect(Tree(children: ["window": ["group"]]).pick(from: "window") == nil)
+    }
+
+    @Test(arguments: ["window", "sheet1"])
+    func anOpenSheetsButtonCounts(start: String) {
+        var tree = Self.stacked
+        tree.children["sheet1"] = ["group"]
+        #expect(tree.pick(from: start) == "Save in sheet")
+    }
+
+    @Test(arguments: ["window", "sheet1", "sheet2"])
+    func theInnermostOfTwoStackedSheetsCounts(start: String) {
+        #expect(Self.stacked.pick(from: start) == "Replace in sheet")
+    }
+
+    @Test(arguments: ["window", "sheet1", "sheet2"])
+    func aSheetWithoutADefaultButtonNeverFallsBack(start: String) {
+        var tree = Self.stacked
+        tree.buttons["sheet2"] = nil
+        #expect(tree.pick(from: start) == nil)
+    }
+
+    @Test
+    func aDisabledButtonDoesNotCountAndNothingReplacesIt() {
+        var tree = Self.stacked
+        tree.enabled["Replace"] = false
+        #expect(tree.pick(from: "window") == nil)
+        #expect(Tree(buttons: ["window": "Open"], enabled: ["Open": false]).pick(from: "window") == nil)
+    }
+
+    @Test
+    func aButtonWhoseEnabledStateCannotBeReadStillCounts() {
+        var tree = Self.stacked
+        tree.enabled = [:]
+        #expect(tree.pick(from: "window") == "Replace in sheet")
+        #expect(Tree(buttons: ["window": "Open"]).pick(from: "window") == "Open")
+    }
+
+    @Test
+    func sheetsThatNeverEndStillGiveAnAnswer() {
+        let tree = Tree(children: ["window": ["sheet1"], "sheet1": ["sheet1"]], buttons: ["window": "Open", "sheet1": "Save"])
+        #expect(tree.pick(from: "window") == "Save in sheet")
+    }
+
     // MARK: fixtures
 
     @MainActor final class Posted { var events: [CGEventType] = [] }
