@@ -190,6 +190,39 @@ struct TargetWindow {
                                      title: AX.string(axWindow, kAXTitleAttribute) ?? ""))
     }
 
+    struct Under {
+        let window: TargetWindow
+        let isSheet: Bool
+    }
+
+    /// What is under the sheet a task works in, nearest first, read while the sheets are open (#454). Empty for an
+    /// ordinary window. It ends early at one that can't be read.
+    func under(_ windows: KeyWindow<AXUIElement>) -> [Under] {
+        var out: [Under] = [], ids: Set<CGWindowID> = [cgWindowID], node = axWindow
+        while out.count < 8, let below = windows.directlyUnder(node), let frame = Self.axFrameCG(below), frame.width > 0, frame.height > 0,
+              let id = Self.windowID(pid: pid, near: frame, except: ids, within: 8) {
+            let window = TargetWindow(pid: pid, bundleID: bundleID, appName: appName, cgWindowID: id, axApp: axApp, axWindow: below,
+                                      toolkit: toolkit, backingScale: backingScale, scWindow: nil, frameCG: frame,
+                                      title: AX.string(below, kAXTitleAttribute) ?? "")
+            out.append(Under(window: window, isSheet: windows.isSheet(below)))
+            ids.insert(id)
+            node = below
+        }
+        return out
+    }
+
+    /// `unknown`: it can't be read, or the app doesn't answer. That is never taken for closed.
+    enum Presence { case open, closed, unknown }
+
+    var presence: Presence {
+        var role: CFTypeRef?
+        switch AXUIElementCopyAttributeValue(axWindow, kAXRoleAttribute as CFString, &role) {
+        case .success: return .open
+        case .invalidUIElement: return .closed
+        default: return .unknown
+        }
+    }
+
     /// Bundle id prefixes for the Chromium family, Safari is WebKit, an app bundle carrying the Electron framework is
     /// Electron, one carrying Chromium under another name is Chromium, anything else with a bundle is AppKit.
     static func toolkit(bundleID: String, bundleURL: URL?) -> Toolkit {
@@ -662,8 +695,9 @@ struct TargetWindow {
     }
 
     /// The pid's window whose bounds sit closest to the AX frame.
-    private static func windowID(pid: pid_t, near frame: CGRect) -> CGWindowID? {
-        cgWindows().filter { $0.pid == pid }.min { distance($0.bounds, frame) < distance($1.bounds, frame) }?.id
+    private static func windowID(pid: pid_t, near frame: CGRect, except others: Set<CGWindowID> = [], within limit: CGFloat = .infinity) -> CGWindowID? {
+        cgWindows().filter { $0.pid == pid && !others.contains($0.id) && distance($0.bounds, frame) <= limit }
+            .min { distance($0.bounds, frame) < distance($1.bounds, frame) }?.id
     }
 }
 

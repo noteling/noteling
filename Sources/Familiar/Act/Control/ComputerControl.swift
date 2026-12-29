@@ -141,6 +141,13 @@ final class ComputerController {
     private var ghost: GhostCursorPanel?
     private var conflict: ConflictMonitor?
     private var watch: TargetWatch?
+    // What a sheet that closes hands the task to (#454); not used yet.
+    private(set) var usedSince: Date?
+    var readUnder: (TargetWindow) -> [TargetWindow.Under] = { $0.under(.live($0.axApp)) }
+    var presence: (TargetWindow) -> TargetWindow.Presence = { $0.presence }
+    var mayWorkIn: (TargetWindow) -> Bool = { _ in true }
+    func rememberUnder(_ target: TargetWindow) {}
+    func personUsedTheTarget() {}
     private var warmUp: (target: TargetWindow, state: TargetWindow.AXWarmUp)?
     private var warmingPIDs: Set<pid_t> = []             // apps with a warm-up still in flight
     /// Holds a Chromium browser or Firefox target on through BrowserAccessibility's book for the whole task, so a hold

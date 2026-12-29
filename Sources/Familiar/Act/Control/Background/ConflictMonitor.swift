@@ -69,6 +69,10 @@ import AppKit
     /// How long the person must leave the target alone after using it before Noteling carries on.
     static let yieldSeconds: TimeInterval = 2.5
     private var yieldedUntil: Date?
+    var onUse: () -> Void = {}
+    var sheetsUnder: Set<CGWindowID> = []
+    var topWindowAt: (CGPoint) -> CGWindowID? = { ConflictMonitor.topWindow(atCG: $0, excludingPID: ProcessInfo.processInfo.processIdentifier) }
+    var frontmostPID: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
     private let onAbortRecord: () -> Void
     private var monitor: Any?
     private var activation: NSObjectProtocol?

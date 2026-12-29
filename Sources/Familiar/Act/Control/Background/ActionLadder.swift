@@ -13,6 +13,10 @@ final class ActionLadder {
     var target: TargetWindow
     private(set) var space: CaptureSpace
     var maxLongEdge: Int
+    /// The sheet this task works in has closed (#454).
+    var sheetClosed = false
+    /// When the task last sent a press, a click, a key or text.
+    var lastSent: Date?
     var preciseClicks = false                    // Config flag and the SkyLight self-test both passed
     var monitor: ConflictMonitor?
     var ghost: GhostCursorPanel?
