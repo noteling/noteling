@@ -459,7 +459,7 @@ private let relocationScript = #"""
                           "result": "Computer tool sequence complete.", "usage": {}}))
         """#
 
-private struct FakeClaude {
+struct FakeClaude {
     let directory: URL
     let executable: URL
     var captureFile: URL { directory.appendingPathComponent("capture.json") }
@@ -567,6 +567,24 @@ extension ClaudeCodeClientTests {
         #expect(reply.ended == expected)
         #expect(lines == [expected.line])
         #expect(!lines.joined().contains("MUST-NOT-BE-LOGGED"))
+    }
+
+    /// The same turn with the screenshot refused instead: the line says so, and names the click that didn't run after it.
+    @Test
+    func testRefusedStepIsNotLoggedAsAFailure() async throws {
+        let fixture = try FakeClaude(script: relocationScript)
+        defer { fixture.remove() }
+        let client = ClaudeCodeClient(config: fixture.config)
+        client.maxToolRounds = 40
+        var lines: [String] = []
+        client.logger = { lines.append($0) }
+        var messages: [[String: Any]] = [["role": "user", "content": "Fill in the form."]]
+        let reply = try await client.converse(system: "Use the supplied computer tools.", tools: [["type": "computer_toolset_20260801"]],
+                                              messages: &messages, executor: { name, _, _ in
+            name == "screenshot" ? .refusal("Not done.") : .text("OK")
+        }, onStatus: { _ in })
+        #expect(reply.ended == TurnEnd(kind: .answer, calls: 2, cap: 40, latchedBy: "screenshot", latchedByRefusal: true, blockedAction: "left_click"))
+        #expect(lines == ["turn: ended answer, 2 of 40 tool calls, computer actions stopped after screenshot was refused, left_click not run"])
     }
 
     @Test

@@ -617,8 +617,7 @@ final class ActionLadder {
     /// Rung A for text fields: give the field keyboard focus. Nil when it did not take.
     private func focus(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo, verdict report: ((Verdict) -> Void)? = nil) async -> ToolResult? {
         if case .forbidden(let why) = IrreversibleGuard.classifyType(into: info) {
-            onRefused?(TaskHandback.refusal(forbidden: why))
-            return .text("Not done: \(why).", isError: true)
+            return refuse(TaskHandback.refusal(forbidden: why), "Not done: \(why).")
         }
         let before = await snapshot(element: el, cropAroundCG: nil)
         axSet(el, kAXFocusedAttribute, kCFBooleanTrue)
@@ -633,6 +632,12 @@ final class ActionLadder {
         }
     }
 
+    /// Every no, a guard's or the person's: noted for the task's card, and marked so that a client doesn't take it for a failure.
+    private func refuse(_ refusal: TaskRefusal, _ message: String) -> ToolResult {
+        onRefused?(refusal)
+        return .refusal(message)
+    }
+
     // MARK: type / keys
 
     private func type(_ text: String, verdict report: ((Verdict) -> Void)? = nil) async -> ToolResult {
@@ -642,16 +647,14 @@ final class ActionLadder {
         let field = focus.element
         let info = focus.info
         if case .forbidden(let why) = IrreversibleGuard.classifyType(into: info) {
-            onRefused?(TaskHandback.refusal(forbidden: why))
-            return .text("Not done: \(why). Noteling never types there.", isError: true)
+            return refuse(TaskHandback.refusal(forbidden: why), "Not done: \(why). Noteling never types there.")
         }
         // #333: posted keys turn "\n" into Return, which can send a filled composer. A text area takes the newlines
         // through the Accessibility insert below instead (no key is posted); any other field refuses before typing.
         var keysMaySend = false
         if case .forbidden(let why) = IrreversibleGuard.classifyTypedReturn(text, into: info, inSheetOrDialog: returnAnswersDialog("Return", focus)) {
             guard role == "AXTextArea" else {
-                onRefused?(TaskHandback.refusal(forbidden: why))
-                return .text(IrreversibleGuard.composerReturnMessage(why), isError: true)
+                return refuse(TaskHandback.refusal(forbidden: why), IrreversibleGuard.composerReturnMessage(why))
             }
             keysMaySend = true
         }
@@ -707,8 +710,7 @@ final class ActionLadder {
     /// The refusal for a key that would type into the focused password field or sign in from it; nil when the key may go.
     private func passwordKeyRefusal(_ combo: String) -> ToolResult? {
         guard let info = typingFocus()?.info, case .forbidden(let why) = IrreversibleGuard.classifyPasswordKey(combo, into: info) else { return nil }
-        onRefused?(TaskHandback.refusal(forbidden: why))
-        return .text("Not done: \(why). Noteling never types there or presses Return in it; filling it in and signing in are the person's own steps.", isError: true)
+        return refuse(TaskHandback.refusal(forbidden: why), "Not done: \(why). Noteling never types there or presses Return in it; filling it in and signing in are the person's own steps.")
     }
 
     /// `passwordKeyRefusal`, or (#333) the refusal for a Return that can send in the focused, filled message box; nil
@@ -718,8 +720,7 @@ final class ActionLadder {
         let focus = typingFocus()
         guard case .forbidden(let why) = IrreversibleGuard.classifyKey(combo, focused: focus?.info, inSheetOrDialog: focus.map { returnAnswersDialog(combo, $0) } ?? false),
               why == IrreversibleGuard.composerReturnReason || why == IrreversibleGuard.addressBarReturnReason else { return nil }
-        onRefused?(TaskHandback.refusal(forbidden: why))
-        return .text(IrreversibleGuard.composerReturnMessage(why), isError: true)
+        return refuse(TaskHandback.refusal(forbidden: why), IrreversibleGuard.composerReturnMessage(why))
     }
 
     private func typingFocus() -> TypingFocus? {
@@ -905,8 +906,7 @@ final class ActionLadder {
 
     private func key(_ combo: String, times: Int, hold: Double?, batch: BatchPress? = nil, verdict report: ((Verdict) -> Void)? = nil) async -> ToolResult {
         if case .forbidden(let why) = IrreversibleGuard.classifyKey(combo) {
-            onRefused?(TaskHandback.refusal(forbidden: why))
-            return .text("Not done: \(why). Noteling never does that in the background.", isError: true)
+            return refuse(TaskHandback.refusal(forbidden: why), "Not done: \(why). Noteling never does that in the background.")
         }
         // #333: Return (or Cmd/Ctrl+Return) in a filled message box sends it; that goes through send_message, which
         // asks. Refused in ask-first and smooth alike, before any key is posted. Any focused field of the app counts,
@@ -1089,8 +1089,7 @@ final class ActionLadder {
         switch now {
         case .safe: return (nil, nil)
         case .forbidden(let why):
-            onRefused?(TaskHandback.refusal(forbidden: why))
-            return (.text("Not done: \(why). Noteling never does that in the background.", isError: true), nil)
+            return (refuse(TaskHandback.refusal(forbidden: why), "Not done: \(why). Noteling never does that in the background."), nil)
         case .confirm(let label):
             guard let requestApproval else {
                 return (.text("Not pressed: “\(label)” needs approval in the background task screen, which is unavailable in this session.", isError: true), nil)
@@ -1130,8 +1129,7 @@ final class ActionLadder {
                 }
                 return (nil, approval)
             case .denied:
-                onRefused?(TaskHandback.refusal(declined: label))
-                return (.text("Not pressed: the user declined “\(label)”. Leave this action undone; do not request it again unless the user asks.", isError: true), nil)
+                return (refuse(TaskHandback.refusal(declined: label), "Not pressed: the user declined “\(label)”. Leave this action undone; do not request it again unless the user asks."), nil)
             case .timedOut:
                 return (.text("Not pressed: approval for “\(label)” timed out. Leave this action undone.", isError: true), nil)
             case .cancelled:

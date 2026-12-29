@@ -31,7 +31,7 @@ struct MouseLoanClickGuardTests {
     func aClickOnSendIsRefusedWithNoButtonEvent(_ name: String) async {
         let fixture = Fixture(Self.send)
         let result = await fixture.control.perform(name, ["coordinate": [100, 100]])
-        #expect(result.isError)
+        #expect(result.isError && result.refused)
         #expect((result.content as? String)?.hasPrefix("Not done:") == true)
         #expect((result.content as? String)?.contains("Send") == true)
         #expect(fixture.buttonEvents.isEmpty)

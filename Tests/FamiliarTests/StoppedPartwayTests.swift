@@ -288,12 +288,16 @@ struct StoppedPartwayTests {
         /// Runs a whole background task whose model makes these calls and then answers "The reply.".
         func task(ended: TurnEnd = TurnEnd(kind: .answer, calls: 2, cap: 40),
                   _ calls: @escaping @MainActor (Call) async -> Void) async throws -> BackgroundTaskRecord {
-            let id = UUID()
-            let task = try desktop.executor.begin(TaskRequest(id: id, title: "Fill the form"))
-            let client = ScriptedClient(ended: ended) { [unowned self] executor in
+            try await task(client: ScriptedClient(ended: ended) { [unowned self] executor in
                 self.executor = executor
                 await calls { name, input in await executor(name, input, nil) }
-            }
+            })
+        }
+
+        /// The same task on any client, so how the turn ends can be the client's own word.
+        func task(client: any ConversationClient) async throws -> BackgroundTaskRecord {
+            let id = UUID()
+            let task = try desktop.executor.begin(TaskRequest(id: id, title: "Fill the form"))
             let result = try await task.run(TaskPlan(content: [["type": "text", "text": "Fill the form"]]) { [unowned self] in
                 try await desktop.prepare(id: id, registry: Self.registry(), context: nil, background: true,
                                           resolveFrontmost: false, lookAtScreen: { .text("unused") })

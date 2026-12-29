@@ -89,12 +89,14 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
                   executor: @escaping ToolExecutor, onStatus: @escaping (String) -> Void) async throws -> ClaudeReply {
         // How the turn ended, logged once whichever way it leaves (codes and counts only).
         var toolCalls = 0
-        var latchedBy: String?
+        var latch = TurnEnd(kind: .failed, calls: 0, cap: 0)   // only which computer action stopped the later ones
         var endKind = TurnEnd.Kind.failed
         var modelTurns: Int?
         var logsEnd = true
         func ended() -> TurnEnd {
-            TurnEnd(kind: endKind, calls: toolCalls, cap: maxToolRounds, latchedBy: latchedBy, modelTurns: modelTurns)
+            var end = latch
+            end.kind = endKind; end.calls = toolCalls; end.cap = maxToolRounds; end.modelTurns = modelTurns
+            return end
         }
         defer { if logsEnd { logger(ended().line) } }
         guard let executable = Self.executable(path: options.executablePath) else {
@@ -195,7 +197,9 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
 
                 if let active = pending, let result = active.result.take() {
                     Self.appendResult(result, pending: active, messages: &messages)
-                    if result.isError && active.binding.toolset == "computer" && latchedBy == nil { latchedBy = active.binding.originalName }
+                    if result.isError && active.binding.toolset == "computer" && !active.blocked {
+                        latch.computerActionFailed(active.binding.originalName, refused: result.refused)
+                    }
                     try workspace.writeJSON(Self.mcpResult(result), to: "responses/\(active.identifier).json")
                     pending = nil
                     onStatus("Thinking with Claude Code…")
@@ -214,7 +218,8 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
                         continue
                     }
                     let identifier = request.deletingPathExtension().lastPathComponent
-                    let failed = latchedBy != nil && binding.toolset == "computer"
+                    let failed = latch.latchedBy != nil && binding.toolset == "computer"
+                    if failed { latch.computerActionBlocked(binding.originalName) }
                     let invalid = !Self.validComputerArguments(arguments, for: binding)
                     if !failed && !invalid && toolCalls >= maxToolRounds {
                         // #319: Claude Code's --max-turns did not hold a turn to the cap (81 calls against 40), so
@@ -236,7 +241,7 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
                         if invalid { resultBox.put(.text("Invalid computer action arguments. Stop and explain the failure.", isError: true)); return }
                         resultBox.put(await executor(binding.originalName, arguments, binding.toolset))
                     }
-                    pending = PendingCLITool(identifier: identifier, binding: binding, result: resultBox, task: task)
+                    pending = PendingCLITool(identifier: identifier, binding: binding, blocked: failed, result: resultBox, task: task)
                 }
                 if var reading = partial {
                     if let text = reading.read() { firstResponse("text"); onText?(text) }
@@ -533,6 +538,8 @@ struct CLIToolBinding {
 private struct PendingCLITool {
     let identifier: String
     let binding: CLIToolBinding
+    /// An earlier computer action stopped this one before it ran.
+    let blocked: Bool
     let result: CLIToolResultBox
     let task: Task<Void, Never>
 }

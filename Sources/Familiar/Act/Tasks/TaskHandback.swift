@@ -63,14 +63,14 @@ struct TaskHandback: Equatable {
     /// How a task's reply files: the person's Stop first, then a refusal, then a latched failure, the step limit or a
     /// timeout (handed back), then the model's own report that it gave up (`left`, #428), else a result. That report
     /// never changes an earlier one of these; it only adds its lines. `otherWay` is the card's line when the task was
-    /// finished by another route after the refusals: a result, but only at an ordinary end.
+    /// finished by another route after the refusals: a result, but only at an ordinary end with nothing else left undone.
     static func end(ended: TurnEnd?, stopped: Bool, refusedBy: String?,
                     left: TaskEnding? = nil, otherWay: String? = nil) -> (outcome: BackgroundTaskOutcome, handback: TaskHandback?) {
         if stopped { return (.stopped, nil) }
         func back(_ line: String, keepGoing: Bool) -> TaskHandback {
             TaskHandback(stoppedAt: line, canKeepGoing: keepGoing, also: left?.stoppedAt, next: left?.next)
         }
-        if refusedBy != nil, let otherWay, ended?.kind == .answer, ended?.latchedBy == nil {
+        if refusedBy != nil, let otherWay, ended?.kind == .answer, onlyRefused(ended) {
             return (.completed, TaskHandback(stoppedAt: otherWay, canKeepGoing: false))
         }
         if let refusedBy { return (.failed, back(refusedBy, keepGoing: false)) }
@@ -82,6 +82,11 @@ struct TaskHandback: Equatable {
         }
         guard let left else { return (.completed, nil) }
         return (.handedBack, TaskHandback(stoppedAt: left.stoppedAt, canKeepGoing: true, next: left.next))
+    }
+
+    /// No computer action failed, and a refused one kept none from running that could have changed something.
+    private static func onlyRefused(_ ended: TurnEnd?) -> Bool {
+        ended?.latchedBy == nil || (ended?.latchedByRefusal == true && ended?.blockedAction == nil)
     }
 
     /// The person declined an ask-first approval.

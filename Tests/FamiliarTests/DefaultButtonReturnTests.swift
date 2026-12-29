@@ -27,7 +27,7 @@ struct DefaultButtonReturnTests {
         let result = await f.ladder.run("key", ["text": combo])
         #expect(f.asked == ["Delete"])
         #expect(f.keys.isEmpty)
-        #expect(result.isError)
+        #expect(result.isError && result.refused)
         #expect(f.refusals.count == 1)
     }
 
