@@ -110,6 +110,42 @@ import Testing
         #expect(text.contains("if the user wants to be asked first, it shows them for one-action approval"))
     }
 
+    // MARK: the mouse on loan
+
+    /// Only the text: a loan that starts puts monitors on the person's real mouse and keys, so no test starts one.
+    @Test func aBorrowedMouseIsHandedOverOnlyAfterAYes() {
+        let rest = "Take a screenshot first: coordinates are now pixels of the whole display. Do the foreground part in one go, then call give_the_mouse_back."
+        #expect(ComputerController.mouseBorrowed(asked: true).content as? String == "The user handed you the mouse. \(rest)")
+        #expect(ComputerController.mouseBorrowed(asked: false).content as? String
+            == "You borrowed the mouse without asking. The user was not asked, because asking first is turned off in Settings. Don't say they agreed to it. \(rest)")
+    }
+
+    enum NoLoan: CaseIterable { case saidNo, windowChanged, noTaskScreen }
+
+    /// Through the real call. "The user said not now" was also the answer when they had said yes or were never asked.
+    @Test(arguments: NoLoan.allCases)
+    func withoutTheMouseNothingClaimsWhatTheUserSaid(why: NoLoan) async {
+        let f = Fixture(asksFirst: true)
+        if why == .noTaskScreen { f.control.peek = nil }
+        var result: ToolResult?
+        let task = Task { result = await f.control.askForMouse(["reason": "a drag"]) }
+        if why != .noTaskScreen {
+            for _ in 0..<2_000 where f.feed.onGoAhead == nil { await Task.yield() }
+            #expect(f.feed.onGoAhead != nil && f.feed.onNotNow != nil)
+            if why == .windowChanged {
+                f.ladder.target = f.otherWindow
+                f.feed.onGoAhead?()
+            } else {
+                f.feed.onNotNow?()
+            }
+        }
+        await task.value
+        #expect(!f.control.grantActive)
+        #expect(result?.isError == true)
+        #expect(result?.content as? String == "You didn't get the mouse. Do what you can in the background, or stop and say what is left to do by hand.")
+        f.control.end()
+    }
+
     @MainActor private final class Fixture {
         let control: ComputerController
         let ladder: ActionLadder
@@ -122,6 +158,7 @@ import Testing
         var captions: [String] = []
         private var bindingChecks = 0, draftReads = 0
         private let draft: KeyboardMessageDraft
+        let otherWindow: TargetWindow
 
         init(asksFirst: Bool, loan: Bool = false) {
             let window = AXUIElementCreateApplication(-23490)
@@ -129,6 +166,9 @@ import Testing
             let target = TargetWindow(pid: -23490, bundleID: "test.asked", appName: "Fixture", cgWindowID: 14,
                                       axApp: window, axWindow: window, toolkit: .appKit, backingScale: 1,
                                       scWindow: nil, frameCG: frame, title: "Conversation")
+            otherWindow = TargetWindow(pid: -23490, bundleID: "test.asked", appName: "Fixture", cgWindowID: 15,
+                                       axApp: window, axWindow: window, toolkit: .appKit, backingScale: 1,
+                                       scWindow: nil, frameCG: frame, title: "Another")
             draft = KeyboardMessageDraft(pid: target.pid, windowID: target.cgWindowID, window: window, field: window,
                                          windowTitle: target.title, windowFrame: frame, role: "AXTextArea",
                                          context: ["Message to Avery"], text: "Hello")

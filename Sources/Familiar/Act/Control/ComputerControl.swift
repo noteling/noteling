@@ -723,7 +723,7 @@ final class ComputerController {
         if Task.isCancelled || stopped { return .text("Stopped.", isError: true) }
         guard lane == .background, active, ladder != nil else { return .text("You already have the mouse: this is the foreground lane.", isError: true) }
         if grantActive { return .text("You already have the mouse. Do the foreground part now, then give_the_mouse_back.", isError: true) }
-        guard let peek else { return .text("The user said not now (no task screen to ask on). Do what you can in the background, or stop and say what is left to do by hand.", isError: true) }
+        guard let peek else { return Self.mouseNotBorrowed }
         beginBackgroundTaskIfNeeded(for: "ask_for_the_mouse")
         let requestWindow = ladder?.target.cgWindowID
         let reason = (input["reason"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -761,10 +761,19 @@ final class ComputerController {
         guard allowed, active, !stopped, !Task.isCancelled, ladder?.target.cgWindowID == requestWindow else {
             peek.phase = stopped ? .stopped : .working
             caption("Carrying on without the mouse")
-            return .text("The user said not now. Do what you can in the background, or stop and say what is left to do by hand.", isError: true)
+            return Self.mouseNotBorrowed
         }
         enterGrant()
-        return .text("The user handed you the mouse. Take a screenshot first: coordinates are now pixels of the whole display. Do the foreground part in one go, then call give_the_mouse_back.")
+        return Self.mouseBorrowed(asked: !unasked)
+    }
+
+    /// Without the mouse for any reason: a no, no answer in time, no task screen to ask on, or another target window.
+    static let mouseNotBorrowed = ToolResult.text("You didn't get the mouse. Do what you can in the background, or stop and say what is left to do by hand.", isError: true)
+
+    /// `asked` is false when the loan started on its own because asking first is off, so nothing may say they agreed.
+    static func mouseBorrowed(asked: Bool) -> ToolResult {
+        .text((asked ? "The user handed you the mouse." : "You borrowed the mouse without asking. The user was not asked, because asking first is turned off in Settings. Don't say they agreed to it.")
+              + " Take a screenshot first: coordinates are now pixels of the whole display. Do the foreground part in one go, then call give_the_mouse_back.")
     }
 
     /// How long the person's hands must have been still before a loan of the real mouse starts on its own.
