@@ -178,12 +178,15 @@ struct GreyedOutPressTests {
 
     @Test
     func aNarrowedRequestIsCheckedAgainAfterTheWait() async {
-        let f = Fixture(Self.next, .greyedOut)
-        f.ladder.pressRefusal = { $0.value == "2" ? "not in this request" : nil }
-        f.whenActive { $0.info.value = "2" }
-        let result = await f.ladder.clickElement(id: 1)
-        #expect(f.presses == 0)
-        #expect(f.text(result) == "not in this request")
+        for now in [Self.next, Self.order] {        // the second would raise a question if the request allowed it
+            let f = Fixture(Self.next, .greyedOut)
+            f.ladder.pressRefusal = { $0.value == "2" ? "not in this request" : nil }
+            f.whenActive { $0.info = now; $0.info.value = "2" }
+            let result = await f.ladder.clickElement(id: 1)
+            #expect(f.asked.isEmpty, "\(now.label)")
+            #expect(f.presses == 0, "\(now.label)")
+            #expect(f.text(result) == "not in this request", "\(now.label)")
+        }
     }
 
     @Test
