@@ -292,6 +292,102 @@ struct SheetKeysTests {
         #expect(f.presses == [Fixture.okButton])
     }
 
+    // MARK: Return while the task works in the window behind the sheet
+
+    @Test func fromTheWindowBehindReturnPressesTheSheetsButtonOnce() async {
+        let f = Fixture(worksIn: Fixture.parent)
+        let r = await f.key("Return")
+        #expect(f.asked == ["OK"])
+        #expect(f.presses == [Fixture.okButton])
+        #expect(f.keys.isEmpty)
+        #expect(f.text(r).contains("Noteling pressed “OK” instead of sending Return."))
+        let unasked = Fixture(worksIn: Fixture.parent)
+        unasked.answer = .notAsked
+        #expect(!unasked.text(await unasked.key("Return")).contains("The user approved"))
+        #expect(unasked.presses == [Fixture.okButton])
+    }
+
+    @Test func fromTheWindowBehindAButtonWithoutAPressIsNotAskedAbout() async {
+        let f = Fixture(worksIn: Fixture.parent)
+        f.pressable = false
+        _ = await f.key("Return")
+        #expect(f.asked.isEmpty && f.presses.isEmpty && f.keys.isEmpty)
+    }
+
+    /// The field, the button and the window with focus must be one sheet of our window, or nobody is asked.
+    @Test(arguments: ["button in a sheet on it", "field in a sheet on it", "focus on another sheet"])
+    func fromTheWindowBehindAnotherSheetsButtonIsNotPressed(_ kind: String) async {
+        let f = Fixture(worksIn: Fixture.parent)
+        f.parents[Fixture.outerSheet] = Fixture.sheet
+        switch kind {
+        case "button in a sheet on it": f.parents[Fixture.okButton] = Fixture.outerSheet
+        case "field in a sheet on it": f.parents[Fixture.group] = Fixture.outerSheet; f.focusAfterMain = Fixture.outerSheet
+        default: f.focusAfterMain = Fixture.outerSheet
+        }
+        let r = await f.key("Return")
+        #expect(f.asked.isEmpty && f.presses.isEmpty && f.keys.isEmpty)
+        #expect(f.text(r).contains("Not "))
+    }
+
+    @Test func fromTheWindowBehindASheetOnASheetIsAnswered() async {
+        let f = Fixture(worksIn: Fixture.parent)
+        f.parents[Fixture.sheet] = Fixture.outerSheet
+        f.parents[Fixture.outerSheet] = Fixture.parent
+        _ = await f.key("Return")
+        #expect(f.presses == [Fixture.okButton])
+    }
+
+    /// The key goes on as it did before: another window's sheet, a panel, no readable field, another kind of field.
+    @Test(arguments: ["another window's sheet", "panel", "sheet on a panel", "no focus", "search"])
+    func fromTheWindowBehindEverythingElseStaysAKey(_ kind: String) async {
+        let f = Fixture(worksIn: Fixture.parent)
+        switch kind {
+        case "another window's sheet": f.parents[Fixture.sheet] = Fixture.other
+        case "panel": f.panels = [Fixture.sheet]
+        case "sheet on a panel":
+            f.parents[Fixture.sheet] = Fixture.outerSheet
+            f.parents[Fixture.outerSheet] = Fixture.parent
+            f.panels = [Fixture.outerSheet]
+        case "no focus": f.focused = nil
+        default: f.focused = E(role: "AXTextField", subrole: "AXSearchField")
+        }
+        _ = await f.key("Return")
+        #expect(f.keys == [36])
+        #expect(f.presses.isEmpty)
+    }
+
+    @Test func fromTheWindowBehindOtherKeysAreSentAsBefore() async {
+        for combo in ["Tab", "Escape"] {
+            let f = Fixture(worksIn: Fixture.parent)
+            _ = await f.key(combo)
+            #expect(f.keys.count == 1 && f.presses.isEmpty)
+        }
+    }
+
+    /// The sheet closes, or another one opens, while the person decides or in the last moment before the press.
+    @Test(arguments: ["closed", "button moved", "field moved", "field gone", "sheet moved", "all moved"], [true, false])
+    func fromTheWindowBehindAChangedSheetIsNotAnswered(_ kind: String, _ whileAsking: Bool) async {
+        let f = Fixture(worksIn: Fixture.parent)
+        f.parents[Fixture.outerSheet] = Fixture.sheet
+        let change: (Fixture) -> Void = {
+            switch kind {
+            case "closed": $0.focus = Fixture.parent; $0.focusAfterMain = Fixture.parent
+            case "button moved": $0.parents[Fixture.okButton] = Fixture.outerSheet
+            case "field moved": $0.parents[Fixture.group] = Fixture.outerSheet
+            case "field gone": $0.focused = nil
+            case "all moved":
+                $0.parents[Fixture.group] = Fixture.outerSheet; $0.parents[Fixture.okButton] = Fixture.outerSheet
+                $0.focus = Fixture.outerSheet; $0.focusAfterMain = Fixture.outerSheet
+            default: $0.parents[Fixture.sheet] = Fixture.other
+            }
+        }
+        if whileAsking { f.duringApproval = change } else { f.duringSnapshot = change }
+        let r = await f.key("Return")
+        #expect(f.asked == ["OK"])
+        #expect(f.presses.isEmpty && f.keys.isEmpty)
+        #expect(f.text(r).contains("new approval"))
+    }
+
     // MARK: what stays refused
 
     @Test func aFilledFieldWithoutADefaultButtonAndASharedAppStayRefused() async {
@@ -327,7 +423,7 @@ struct SheetKeysTests {
 
         let ladder: ActionLadder
         var roles: [pid_t: String] = [parent: "AXWindow", sheet: "AXSheet", outerSheet: "AXSheet", other: "AXWindow", group: "AXGroup"]
-        var parents: [pid_t: pid_t] = [sheet: parent, field: group, group: sheet]
+        var parents: [pid_t: pid_t] = [sheet: parent, field: group, group: sheet, okButton: sheet]
         var minimized: Set<pid_t> = []
         var panels: Set<pid_t> = []
         /// The window the app's keys go to; making the window under the sheet main moves them to `focusAfterMain`.
@@ -359,9 +455,10 @@ struct SheetKeysTests {
             [app, parent, sheet, outerSheet, other, field, okButton, group].first { CFEqual(Self.el($0), el) } ?? 0
         }
 
-        init() {
+        /// `worksIn`: the window the task works in, the sheet or the window behind it.
+        init(worksIn window: pid_t = sheet) {
             let target = TargetWindow(pid: Self.app, bundleID: "test.sheetkeys", appName: "Fixture", cgWindowID: 0,
-                                      axApp: Self.el(Self.app), axWindow: Self.el(Self.sheet), toolkit: .appKit, backingScale: 1,
+                                      axApp: Self.el(Self.app), axWindow: Self.el(window), toolkit: .appKit, backingScale: 1,
                                       scWindow: nil, frameCG: CGRect(x: 0, y: 0, width: 420, height: 200), title: "")
             ladder = ActionLadder(target: target, maxLongEdge: 640)
             ladder.refreshWindow = { _ in true }
@@ -412,6 +509,8 @@ struct SheetKeysTests {
                 }
             }
             ladder.logBatch = { _ in }
+            // An ordinary window is made main by the app itself, which isn't there.
+            if window == Self.parent { ladder.makeMainForTyping = { [unowned self] _ in focus = focusAfterMain; return true } }
             ladder.onRefused = { [unowned self] in refusals.append($0.line) }
         }
 
