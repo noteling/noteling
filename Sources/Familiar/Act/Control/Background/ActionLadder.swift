@@ -104,6 +104,9 @@ final class ActionLadder {
     /// planted elements have no Accessibility tree. The target window's own checks still run, through refreshWindow.
     /// Nil in the app.
     var approvalBindingOverride: ((AXUIElement) -> Bool)?
+    /// Tests stand in for the second reading of an approved control, compared even with `approvalBindingOverride` set.
+    /// Nil in the app.
+    var readApprovedInfo: ((AXUIElement) -> IrreversibleGuard.ElementInfo)?
     /// Where do_steps writes its one line per batch (kinds and counts only); tests capture it.
     var logBatch: (String) -> Void = { Log.info($0) }
 
@@ -728,7 +731,11 @@ final class ActionLadder {
         guard IrreversibleGuard.isPlainReturn(combo) else { return nil }
         let focus = typingFocus()
         guard IrreversibleGuard.returnReachesDefaultButton(from: focus?.info) else { return nil }
-        if let readDefaultButton { return readDefaultButton() }
+        let found: DefaultButton? = if let readDefaultButton { readDefaultButton() } else { liveDefaultButton(focus) }
+        return found
+    }
+
+    private func liveDefaultButton(_ focus: TypingFocus?) -> DefaultButton? {
         let window = focus.flatMap { AX.element($0.element, kAXWindowAttribute) } ?? AX.element(target.axApp, kAXFocusedWindowAttribute) ?? target.axWindow
         guard let found = Self.defaultButton(of: window) else { return nil }
         return DefaultButton(element: found.element, info: axInfo(found.element), inSheet: found.inSheet,
@@ -1093,9 +1100,15 @@ final class ActionLadder {
         guard target.title == approval.windowTitle else { return "title" }
         guard target.frameCG == approval.windowFrame else { return "window_frame" }
         if let key = approval.key, let changed = keyMismatch(key) { return changed }
-        if let approvalBindingOverride { return approvalBindingOverride(element) ? nil : "binding" }
-        guard axFrame(element) == approval.elementFrame else { return "element_frame" }
-        guard axInfo(element) == approval.info else { return "element_info" }
+        if let approvalBindingOverride {
+            guard approvalBindingOverride(element) else { return "binding" }
+        } else {
+            guard axFrame(element) == approval.elementFrame else { return "element_frame" }
+        }
+        if let now = readApprovedInfo?(element) ?? (approvalBindingOverride == nil ? axInfo(element) : nil) {
+            guard now == approval.info else { return "element_info" }
+        }
+        if approvalBindingOverride != nil { return nil }
         guard isInSheet(element) == approval.inSheet else { return "in_sheet" }
         guard elementBelongsToTarget(element) else { return "detached" }
         guard approval.key != nil || axActions(element).contains(kAXPressAction) else { return "no_press_action" }

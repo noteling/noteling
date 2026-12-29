@@ -156,6 +156,81 @@ struct DefaultButtonReturnTests {
         #expect(f.asked.isEmpty && f.keys.isEmpty)
     }
 
+    // MARK: the default-button mark (AXWindow may be the parent window, not the sheet, so a control can read as unmarked)
+
+    @Test
+    func aSheetsDefaultButtonThatReadsAsUnmarkedStillAsks() async {
+        let f = Fixture(Self.name, button: Self.unmarked(Self.ok))
+        f.inSheet = true
+        f.answer = .denied
+        _ = await f.ladder.run("key", ["text": "Return"])
+        #expect(f.asked == ["OK"])
+        #expect(f.keys.isEmpty)
+    }
+
+    /// Marked at the question, unmarked when the control itself is read again after the yes.
+    @Test(arguments: [ok, delete])
+    func aYesHoldsWhenOnlyTheMarkReadsDifferently(button: E) async {
+        let f = Fixture(Self.cancel, button: button)
+        f.inSheet = true
+        f.reread = Self.unmarked(button)
+        let result = await f.ladder.run("key", ["text": "Return"])
+        #expect(f.asked == [button.label])
+        #expect(f.rereads > 0)
+        #expect(f.keys == [36])
+        #expect(!result.isError)
+    }
+
+    @Test(arguments: [E(role: "AXButton", title: "Erase"), E(role: "AXCheckBox", title: "Delete"), E(role: "AXButton", title: "Delete", value: "2"),
+                      E(role: "AXButton", title: "Erase", isDefaultButton: true)])
+    func aYesDoesNotHoldWhenAnythingElseReadsDifferently(reread: E) async {
+        let f = Fixture(Self.cancel, button: Self.delete)
+        f.reread = reread
+        let result = await f.ladder.run("key", ["text": "Return"])
+        #expect(f.asked == ["Delete"])
+        #expect(result.isError)
+        #expect(f.keys.isEmpty)
+        #expect(f.logged.contains { $0.contains("check=element_info") })
+    }
+
+    /// The focused control is what is approved here; the default button is another one, or there is none.
+    @Test(arguments: [ok, nil])
+    func aChangedMarkOnAnyOtherControlStillRefuses(button: E?) async {
+        for marked in [true, false] {
+            var focused = Self.send
+            focused.isDefaultButton = marked
+            let f = Fixture(focused, button: button)
+            f.reread = focused
+            f.reread?.isDefaultButton = !marked
+            let result = await f.ladder.run("key", ["text": "Return"])
+            #expect(f.asked == ["Send"], "marked \(marked)")
+            #expect(result.isError, "marked \(marked)")
+            #expect(f.keys.isEmpty, "marked \(marked)")
+            #expect(f.logged.contains { $0.contains("check=element_info") }, "marked \(marked)")
+        }
+    }
+
+    @Test
+    func aChangedMarkStillRefusesADirectPress() async {
+        let f = Fixture(nil, button: Self.delete)
+        var presses = 0
+        f.ladder.readPressInfo = { _ in Self.delete }
+        f.ladder.capturePressState = { _ in AXSnapshot() }
+        f.ladder.performPress = { _ in presses += 1 }
+        f.reread = Self.unmarked(Self.delete)
+        let result = await f.ladder.pressElement(f.buttonElement)
+        #expect(f.asked == ["Delete"])
+        #expect(result.isError)
+        #expect(presses == 0)
+        #expect(f.logged.contains { $0.contains("check=element_info") })
+    }
+
+    private static func unmarked(_ el: E) -> E {
+        var el = el
+        el.isDefaultButton = false
+        return el
+    }
+
     /// Space presses only the focused control, a text area takes Return as a new line, and modifiers aren't covered.
     @Test
     func keysThatDontReachTheDefaultButtonAskNothing() async {
@@ -203,6 +278,16 @@ struct DefaultButtonReturnTests {
             let result = await control.perform(tool, input)
             #expect(result.isError == !goes, "\(tool) \(input)")
             #expect(posted.events == (goes ? [.keyDown, .keyUp] : []), "\(tool) \(input)")
+        }
+    }
+
+    @Test
+    func onTheLoanASheetsDefaultButtonThatReadsAsUnmarkedIsRefusedWhileAskFirstIsOn() async {
+        for (tool, text, asksFirst) in [("key", "Return", true), ("type", "report\n", true), ("key", "Return", false)] {
+            let (control, posted) = Self.loan(.field(Self.name, inSheetOrDialog: true), button: Self.unmarked(Self.ok), inSheet: true, asksFirst: asksFirst)
+            let result = await control.perform(tool, ["text": text])
+            #expect(result.isError == asksFirst, "\(tool) asksFirst \(asksFirst)")
+            #expect(posted.events == (asksFirst ? [] : [.keyDown, .keyUp]), "\(tool) asksFirst \(asksFirst)")
         }
     }
 
@@ -288,11 +373,11 @@ struct DefaultButtonReturnTests {
 
     @MainActor final class Posted { var events: [CGEventType] = [] }
 
-    private static func loan(_ focus: IrreversibleGuard.ForegroundFocus, button: E?, asksFirst: Bool) -> (ComputerController, Posted) {
+    private static func loan(_ focus: IrreversibleGuard.ForegroundFocus, button: E?, inSheet: Bool = false, asksFirst: Bool) -> (ComputerController, Posted) {
         let control = ComputerController(backgroundSession: Fixture(nil, button: nil).ladder, mouseGranted: true)
         control.asksFirst = asksFirst
         control.readForegroundFocus = { focus }
-        control.readForegroundDefaultButton = { button.map { .control($0, inSheet: false, inner: nil) } }
+        control.readForegroundDefaultButton = { button.map { .control($0, inSheet: inSheet, inner: nil) } }
         let posted = Posted()
         control.dispatchEvent = { posted.events.append($0.type) }
         return (control, posted)
@@ -316,6 +401,18 @@ struct DefaultButtonReturnTests {
         var held: [CGKeyCode] = []
         var typed: [String] = []
         var refusals: [String] = []
+        var logged: [String] = []
+        /// What the approved control reads as after the yes; nil leaves that comparison out.
+        var reread: E? {
+            didSet {
+                ladder.readApprovedInfo = { [weak self] _ in
+                    guard let self, let info = reread else { return E() }
+                    rereads += 1
+                    return info
+                }
+            }
+        }
+        var rereads = 0
 
         init(_ focused: E?, button: E?) {
             self.focused = focused
@@ -356,6 +453,7 @@ struct DefaultButtonReturnTests {
                 afterKey?(self)
             }
             ladder.postHeldKey = { [weak self] _, code, _, _ in self?.held.append(code) }
+            ladder.logBatch = { [weak self] in self?.logged.append($0) }
             ladder.onRefused = { [weak self] in self?.refusals.append($0) }
         }
 
