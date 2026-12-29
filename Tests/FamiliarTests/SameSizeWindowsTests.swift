@@ -123,4 +123,50 @@ struct SameSizeWindowsTests {
         let said = TargetWindow.sameSizeMessage("Pages")
         #expect(said.hasPrefix("Pages has two windows that look the same") && said.contains("can't tell which one"))
     }
+
+    // MARK: what is under a point
+
+    /// An app's elements by name: each with its parent, its role and what it says its window is.
+    struct Tree {
+        var parent: [String: String] = ["button": "group", "group": "A", "A": "app", "B": "app", "field": "B"]
+        var role: [String: String] = ["button": "AXButton", "group": "AXGroup", "A": "AXWindow", "B": "AXWindow", "field": "AXTextField", "app": "AXApplication"]
+        var window: [String: String] = ["button": "A", "group": "A", "field": "B"]
+        func has(_ element: String, in target: String) -> Bool {
+            WindowMatch.ElementReading(window: { window[$0] }, parent: { parent[$0] }, role: { role[$0] }, same: { $0 == $1 }).contains(element, in: target)
+        }
+    }
+
+    /// Measured: A picked, B in front of it in the same place, and a press meant for A's button pressed B's.
+    @Test func aControlInTheWindowInFrontIsNotThisWindows() {
+        let app = Tree()
+        #expect(app.has("button", in: "A") && app.has("field", in: "B") && app.has("A", in: "A"))
+        #expect(!app.has("field", in: "A") && !app.has("button", in: "B") && !app.has("B", in: "A"))
+        var silent = app; silent.window = [:]
+        #expect(silent.has("button", in: "A") && !silent.has("field", in: "A"))
+        var odd = app; odd.role["B"] = "AXUnknown"
+        #expect(!odd.has("field", in: "A"))
+    }
+
+    /// For a control in a sheet, `AXWindow` is the window behind the sheet.
+    @Test func aSheetIsPartOfItsWindowOnly() {
+        var app = Tree()
+        for (sheet, ok, on) in [("sheetA", "okA", "A"), ("sheetB", "okB", "B")] {
+            app.parent[sheet] = on; app.parent[ok] = sheet; app.role[sheet] = "AXSheet"; app.role[ok] = "AXButton"; app.window[ok] = on; app.window[sheet] = on
+        }
+        #expect(app.has("okA", in: "sheetA") && app.has("okA", in: "A"))
+        #expect(!app.has("okB", in: "sheetA") && !app.has("okB", in: "A") && !app.has("button", in: "sheetA"))
+    }
+
+    /// A menu hangs on the app and says no window. A path that can't be read to its end proves nothing.
+    @Test func aMenuIsInNoWindowAndABrokenPathIsNotTrusted() {
+        var app = Tree()
+        app.parent["item"] = "menu"; app.parent["menu"] = "app"; app.role["item"] = "AXMenuItem"; app.role["menu"] = "AXMenu"
+        #expect(app.has("item", in: "A") && app.has("app", in: "A"))
+        app.parent["menu"] = nil
+        #expect(!app.has("item", in: "A"))
+        app.parent["menu"] = "item"
+        #expect(!app.has("item", in: "A"))
+        app.parent["group"] = nil
+        #expect(app.has("button", in: "A"))   // it says which window it is in
+    }
 }

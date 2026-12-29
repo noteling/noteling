@@ -336,14 +336,19 @@ struct TargetWindow {
 
     // MARK: Elements
 
-    /// The AX element under a CG global point in this app.
+    /// The AX element under a CG global point, if it is in this window. The app answers with its topmost window there,
+    /// which can be another one in front of this (#458).
     func element(atCG p: CGPoint) -> AXUIElement? {
         // A fresh application element so the short timeout doesn't stick to the shared axApp.
         let app = Self.application(pid, timeout: 0.3)
         var out: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &out) == .success else { return nil }
-        return out
+        guard AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &out) == .success, let out else { return nil }
+        return Self.elementReading.contains(out, in: axWindow) ? out : nil
     }
+
+    private static let elementReading = WindowMatch.ElementReading<AXUIElement>(
+        window: { AX.element($0, kAXWindowAttribute) }, parent: { AX.element($0, kAXParentAttribute) },
+        role: { AX.string($0, kAXRoleAttribute) }, same: { CFEqual($0, $1) })
 
     /// How a click reads what is under its point, so its choice can be tested without an app.
     struct PointReading<Element> {

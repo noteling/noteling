@@ -61,6 +61,16 @@ enum WindowMatch {
         return named.count == 1 && !rivals.contains { $0.title == title } ? .window(named[0].i) : .unclear
     }
 
+    /// How an element's place in its app is read, so the rule can be tested without an app.
+    struct ElementReading<Element> {
+        let window: (Element) -> Element?
+        let parent: (Element) -> Element?
+        let role: (Element) -> String?
+        let same: (Element, Element) -> Bool
+
+        func contains(_ element: Element, in target: Element) -> Bool { true }
+    }
+
     static func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {
         abs(a.minX - b.minX) + abs(a.minY - b.minY) + abs(a.width - b.width) + abs(a.height - b.height)
     }
