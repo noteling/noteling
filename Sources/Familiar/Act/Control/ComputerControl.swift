@@ -1352,18 +1352,28 @@ final class ComputerController {
 
     // MARK: key names (xdotool style, as the model uses them)
 
-    nonisolated static func flags(_ mods: String?) -> CGEventFlags {
-        var f: CGEventFlags = []
-        for m in (mods ?? "").lowercased().split(separator: "+") {
-            switch m.trimmingCharacters(in: .whitespaces) {
-            case "shift": f.insert(.maskShift)
-            case "ctrl", "control": f.insert(.maskControl)
-            case "alt", "option", "opt": f.insert(.maskAlternate)
-            case "super", "cmd", "command", "meta", "win": f.insert(.maskCommand)
-            default: break
-            }
+    /// Every modifier name, for the keys that are posted and for the checks before them (`IrreversibleGuard`). One list,
+    /// so a check can't read a key differently from how it is posted.
+    nonisolated static let modifierNames: [String: CGEventFlags] = [
+        "shift": .maskShift, "⇧": .maskShift,
+        "ctrl": .maskControl, "control": .maskControl, "^": .maskControl, "⌃": .maskControl,
+        "alt": .maskAlternate, "option": .maskAlternate, "opt": .maskAlternate, "⌥": .maskAlternate,
+        "cmd": .maskCommand, "command": .maskCommand, "super": .maskCommand, "meta": .maskCommand, "win": .maskCommand, "⌘": .maskCommand,
+    ]
+
+    /// The modifiers of a key, or nil when one isn't in `modifierNames`: posting the key without it would press another key.
+    nonisolated static func modifiers(_ names: some Sequence<String>) -> CGEventFlags? {
+        var flags: CGEventFlags = []
+        for name in names.map({ $0.trimmingCharacters(in: .whitespaces).lowercased() }) where !name.isEmpty {
+            guard let flag = modifierNames[name] else { return nil }
+            flags.insert(flag)
         }
-        return f
+        return flags
+    }
+
+    /// The modifiers held during a click or scroll. An unknown one is left out.
+    nonisolated static func flags(_ mods: String?) -> CGEventFlags {
+        (mods ?? "").split(separator: "+").reduce(into: []) { $0.formUnion(modifiers([String($1)]) ?? []) }
     }
 
     nonisolated static let named: [String: Int] = [
@@ -1387,12 +1397,10 @@ final class ComputerController {
     /// Whether `press` types this as text: one character that has no key code.
     static func typesAsCharacter(_ combo: String) -> Bool { combo.count == 1 && parseCombo(combo) == nil }
 
-    /// "cmd+s", "ctrl+shift+Tab", "Return", "alt+F4" → key code + flags. Modifier-only combos are rejected.
+    /// "cmd+s", "ctrl+shift+Tab", "Return", "alt+F4" → key code + flags. Modifier-only combos and unknown modifiers are rejected.
     nonisolated static func parseCombo(_ combo: String) -> (CGKeyCode, CGEventFlags)? {
         let parts = combo.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
-        guard var keyName = parts.last, !keyName.isEmpty else { return nil }
-        let mods = parts.dropLast().joined(separator: "+")
-        var flags = flags(mods)
+        guard var keyName = parts.last, !keyName.isEmpty, var flags = modifiers(parts.dropLast()) else { return nil }
         keyName = keyName.lowercased()
         if keyName == "plus" { keyName = "="; flags.insert(.maskShift) }
         if keyName == "underscore" { keyName = "-"; flags.insert(.maskShift) }

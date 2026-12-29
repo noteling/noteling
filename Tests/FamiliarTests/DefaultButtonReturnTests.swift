@@ -19,7 +19,7 @@ struct DefaultButtonReturnTests {
     // MARK: background
 
     /// With Shift too, and keypad Enter with any modifier: AppKit gives those to the default button (Cmd is below, and
-    /// on the mouse loan). A modifier the key names don't know ("⇧") is dropped when the key is posted, so it is a plain Return.
+    /// on the mouse loan).
     @Test(arguments: ["Return", "enter", "KP_Enter", "shift+Return", "⇧+Return", "shift+KP_Enter", "ctrl+KP_Enter", "opt+KP_Enter"], [cancel, name, E(role: "AXSearchField", title: "Search"), nil])
     func aReturnThatCanPressDeleteAsksForDeleteAndADeclinePostsNothing(combo: String, focused: E?) async {
         let f = Fixture(focused, button: Self.delete)
