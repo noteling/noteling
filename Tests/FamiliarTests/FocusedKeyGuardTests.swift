@@ -399,7 +399,7 @@ struct FocusedKeyGuardTests {
                 afterKey?(self)
             }
             ladder.postHeldKey = { [weak self] _, code, _, _ in self?.held.append(code) }
-            ladder.onRefused = { [weak self] in self?.refusals.append($0) }
+            ladder.onRefused = { [weak self] in self?.refusals.append($0.line) }
             ladder.logBatch = { [weak self] in self?.logged.append($0) }
         }
 
