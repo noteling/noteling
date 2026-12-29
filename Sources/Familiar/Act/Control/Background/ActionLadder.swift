@@ -85,12 +85,8 @@ final class ActionLadder {
     var makeMainForTyping: ((TargetWindow) -> Bool)?
     /// Tests describe the app's windows; nil reads the app.
     var keyWindow: KeyWindow<AXUIElement>?
+    /// Whether a control offers an Accessibility press; nil reads the app.
     var isPressable: ((AXUIElement) -> Bool)?
-    private func makeMainForTyping(_ t: TargetWindow) -> Bool {
-        if let makeMainForTyping { return makeMainForTyping(t) }
-        if let k = keyWindow, k.isSheet(t.axWindow) { k.setMain(t.axWindow); return k.isMain(t.axWindow) }
-        return PidEvents.ensureMain(t)
-    }
     var postTypedText: (pid_t, String, () -> Bool) async -> Void = { pid, text, stopped in
         await PidEvents.type(pid: pid, text: text, cancelled: stopped)
     }
@@ -630,9 +626,11 @@ final class ActionLadder {
     static let notAskedNote = "The user was not asked, because asking first is turned off in Settings. Don't say they approved it."
 
     /// What the model reads after the one press of a guarded control, by AXPress or by a key (#427).
-    private static func guardedPressResult(_ label: String, asked: Bool, _ v: Verdict) -> ToolResult {
+    /// `insteadOfReturn`: the model asked for Return, and the sheet's default button was pressed instead (#449).
+    private static func guardedPressResult(_ label: String, asked: Bool, _ v: Verdict, insteadOfReturn: Bool = false) -> ToolResult {
+        let how = insteadOfReturn ? "Noteling pressed “\(label)” instead of sending Return. " : ""
         guard asked else {
-            let pressed = "“\(label)” was pressed once without asking."
+            let pressed = "\(how)“\(label)” was pressed once without asking."
             switch v {
             case .confirmed(let evidence):
                 return .text("\(pressed) \(notAskedNote) OK — verified a change: \(evidence).")
@@ -642,7 +640,7 @@ final class ActionLadder {
                 return .text("\(pressed) \(notAskedNote) No change was detected. Inspect the window before deciding what to do next; do not press again.")
             }
         }
-        let approved = "The user approved pressing this exact control, “\(label)”, once in the background task screen. That approval was consumed by this press."
+        let approved = "\(how)The user approved pressing this exact control, “\(label)”, once in the background task screen. That approval was consumed by this press."
         switch v {
         case .confirmed(let evidence):
             return .text("\(approved) OK — pressed once and verified a change: \(evidence).")
@@ -698,28 +696,48 @@ final class ActionLadder {
             keysMaySend = true
         }
         if !keysMaySend, let refused = typedDefaultPressRefusal(text) { return refused }
+        // #449: a new line or a tab sent as a key can close the sheet or leave the field. The Accessibility insert below can't.
+        let inSheet = targetIsSheet
+        let onlyInsert = keysMaySend || inSheet && text.contains { $0.isNewline || $0 == "\t" }
         ghost?.underline(rectCG: axFrame(field))
         let expecting = ActionVerifier.Expectation.valueContains(String(text.prefix(24)))
         var inputWasPosted = false
         // Rung B first: real keystrokes land at the caret. Not when the human shares the app (keys go to the app's main
         // window, which may be theirs) or the window is minimized (keys are dropped).
-        if !keysMaySend, !target.sharedWithHuman, !target.isMinimized, makeMainForTyping(target) {
+        if !onlyInsert, !target.sharedWithHuman, !target.isMinimized, await keysRefusal(inSheet: inSheet) == nil {
             guard await clear() else { return busyResult }
             if target.toolkit == .chromium || target.toolkit == .electron { axSet(field, kAXFocusedAttribute, kCFBooleanTrue) }
             let before = await typingSnapshot(field)
             guard !isStopped(), !Task.isCancelled else { return .text("Stopped.", isError: true) }
             guard typingFocusStillMatches(focus) else { return typingNeedsFocus }
             if let refused = typedDefaultPressRefusal(text) { return refused }
-            inputWasPosted = true
-            await postTypedText(target.pid, text, isStopped)
+            let progress = TypedIntoSheet()
+            if inSheet {
+                let keys = readsKeyWindow, sheet = target.axWindow, stopped = isStopped
+                await postTypedText(target.pid, text) {
+                    if stopped() || progress.lost { return true }
+                    guard keys.takesKeys(sheet) else { progress.lost = true; return true }
+                    progress.characters += 1
+                    return false
+                }
+            } else {
+                await postTypedText(target.pid, text, isStopped)
+            }
             if isStopped() { return .text("Stopped.", isError: true) }
-            let v = await verify(before: before, element: field, cropAroundCG: nil, expecting: expecting, counts: true)
-            Log.info("bg: rung=pid.keys \(v)")
-            report?(v)
-            switch v {
-            case .confirmed: return .text("OK")
-            case .unverifiable(let why): return .text("OK — typed; not verified (\(why)). Screenshot to check.")
-            case .noEffect: break
+            if progress.lost, progress.characters > 0 {
+                logBatch("bg: typing in a sheet stopped after=\(progress.characters) of=\(text.count)")
+                return .text("Typing stopped partway: the sheet stopped taking keys. Some of the text may already be there. Inspect the window before typing again.", isError: true)
+            }
+            inputWasPosted = !progress.lost
+            if inputWasPosted {
+                let v = await verify(before: before, element: field, cropAroundCG: nil, expecting: expecting, counts: true)
+                Log.info("bg: rung=pid.keys \(v)")
+                report?(v)
+                switch v {
+                case .confirmed: return .text("OK")
+                case .unverifiable(let why): return .text("OK — typed; not verified (\(why)). Screenshot to check.")
+                case .noEffect: break
+                }
             }
         }
         // Rung A: write the field through Accessibility. AppKit inserts at the caret; Chromium only accepts a whole value.
@@ -795,7 +813,8 @@ final class ActionLadder {
     /// state check immediately precedes the one down/up pair, with no model or retry in between.
     func sendCheckedMessage(asked: Bool, validation: () -> Bool) async -> ToolResult {
         if let refusal = refreshTarget() { return refusal }
-        guard !target.sharedWithHuman, !target.isMinimized, makeMainForTyping(target) else {
+        // Never in a sheet: Return there answers the sheet (#449).
+        guard !target.sharedWithHuman, !target.isMinimized, !targetIsSheet, makeMain() else {
             return Self.needsForeground(asked
                 ? "the approved conversation cannot receive a background Return; request input access, then fresh send approval"
                 : "the conversation cannot receive a background Return; request input access, then call send_message again")
@@ -963,7 +982,11 @@ final class ActionLadder {
         if flags.contains(.maskCommand) { return Self.needsForeground("⌘ shortcuts go through the menu bar, which only answers the frontmost app") }
         if target.sharedWithHuman { return Self.needsForeground("keystrokes would go to the window you are using in \(target.appName)") }
         if target.isMinimized { return .text("Not done: the window is minimized, so keystrokes are dropped. I can press buttons and set values; ask the user to bring it back for keys.") }
-        guard makeMainForTyping(target) else { return .text("Not done: I couldn't make the window take keys (it isn't the app's main window).") }
+        let inSheet = targetIsSheet
+        if inSheet, hold != nil {
+            return .text("Not done: a key can't be held down in a sheet from the background, because the sheet can close while it is down. Press it once instead.")
+        }
+        if let refused = await keysRefusal(inSheet: inSheet) { return refused }
         guard await clear() else { return busyResult }
         // Making the window main and waiting for the person can move focus or fill the box: look again.
         if let refused = focusedFieldRefusal(combo) { return refused }
@@ -984,6 +1007,7 @@ final class ActionLadder {
             renamed = Self.renamedWhileWaiting(from: waited.info, to: now.info)
         }
         if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
+        binding.pressesButton = inSheet && hold == nil && times == 1 && returnMeansTheButton(code, flags, binding)
         if pressed != nil || binding.button != nil {
             let permission = await guardKeyPress(pressed, key: binding, single: hold == nil && times == 1, batch: batch, after: wait)
             if let blocked = permission.blocked { return blocked }
@@ -991,7 +1015,7 @@ final class ActionLadder {
             if let approval = permission.approval {
                 approved = approval
                 // The answer may have taken a while and is itself a click: make the window ready for the key again.
-                guard makeMainForTyping(target) else { return .text("Not done: I couldn't make the window take keys (it isn't the app's main window).") }
+                if let refused = await keysRefusal(inSheet: inSheet, approvedPress: approval.approval.asked) { return refused }
                 guard await clear() else { return busyResult }
             }
         }
@@ -1002,12 +1026,20 @@ final class ActionLadder {
         // Before the last look at what it is, so a control that becomes active in between is judged by its new name.
         if approved == nil, let late = focusedPress(combo), let refused = notPressable(late.element, late.info, name: late.info.label) { return refused }
         if let refused = lateKeyRefusal(combo, approved: approved) { return refused }
-        if let hold {
+        if binding.pressesButton {
+            // #449: posted keys reach a sheet, but Return doesn't press its button there. One press, and no key as well.
+            guard let approved else { return Self.staleTarget(asked: false) }
+            if inSheet, !takesKeysNow { return Self.sheetLostKeys(approvedPress: approved.approval.asked) }
+            performPress(approved.element)
+        } else if let hold {
             await postHeldKey(target.pid, code, flags, hold)
         } else {
             for i in 0..<times {
                 if isStopped() { return .text("Stopped.", isError: true) }
+                // The first look keeps what is behind a closed sheet out of the checks; the last is right before the key.
+                if inSheet, !takesKeysNow { return Self.sheetLostKeys(combo, sent: i, of: times, approvedPress: approved?.approval.asked == true) }
                 if i > 0, let refused = lateKeyRefusal(combo, approved: nil) { return refused }   // focus may have moved
+                if i > 0, inSheet, !takesKeysNow { return Self.sheetLostKeys(combo, sent: i, of: times) }
                 postKey(target.pid, code, flags)
                 await sleep(0.05)
             }
@@ -1017,11 +1049,57 @@ final class ActionLadder {
         if let approved {
             // A batch carries on after a key that changed nothing; after a guarded press it must stop and look.
             if case .noEffect(let why) = v { report?(.unverifiable(why)) } else { report?(v) }
-            return Self.guardedPressResult(approved.approval.info.label, asked: approved.approval.asked, v)
+            return Self.guardedPressResult(approved.approval.info.label, asked: approved.approval.asked, v, insteadOfReturn: binding.pressesButton)
         }
         report?(v)
         if case .confirmed = v { return .text("OK") }
         return .text("OK — pressed \(combo); no visible change (that can be normal for this key). Screenshot to check.")
+    }
+
+    // MARK: keys in a sheet (#449)
+
+    private var readsKeyWindow: KeyWindow<AXUIElement> { keyWindow ?? .live(target.axApp) }
+    private var targetIsSheet: Bool { readsKeyWindow.isSheet(target.axWindow) }
+    private var takesKeysNow: Bool { readsKeyWindow.takesKeys(target.axWindow) }
+
+    private func makeMain() -> Bool {
+        if let makeMainForTyping { return makeMainForTyping(target) }
+        return PidEvents.ensureMain(target, keyWindow: readsKeyWindow)
+    }
+
+    /// Nil when keys sent now reach the target window. For a sheet the app must also say it is the window with focus.
+    private func keysRefusal(inSheet: Bool, approvedPress: Bool = false) async -> ToolResult? {
+        guard makeMain() else { return .text("Not done: I couldn't make the window take keys (it isn't the app's main window).") }
+        guard inSheet else { return nil }
+        for wait in [0, 0.05, 0.1, 0.2] {
+            if wait > 0 { await sleep(wait) }
+            if takesKeysNow { return nil }
+        }
+        return Self.sheetLostKeys(approvedPress: approvedPress)
+    }
+
+    /// Whether this key is a plain Return from an ordinary field of the sheet, which means its default button.
+    private func returnMeansTheButton(_ code: CGKeyCode, _ flags: CGEventFlags, _ key: KeyBinding) -> Bool {
+        // 36 Return, 76 keypad Enter.
+        guard [36, 76].contains(code), flags.isEmpty,
+              let focus = key.focus, focus.belongsToTarget, let button = key.button, button.inSheet, button.belongsToTarget else { return false }
+        return readsKeyWindow.isOrdinaryField(focus.element, info: focus.info, in: target.axWindow)
+    }
+
+    private func canPress(_ el: AXUIElement) -> Bool { isPressable?(el) ?? axActions(el).contains(kAXPressAction) }
+
+    /// `approvedPress`: the person said yes to this press.
+    private static func clickInstead(_ name: String, approvedPress: Bool = false) -> ToolResult {
+        .text("Not pressed: Return doesn't press \(quoted(name)) in this sheet from the background. Click it instead (find_on_screen, then click_element)."
+              + (approvedPress ? " The user had approved this press, but it was not made; pressing it needs a new approval." : ""))
+    }
+
+    private static func sheetLostKeys(_ combo: String = "", sent: Int = 0, of times: Int = 1, approvedPress: Bool = false) -> ToolResult {
+        guard sent == 0 else {
+            return .text("Pressed \(combo) \(sent) of \(times) times. Then the sheet stopped taking keys, so the rest were not sent. It may have closed. Take a screenshot to check.")
+        }
+        return .text("Not done: the app's keys don't go to this sheet right now, so nothing was sent or pressed. Take a screenshot, then click into the sheet or click the button you need."
+                     + (approvedPress ? " The user had approved this press, but it was not made; pressing it later needs a new approval." : ""))
     }
 
     // MARK: scroll
@@ -1069,6 +1147,8 @@ final class ActionLadder {
         let combo: String
         let focus: TypingFocus?
         let button: DefaultButton?
+        /// The default button is pressed through Accessibility instead of sending the key (#449).
+        var pressesButton = false
     }
 
     private func keyBinding(_ combo: String) -> KeyBinding { KeyBinding(combo: combo, focus: typingFocus(), button: defaultPress(combo)) }
@@ -1201,6 +1281,10 @@ final class ActionLadder {
             logApprovedRefusal(approval, at: site, check: "disabled")
             return Self.greyedOut(approval.info.label, approved: approval.asked)
         }
+        if approval.key?.pressesButton == true, !canPress(element) {
+            logApprovedRefusal(approval, at: site, check: "no_press_action")
+            return Self.clickInstead(approval.info.label, approvedPress: approval.asked)
+        }
         guard let check = approvalMismatch(approval, element: element) else { return nil }
         logApprovedRefusal(approval, at: site, check: check)
         return Self.staleTarget(asked: approval.asked)
@@ -1238,6 +1322,7 @@ final class ActionLadder {
             return (.text("Not pressed: “\(found.label)” changed since find_on_screen returned it. Call find_on_screen again before pressing it.", isError: true), nil)
         }
         // Before the question: nobody should be asked about a control that can't be pressed.
+        if !now.isForbidden, key?.pressesButton == true, !canPress(el) { return (Self.clickInstead(name ?? info.label), nil) }
         if !now.isForbidden, let refused = notPressable(el, info, name: name ?? info.label, after: wait) { return (refused, nil) }
         switch now {
         case .safe: return (nil, nil)
