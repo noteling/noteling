@@ -156,20 +156,47 @@ enum ActionVerifier {
         return s
     }
 
+    /// A press that only gave the control focus: on a slow page the click may still be on its way. Measured in Chrome.
+    static let onlyFocusMoved = "only the focus moved; nothing else changed"
+
+    /// Neither picture moved: no cell of either grid by more than 4 of 255. False when a picture is missing.
+    static func looksTheSame(_ a: AXSnapshot, _ b: AXSnapshot) -> Bool {
+        func same(_ x: [UInt8]?, _ y: [UInt8]?) -> Bool {
+            guard let x, let y, !x.isEmpty, x.count == y.count else { return false }
+            return zip(x, y).allSatisfy { abs(Int($0) - Int($1)) <= 4 }
+        }
+        return same(a.cropGrey, b.cropGrey) && same(a.windowGrey, b.windowGrey)
+    }
+
+    /// The control itself gained focus and nothing else the snapshot reads is different.
+    static func onlyGainedFocus(_ a: AXSnapshot, _ b: AXSnapshot) -> Bool {
+        guard a.focused != true, b.focused == true, looksTheSame(a, b) else { return false }
+        return a.value == b.value && a.selectedRange == b.selectedRange && a.windowTitle == b.windowTitle
+            && a.windowCount == b.windowCount && a.textDigest == b.textDigest
+    }
+
     /// Polls `after` at the given delays and returns the first verdict that is not `noEffect`, else the last `noEffect`.
+    /// `focusAloneIsUnclear`: focus alone doesn't end the looking, and when the last look shows nothing more, the
+    /// verdict is `unverifiable`.
     static func verify(before: AXSnapshot, expecting: Expectation, pollMs: [Int] = [80, 200, 400], trustAX: Bool = true,
                        focusAloneIsUnclear: Bool = false, after: () async -> AXSnapshot) async -> Verdict {
         var last = Verdict.noEffect("not checked")
+        var focusAlone: Verdict?      // what the first look at it would have returned
+        var stillFocusAlone = false, quiet = true
         var elapsed = 0
         for at in pollMs {
             let wait = max(0, at - elapsed)
             if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000) }
             elapsed += wait
-            last = verdict(before: before, after: await after(), expecting: expecting, trustAX: trustAX)
+            let now = await after()
+            last = verdict(before: before, after: now, expecting: expecting, trustAX: trustAX)
+            quiet = quiet && looksTheSame(before, now)
+            stillFocusAlone = focusAloneIsUnclear && quiet && onlyGainedFocus(before, now)
+            if stillFocusAlone { focusAlone = focusAlone ?? last; continue }
             if case .noEffect = last { continue }
             return last
         }
-        return last
+        return stillFocusAlone ? .unverifiable(onlyFocusMoved) : focusAlone ?? last
     }
 
     // MARK: - Private

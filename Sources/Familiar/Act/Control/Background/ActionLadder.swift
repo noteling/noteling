@@ -629,16 +629,27 @@ final class ActionLadder {
         performPress(el)
         ghost?.pulse(count: 1)
         peek?.pulse += 1
-        let v = await verify(before: before, element: el, cropAroundCG: point, expecting: .anyChange, counts: true)
+        let v = await verify(before: before, element: el, cropAroundCG: point, expecting: .anyChange, counts: true,
+                             focusAloneIsUnclear: readsAsMeasuredChrome && !Self.textRoles.contains(late.role ?? ""))
         Log.info("bg: rung=ax.press “\(info.label.prefix(40))” \(v)")
         report?(v)
         if let approval = permission.approval { return Self.guardedPressResult(info.label, asked: approval.asked, v) }
         switch v {
         case .confirmed: return .text("OK — pressed “\(info.label)”")
+        case .unverifiable(ActionVerifier.onlyFocusMoved):
+            return .text("Only the focus moved to \(Self.quoted(info.label)); I saw nothing else change. Take a screenshot before pressing it again.")
         case .unverifiable(let why): return .text("OK — pressed “\(info.label)”; no change seen yet (\(why)). Screenshot to check.")
-        case .noEffect: return fallback()
+        case .noEffect:
+            // The press already reaches such a page as a full click, so a second click at the point could submit twice.
+            if readsAsMeasuredChrome, TargetWindow.pressRoles.contains(late.role ?? "") {
+                return .text("Pressed \(Self.quoted(info.label)); I saw nothing change. Take a screenshot before pressing it again.")
+            }
+            return fallback()
         }
     }
+
+    /// The windows the press results were measured in: Chrome with its page readable. Safari, Electron and native apps weren't.
+    private var readsAsMeasuredChrome: Bool { target.toolkit == .chromium && !target.axDegraded }
 
     /// Said to the model when a guarded action went ahead with asking first off, so it can't tell the person they approved it.
     static let notAskedNote = "The user was not asked, because asking first is turned off in Settings. Don't say they approved it."
@@ -1504,18 +1515,18 @@ final class ActionLadder {
 
     /// `counts`: a confirmed change here is a step that got somewhere, which a report after a refusal needs (#428).
     private func verify(before: AXSnapshot, element: AXUIElement?, cropAroundCG: CGPoint?, expecting: ActionVerifier.Expectation,
-                        counts: Bool = false) async -> Verdict {
-        let verdict = await readVerdict(before: before, element: element, cropAroundCG: cropAroundCG, expecting: expecting)
+                        counts: Bool = false, focusAloneIsUnclear: Bool = false) async -> Verdict {
+        let verdict = await readVerdict(before: before, element: element, cropAroundCG: cropAroundCG, expecting: expecting, focusAloneIsUnclear)
         if counts, case .confirmed = verdict { onConfirmed?() }
         return verdict
     }
 
-    private func readVerdict(before: AXSnapshot, element: AXUIElement?, cropAroundCG: CGPoint?, expecting: ActionVerifier.Expectation) async -> Verdict {
+    private func readVerdict(before: AXSnapshot, element: AXUIElement?, cropAroundCG: CGPoint?, expecting: ActionVerifier.Expectation, _ focusAloneIsUnclear: Bool) async -> Verdict {
         if let verifyOverride { return await verifyOverride(expecting) }
         let t = target
         // Electron echoes AX writes without applying them, and a Chromium window with no web tree has nothing to read: pixels only.
         let trustAX = t.toolkit != .electron && !t.axDegraded
-        return await ActionVerifier.verify(before: before, expecting: expecting, pollMs: [80, 200, 400], trustAX: trustAX) {
+        return await ActionVerifier.verify(before: before, expecting: expecting, pollMs: [80, 200, 400], trustAX: trustAX, focusAloneIsUnclear: focusAloneIsUnclear) {
             if let capturePressResult { return await capturePressResult() }
             return await ActionVerifier.snapshot(target: t, element: element, cropAroundCG: cropAroundCG)
         }
