@@ -42,20 +42,39 @@ struct KeyWindow<Element> {
 
     func takesKeys(_ window: Element) -> Bool { focused().map { same($0, window) } ?? false }
 
-    /// Whether `field` is an ordinary single-line text field of `sheet`, where Return means the sheet's default button.
+    /// Whether `sheet` is the window a task works in, or a sheet of it. Never an Open or Save panel of it.
+    func isSheet(_ sheet: Element, of target: Element) -> Bool {
+        same(sheet, target) || window(under: sheet).map { same($0, target) } ?? false
+    }
+
+    /// The innermost sheet a control is in.
+    func sheet(around control: Element) -> Element? {
+        var node = control
+        for _ in 0..<32 {
+            guard let next = parent(node) else { return nil }
+            switch role(next) {
+            case "AXSheet": return next
+            case "AXWindow": return nil
+            default: node = next
+            }
+        }
+        return nil
+    }
+
+    /// The sheet `field` is an ordinary single-line text field of, where Return means the sheet's default button.
     /// Only plain containers may lie between them: in a table cell, a web page or anything unknown, Return can mean
     /// something else.
-    func isOrdinaryField(_ field: Element, info: IrreversibleGuard.ElementInfo, in sheet: Element) -> Bool {
-        guard info.role == "AXTextField", (info.subrole ?? "").isEmpty else { return false }
+    func sheet(ofOrdinaryField field: Element, info: IrreversibleGuard.ElementInfo) -> Element? {
+        guard info.role == "AXTextField", (info.subrole ?? "").isEmpty else { return nil }
         var node = field
         for _ in 0..<32 {
-            guard let next = parent(node) else { return false }
-            if same(next, sheet) { return true }
+            guard let next = parent(node) else { return nil }
+            if isSheet(next) { return next }
             guard let role = role(next), ["AXGroup", "AXScrollArea", "AXSplitGroup", "AXTabGroup"].contains(role),
-                  (subrole(next) ?? "").isEmpty else { return false }
+                  (subrole(next) ?? "").isEmpty else { return nil }
             node = next
         }
-        return false
+        return nil
     }
 }
 

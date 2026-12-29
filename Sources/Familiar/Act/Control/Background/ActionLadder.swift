@@ -704,7 +704,7 @@ final class ActionLadder {
         var inputWasPosted = false
         // Rung B first: real keystrokes land at the caret. Not when the human shares the app (keys go to the app's main
         // window, which may be theirs) or the window is minimized (keys are dropped).
-        if !onlyInsert, !target.sharedWithHuman, !target.isMinimized, await keysRefusal(inSheet: inSheet) == nil {
+        if !onlyInsert, !target.sharedWithHuman, !target.isMinimized, await keysRefusal(sheet: inSheet ? target.axWindow : nil) == nil {
             guard await clear() else { return busyResult }
             if target.toolkit == .chromium || target.toolkit == .electron { axSet(field, kAXFocusedAttribute, kCFBooleanTrue) }
             let before = await typingSnapshot(field)
@@ -986,7 +986,7 @@ final class ActionLadder {
         if inSheet, hold != nil {
             return .text("Not done: a key can't be held down in a sheet from the background, because the sheet can close while it is down. Press it once instead.")
         }
-        if let refused = await keysRefusal(inSheet: inSheet) { return refused }
+        if let refused = await keysRefusal(sheet: inSheet ? target.axWindow : nil) { return refused }
         guard await clear() else { return busyResult }
         // Making the window main and waiting for the person can move focus or fill the box: look again.
         if let refused = focusedFieldRefusal(combo) { return refused }
@@ -1007,7 +1007,14 @@ final class ActionLadder {
             renamed = Self.renamedWhileWaiting(from: waited.info, to: now.info)
         }
         if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
-        binding.pressesButton = inSheet && hold == nil && times == 1 && returnMeansTheButton(code, flags, binding)
+        if hold == nil, times == 1 {
+            if let sheet = returnSheet(code, flags, binding) { _ = await takesKeysSoon(sheet) }
+            switch returnMeaning(code, flags, binding) {
+            case .key: break
+            case .button(let sheet): binding.sheet = sheet
+            case .unclear(let refused): return refused
+            }
+        }
         if pressed != nil || binding.button != nil {
             let permission = await guardKeyPress(pressed, key: binding, single: hold == nil && times == 1, batch: batch, after: wait)
             if let blocked = permission.blocked { return blocked }
@@ -1015,7 +1022,7 @@ final class ActionLadder {
             if let approval = permission.approval {
                 approved = approval
                 // The answer may have taken a while and is itself a click: make the window ready for the key again.
-                if let refused = await keysRefusal(inSheet: inSheet, approvedPress: approval.approval.asked) { return refused }
+                if let refused = await keysRefusal(sheet: inSheet ? target.axWindow : binding.sheet, approvedPress: approval.approval.asked) { return refused }
                 guard await clear() else { return busyResult }
             }
         }
@@ -1026,10 +1033,15 @@ final class ActionLadder {
         // Before the last look at what it is, so a control that becomes active in between is judged by its new name.
         if approved == nil, let late = focusedPress(combo), let refused = notPressable(late.element, late.info, name: late.info.label) { return refused }
         if let refused = lateKeyRefusal(combo, approved: approved) { return refused }
-        if binding.pressesButton {
+        if let sheet = binding.sheet {
             // #449: posted keys reach a sheet, but Return doesn't press its button there. One press, and no key as well.
             guard let approved else { return Self.staleTarget(asked: false) }
-            if inSheet, !takesKeysNow { return Self.sheetLostKeys(approvedPress: approved.approval.asked) }
+            // The sheet may have closed, or another one opened, while the person was deciding.
+            switch returnMeaning(code, flags, keyBinding(combo), approvedPress: approved.approval.asked) {
+            case .button(let now) where CFEqual(now, sheet): break
+            case .unclear(let refused): return refused
+            case .button, .key: return Self.staleTarget(asked: approved.approval.asked)
+            }
             performPress(approved.element)
         } else if let hold {
             await postHeldKey(target.pid, code, flags, hold)
@@ -1067,23 +1079,53 @@ final class ActionLadder {
         return PidEvents.ensureMain(target, keyWindow: readsKeyWindow)
     }
 
-    /// Nil when keys sent now reach the target window. For a sheet the app must also say it is the window with focus.
-    private func keysRefusal(inSheet: Bool, approvedPress: Bool = false) async -> ToolResult? {
+    /// Nil when keys sent now reach the target window. `sheet`: the app must also say that this is the window with focus.
+    private func keysRefusal(sheet: AXUIElement?, approvedPress: Bool = false) async -> ToolResult? {
         guard makeMain() else { return .text("Not done: I couldn't make the window take keys (it isn't the app's main window).") }
-        guard inSheet else { return nil }
-        for wait in [0, 0.05, 0.1, 0.2] {
-            if wait > 0 { await sleep(wait) }
-            if takesKeysNow { return nil }
-        }
-        return Self.sheetLostKeys(approvedPress: approvedPress)
+        guard let sheet else { return nil }
+        return await takesKeysSoon(sheet) ? nil : Self.sheetLostKeys(approvedPress: approvedPress)
     }
 
-    /// Whether this key is a plain Return from an ordinary field of the sheet, which means its default button.
-    private func returnMeansTheButton(_ code: CGKeyCode, _ flags: CGEventFlags, _ key: KeyBinding) -> Bool {
+    /// The app can take a moment to move its keys to the sheet once the window under it is main.
+    private func takesKeysSoon(_ sheet: AXUIElement) async -> Bool {
+        for wait in [0, 0.05, 0.1, 0.2] {
+            if wait > 0 { await sleep(wait) }
+            if readsKeyWindow.takesKeys(sheet) { return true }
+        }
+        return false
+    }
+
+    private enum ReturnMeaning {
+        /// It goes out as a key.
+        case key
+        /// It means this sheet's default button.
+        case button(AXUIElement)
+        /// It would mean a sheet's button, but not clearly which one: nothing is sent or pressed.
+        case unclear(ToolResult)
+    }
+
+    /// The sheet a plain Return from an ordinary field answers: the target window itself or a sheet of it.
+    private func returnSheet(_ code: CGKeyCode, _ flags: CGEventFlags, _ key: KeyBinding) -> AXUIElement? {
         // 36 Return, 76 keypad Enter.
-        guard [36, 76].contains(code), flags.isEmpty,
-              let focus = key.focus, focus.belongsToTarget, let button = key.button, button.inSheet, button.belongsToTarget else { return false }
-        return readsKeyWindow.isOrdinaryField(focus.element, info: focus.info, in: target.axWindow)
+        guard [36, 76].contains(code), flags.isEmpty, let focus = key.focus, focus.belongsToTarget, key.button?.inSheet == true,
+              let sheet = readsKeyWindow.sheet(ofOrdinaryField: focus.element, info: focus.info),
+              readsKeyWindow.isSheet(sheet, of: target.axWindow) else { return nil }
+        return sheet
+    }
+
+    /// The field, the button and the window with focus must all be the same sheet: a sheet can have a sheet of its own.
+    private func returnMeaning(_ code: CGKeyCode, _ flags: CGEventFlags, _ key: KeyBinding, approvedPress: Bool = false) -> ReturnMeaning {
+        guard let sheet = returnSheet(code, flags, key), let button = key.button else { return .key }
+        guard button.belongsToTarget, Self.same(readsKeyWindow.sheet(around: button.element), sheet) else {
+            return .unclear(Self.otherSheetsButton(button.info.label, approvedPress: approvedPress))
+        }
+        guard readsKeyWindow.takesKeys(sheet) else { return .unclear(Self.sheetLostKeys(approvedPress: approvedPress)) }
+        return .button(sheet)
+    }
+
+    private static func otherSheetsButton(_ name: String, approvedPress: Bool) -> ToolResult {
+        .text("Not pressed: \(quoted(name)) isn't in the same sheet as the field with focus, so nothing was sent or pressed. Take a screenshot to see which sheet is in front, then click the button you need."
+              + (approvedPress ? " The user had approved this press, but it was not made; pressing it needs a new approval." : ""))
     }
 
     private func canPress(_ el: AXUIElement) -> Bool { isPressable?(el) ?? axActions(el).contains(kAXPressAction) }
@@ -1147,8 +1189,9 @@ final class ActionLadder {
         let combo: String
         let focus: TypingFocus?
         let button: DefaultButton?
-        /// The default button is pressed through Accessibility instead of sending the key (#449).
-        var pressesButton = false
+        /// The sheet whose default button is pressed through Accessibility instead of sending the key (#449).
+        var sheet: AXUIElement?
+        var pressesButton: Bool { sheet != nil }
     }
 
     private func keyBinding(_ combo: String) -> KeyBinding { KeyBinding(combo: combo, focus: typingFocus(), button: defaultPress(combo)) }
