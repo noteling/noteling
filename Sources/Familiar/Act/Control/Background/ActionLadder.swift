@@ -749,8 +749,8 @@ final class ActionLadder {
         guard IrreversibleGuard.reachesDefaultButton(combo, from: focus?.info) else { return nil }
         let found: DefaultButton? = if let readDefaultButton { readDefaultButton() } else { liveDefaultButton(focus) }
         guard var button = found else { return nil }
-        // The window named it, so it is the default button whatever the button itself says: `elementInfo` looks in
-        // AXWindow, which for a control in a sheet may be the window behind the sheet.
+        // The window named it, so it is the default button whatever the button itself says: an app may not answer
+        // AXTopLevelUIElement, and then `elementInfo` looks in the window behind the sheet.
         button.info.isDefaultButton = true
         return button
     }
