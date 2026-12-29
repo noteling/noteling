@@ -232,6 +232,9 @@ enum Prompt {
     - For another consequential operation without a guarded approval path, leave it undone and explain what needs doing. \
     Never press ⌘Q, ⌘W or a close button.
     - If a result says the window changed, closed, or the user is busy, take a screenshot or stop, never guess.
+    - If you are about to stop with part of what they asked still undone, call task_ending with finished false right \
+    before your reply, so the task isn't shown as done. Don't call it when the job is done, when they only asked a \
+    question, or when a check at the end was unclear.
     """
     private static let backgroundSmoothCoda = """
 

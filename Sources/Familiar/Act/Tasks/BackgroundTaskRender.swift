@@ -89,6 +89,16 @@ enum BackgroundTaskRender {
         store.toggleExpanded()
         try save("task-failed.png")
 
+        store.onKeepGoing = { _ in true }
+        let partway = UUID()
+        populateFeed()
+        store.start(id: partway, title: "Find the claim and add the date")
+        store.finish(id: partway, outcome: .handedBack,
+                     text: "I opened the claim and filled in the date. The search menu never showed Search by Id, so the rest isn't done.", elapsed: 44,
+                     handback: TaskHandback(stoppedAt: "I couldn't find Search by Id.", canKeepGoing: true, next: "Open the search menu."))
+        store.selectTask(id: partway)
+        try save("task-partway.png")
+
         populateFeed()
         store.start(id: UUID(), title: "Prepare tomorrow’s checklist")
         store.selectTask(id: first)
