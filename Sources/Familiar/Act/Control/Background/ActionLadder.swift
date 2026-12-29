@@ -82,7 +82,15 @@ final class ActionLadder {
     var readDefaultButton: (() -> DefaultButton?)?
     // Keep the text-entry boundary testable without posting input to a real application.
     var readTypingFocus: (() -> TypingFocus?)?
-    var makeMainForTyping: (TargetWindow) -> Bool = PidEvents.ensureMain
+    var makeMainForTyping: ((TargetWindow) -> Bool)?
+    /// Tests describe the app's windows; nil reads the app.
+    var keyWindow: KeyWindow<AXUIElement>?
+    var isPressable: ((AXUIElement) -> Bool)?
+    private func makeMainForTyping(_ t: TargetWindow) -> Bool {
+        if let makeMainForTyping { return makeMainForTyping(t) }
+        if let k = keyWindow, k.isSheet(t.axWindow) { k.setMain(t.axWindow); return k.isMain(t.axWindow) }
+        return PidEvents.ensureMain(t)
+    }
     var postTypedText: (pid_t, String, () -> Bool) async -> Void = { pid, text, stopped in
         await PidEvents.type(pid: pid, text: text, cancelled: stopped)
     }
