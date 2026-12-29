@@ -230,15 +230,39 @@ final class ComputerController {
         if err == .noValue { return .none }
         guard err == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return .unreadable }
         let el = value as! AXUIElement
-        return .field(ActionLadder.elementInfo(el), inSheetOrDialog: ActionLadder.inSheetOrDialog(el))
+        let info = ActionLadder.elementInfo(el)
+        let inSheet = AX.element(el, kAXWindowAttribute).flatMap { AX.string($0, kAXRoleAttribute) } == "AXSheet"
+        return .field(info, inSheetOrDialog: ActionLadder.inSheetOrDialog(el), inSheet: inSheet,
+                      inner: info.label.isEmpty ? innerLabel(el) : nil)
+    }
+
+    /// The first named text or picture inside a control without a name of its own: a web "Send" button often carries
+    /// its name only there. A click finds it under the pointer; a key has to look down.
+    private static func innerLabel(_ el: AXUIElement) -> IrreversibleGuard.ElementInfo? {
+        var queue = AX.children(el), seen = 0
+        while !queue.isEmpty, seen < 20 {
+            let next = queue.removeFirst()
+            seen += 1
+            let info = ActionLadder.elementInfo(next)
+            if ["AXStaticText", "AXImage"].contains(info.role ?? ""), !info.label.isEmpty || !(info.value ?? "").isEmpty { return info }
+            queue += AX.children(next)
+        }
+        return nil
     }
 
     /// #354: on the mouse loan, the refusal for a key, held key or typed text; nil when it may be posted (or no loan).
-    private func loanRefusal(_ name: String, _ text: String) -> ToolResult? {
+    /// `single` is false for a held or repeated key.
+    private func loanRefusal(_ name: String, _ text: String, single: Bool = true) -> ToolResult? {
         guard grantActive else { return nil }
         let focus = readForegroundFocus()
-        let why = name == "type" ? IrreversibleGuard.foregroundTypeRefusal(text, focus: focus)
-                                 : IrreversibleGuard.foregroundKeyRefusal(text, focus: focus)
+        let declared = ladder?.declaredIrreversible ?? declaredIrreversible
+        let warned = ladder?.warningNoteLabels ?? warningNoteLabels
+        let typed = name == "type" || Self.typesAsCharacter(text)   // `press` types a literal " " or "\n" sent as a key
+        let why = typed
+            ? IrreversibleGuard.foregroundTypeRefusal(text, focus: focus, single: single, asksFirst: asksFirst,
+                                                      declared: declared, warningNoteLabels: warned)
+            : IrreversibleGuard.foregroundKeyRefusal(text, focus: focus, single: single, asksFirst: asksFirst,
+                                                     declared: declared, warningNoteLabels: warned)
         guard let why else { return nil }
         noteRefusal(TaskHandback.refusal(forbidden: why))
         return .text(IrreversibleGuard.foregroundRefusalMessage(why), isError: true)
@@ -973,14 +997,14 @@ final class ComputerController {
             caption("Pressing \(combo)")
             for _ in 0..<times {
                 if interrupted { return .text("Stopped.", isError: true) }
-                if let refused = loanRefusal(name, combo) { return refused }   // every repeat: focus may have moved
+                if let refused = loanRefusal(name, combo, single: times == 1) { return refused }   // every repeat: focus may have moved
                 guard press(combo) else { return .text("Unknown key: \(combo)", isError: true) }
                 await sleep(0.05)
             }
             return interrupted ? .text("Stopped.", isError: true) : .text("OK")
         case "hold_key":
             guard let combo = input["text"] as? String, let (code, flags) = Self.parseCombo(combo) else { return .text("Unknown key.", isError: true) }
-            if let refused = loanRefusal(name, combo) { return refused }
+            if let refused = loanRefusal(name, combo, single: false) { return refused }
             let d = min(30, (input["duration"] as? NSNumber)?.doubleValue ?? 1)
             caption("Holding \(combo)")
             post(key(code, down: true, flags: flags)); await sleep(d); post(key(code, down: false, flags: flags))
@@ -1322,8 +1346,7 @@ final class ComputerController {
     @discardableResult
     private func press(_ combo: String) -> Bool {
         guard let (code, flags) = Self.parseCombo(combo) else {
-            // Single printable character with no code: type it.
-            if combo.count == 1 { var u = Array(combo.utf16); let d = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true); d?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u); post(d); let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false); up?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u); post(up); return true }
+            if Self.typesAsCharacter(combo) { var u = Array(combo.utf16); let d = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true); d?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u); post(d); let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false); up?.keyboardSetUnicodeString(stringLength: 1, unicodeString: &u); post(up); return true }
             return false
         }
         post(key(code, down: true, flags: flags))
@@ -1389,6 +1412,9 @@ final class ComputerController {
                               kVK_ANSI_K, kVK_ANSI_L, kVK_ANSI_M, kVK_ANSI_N, kVK_ANSI_O, kVK_ANSI_P, kVK_ANSI_Q, kVK_ANSI_R, kVK_ANSI_S, kVK_ANSI_T,
                               kVK_ANSI_U, kVK_ANSI_V, kVK_ANSI_W, kVK_ANSI_X, kVK_ANSI_Y, kVK_ANSI_Z]
     static let digitCodes = [kVK_ANSI_0, kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
+
+    /// Whether `press` types this as text: one character that has no key code.
+    static func typesAsCharacter(_ combo: String) -> Bool { combo.count == 1 && parseCombo(combo) == nil }
 
     /// "cmd+s", "ctrl+shift+Tab", "Return", "alt+F4" → key code + flags. Modifier-only combos are rejected.
     static func parseCombo(_ combo: String) -> (CGKeyCode, CGEventFlags)? {
