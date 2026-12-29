@@ -141,13 +141,21 @@ final class ComputerController {
     private var ghost: GhostCursorPanel?
     private var conflict: ConflictMonitor?
     private var watch: TargetWatch?
-    // What a sheet that closes hands the task to (#454); not used yet.
-    private(set) var usedSince: Date?
+    // A sheet that closes hands the task to what is under it (#454).
+    /// Read while the sheets are open, nearest first; empty when the task works in an ordinary window.
+    private var under: [TargetWindow.Under] = []
+    private var worksInSheet: Bool { !under.isEmpty }
+    private(set) var usedSince: Date?                   // the person's last input in one of the sheets
+    private var sheetSettles: Task<Void, Never>?
+    private var movedOn: String?                        // told to the model with its next result
+    private var loanEndedWithSheet = false
+    private var toolsRunning = 0
+    /// Seams for tests: what is under a sheet, whether a window is still open, and whether Noteling may work in it.
     var readUnder: (TargetWindow) -> [TargetWindow.Under] = { $0.under(.live($0.axApp)) }
     var presence: (TargetWindow) -> TargetWindow.Presence = { $0.presence }
-    var mayWorkIn: (TargetWindow) -> Bool = { _ in true }
-    func rememberUnder(_ target: TargetWindow) {}
-    func personUsedTheTarget() {}
+    var mayWorkIn: (TargetWindow) -> Bool = {
+        TargetPolicy.refusal(bundleID: $0.bundleID, appName: $0.appName, focusedPath: $0.focusedPath()) == nil
+    }
     private var warmUp: (target: TargetWindow, state: TargetWindow.AXWarmUp)?
     private var warmingPIDs: Set<pid_t> = []             // apps with a warm-up still in flight
     /// Holds a Chromium browser or Firefox target on through BrowserAccessibility's book for the whole task, so a hold
@@ -329,7 +337,7 @@ final class ComputerController {
     /// on asks in the task screen.
     private func wireApproval(_ l: ActionLadder) {
         l.requestApproval = { [weak self, weak l] label in
-            guard let self, let l, self.active, !self.stopped, self.ladder === l else { return .cancelled }
+            guard let self, let l, self.active, !self.stopped, self.ladder === l, !l.sheetClosed else { return .cancelled }
             if !self.asksFirst {
                 self.caption("Pressing “\(label)”")
                 Log.info("control: pressed guarded “\(label)” without asking (smooth)")
@@ -365,6 +373,14 @@ final class ComputerController {
 
     /// Runs one tool call. One that may change something makes an earlier report out of date.
     func tool(_ name: String, _ run: () async -> ToolResult) async -> ToolResult {
+        if let told = await beforeTool(name) { return told }
+        toolsRunning += 1
+        let result = await runTool(name, run)
+        toolsRunning -= 1
+        return await afterTool(name, result)
+    }
+
+    private func runTool(_ name: String, _ run: () async -> ToolResult) async -> ToolResult {
         if Self.onlyLooks.contains(name) {
             let owed = refusals.lookOwed
             let result = await run()
@@ -559,9 +575,13 @@ final class ComputerController {
     }
 
     /// Conflict monitor and window watch for one target; also used when the model switches target mid-job.
-    private func bindTarget(_ target: TargetWindow) {
+    /// `keeping`: what is left under the sheet the task moves down to; nothing else about the person's or the task's
+    /// last input is forgotten then.
+    private func bindTarget(_ target: TargetWindow, keeping rest: [TargetWindow.Under]? = nil) {
         conflict?.remove()
         watch?.stop()
+        ladder?.sheetClosed = false
+        if let rest { under = rest } else { forgetSheets(); rememberUnder(target) }
         let m = ConflictMonitor(target: target,
                                 recordOutstanding: { SkyLightClick.shared.recordOutstanding },
                                 expectingActivation: { [weak self] in self?.expectingActivation ?? false },
@@ -571,6 +591,8 @@ final class ComputerController {
                                 // fresh look; a notice here would come back as an error and end the model's batch.
                                 onYield: { [weak self] _ in self?.caption("You're in \(target.appName) — I'll carry on when you pause") },
                                 onAbortRecord: { [weak self] in if let t = self?.ladder?.target { SkyLightClick.shared.abortRecord(target: t) } })
+        m.sheetsUnder = Set(under.filter(\.isSheet).map(\.window.cgWindowID))
+        m.onUse = { [weak self] in self?.personUsedTheTarget() }
         m.install()
         conflict = m
         ladder?.monitor = m
@@ -592,8 +614,10 @@ final class ComputerController {
     func targetEvent(_ ev: TargetEvent) {
         guard active, lane == .background else { return }
         switch ev {
-        case .destroyed, .appTerminated:
-            stop(reason: "the window closed")
+        case .destroyed:
+            if worksInSheet { sheetClosed() } else { stop(reason: Self.windowClosed) }
+        case .appTerminated:
+            stop(reason: Self.windowClosed)
         case .focusedWindowChanged:
             if let ladder {
                 let shared = Self.humanInAnotherWindow(of: ladder.target)
@@ -614,6 +638,105 @@ final class ComputerController {
             break   // the conflict monitor decides what a human activation means
         }
         Log.info("control: target event \(ev)")
+    }
+
+    // MARK: the task's sheet closed (#454)
+
+    private static let windowClosed = "the window closed"
+
+    func rememberUnder(_ target: TargetWindow) { under = readUnder(target) }
+
+    func personUsedTheTarget() { usedSince = Date() }
+
+    private func forgetSheets() {
+        sheetSettles?.cancel(); sheetSettles = nil
+        under = []; usedSince = nil; movedOn = nil; loanEndedWithSheet = false
+    }
+
+    /// Nothing more may go out for the sheet: an open question ends unanswered, and so does a loan of the mouse. What
+    /// happens to the task is decided a moment later, because the person's own click or key can be reported after the
+    /// sheet they closed with it.
+    private func sheetClosed() {
+        guard let ladder, active, !stopped, !ladder.sheetClosed else { return }
+        ladder.sheetClosed = true
+        actionApproval.cancel()
+        resolveHandoff(false)
+        if peek?.phase == .stopped { peek?.phase = .working }   // a cancelled question shows the task as stopped
+        if grantActive { grantRevoked = true; loanEndedWithSheet = true; leaveGrant(reason: "The sheet closed") }
+        sheetSettles = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard let self, !Task.isCancelled else { return }
+            self.sheetSettles = nil
+            if self.personClosedSheet { self.stop(reason: Self.windowClosed) } else { self.moveOn() }
+        }
+    }
+
+    /// Their input in any of the sheets came after the task's last one, or so close before it that it may have closed the sheet first.
+    private var personClosedSheet: Bool {
+        guard let used = usedSince else { return false }
+        return ladder?.lastSent.map { used > $0.addingTimeInterval(-0.5) } ?? true
+    }
+
+    /// To the first one down that is still open. Only a sheet known to be closed is skipped. Never while a step is
+    /// running: that step belongs to the closed sheet.
+    private func moveOn() {
+        guard let ladder, active, !stopped, ladder.sheetClosed, sheetSettles == nil, toolsRunning == 0 else { return }
+        let place = under.firstIndex { !($0.isSheet && presence($0.window) == .closed) }
+        guard let place, var next = Optional(under[place].window), presence(next) == .open, ladder.refreshWindow(&next), mayWorkIn(next) else {
+            stop(reason: Self.windowClosed)
+            return
+        }
+        next.sharedWithHuman = Self.humanInAnotherWindow(of: next)
+        grantRevoked = false; pendingGrantNotice = nil
+        _ = switchWarmUp(ladder, to: next)
+        let isSheet = under[place].isSheet
+        workIn(ladder.target, ladder, keeping: Array(under[(place + 1)...]))
+        let name = "the \(isSheet ? "sheet" : "window") under it\(next.title.isEmpty ? "" : ", “\(next.title.prefix(60))”")"
+        movedOn = "The sheet closed. This task now works in \(name). \(loanEndedWithSheet ? "You no longer have the mouse. " : "")Earlier positions and element ids don't count any more. Take a screenshot."
+        caption("Carrying on in \(next.appName)")
+        Log.info("control: sheet closed, carrying on in the \(isSheet ? "sheet" : "window") under it")
+        guard ladder.captureOverride == nil else { return }
+        Task { [weak self] in   // the task card's picture needs it before the next screenshot
+            let window = await next.fetchSCWindow()
+            if let l = self?.ladder, l.target.cgWindowID == next.cgWindowID { l.target.setSCWindow(window) }
+        }
+    }
+
+    /// The closing may not have been reported yet, or not at all.
+    private func settleClosedSheet() async {
+        for _ in 0...8 {
+            if let target = ladder?.target, worksInSheet, ladder?.sheetClosed == false, presence(target) == .closed { sheetClosed() }
+            guard ladder?.sheetClosed == true else { return }
+            await sheetSettles?.value
+            moveOn()   // to a sheet that may have closed before the new watch began
+            if ladder?.sheetClosed == true || stopped { return }   // another step is still running
+        }
+    }
+
+    /// A step the model chose for the sheet is not done in the window under it.
+    private func beforeTool(_ name: String) async -> ToolResult? {
+        guard worksInSheet || movedOn != nil else { return nil }
+        await settleClosedSheet()
+        guard !stopped, !Self.onlyLooks.contains(name) else { return nil }
+        if ladder?.sheetClosed == true { return .text("Not done: the sheet closed. Take a screenshot.") }
+        guard let line = movedOn else { return nil }
+        movedOn = nil; loanEndedWithSheet = false
+        return .text("Not done. \(line)")
+    }
+
+    /// The step's own result, with what happened to its sheet. Not an error: one ends all computer use of the turn.
+    private func afterTool(_ name: String, _ result: ToolResult) async -> ToolResult {
+        guard worksInSheet || movedOn != nil else { return result }
+        let wasStopped = stopped
+        await settleClosedSheet()
+        if stopped { return wasStopped ? result : .text("Stopped.", isError: true) }
+        guard let line = movedOn else { return result }
+        movedOn = nil; loanEndedWithSheet = false
+        var told = result
+        if let blocks = result.content as? [[String: Any]] { told.content = blocks + [["type": "text", "text": line]] }
+        else { told.content = "\(result.content as? String ?? "")\n\(line)" }
+        told.isError = result.isError && result.refused
+        return told
     }
 
     private func raiseTarget() {
@@ -665,6 +788,7 @@ final class ComputerController {
         warmUp = nil
         if let pid = taskBrowser { taskBrowser = nil; browserHold.release(pid) }   // after the restore: the book decides off
         if let peek, lane == .background, ladder != nil { peek.phase = stopped ? .stopped : .done }
+        forgetSheets()
         ladder = nil
         notice.clear()
         onEnd?()
@@ -715,6 +839,7 @@ final class ComputerController {
 
     func humanInput(_ reason: String) {
         if grantActive {
+            if reason != "mouse moved" { personUsedTheTarget() }
             grantRevoked = true
             pendingGrantNotice = "The user took the mouse back (\(reason)); foreground mouse and keyboard control ended. The background task is still active. The previous action may have partly run: do not repeat it automatically. Take a fresh screenshot of the task window before continuing in the background. If the remaining work needs foreground control, explain what is left."
             Log.info("control: mouse grant revoked (\(reason))")
@@ -743,7 +868,7 @@ final class ComputerController {
             caption("Borrowing the mouse when you pause…")
             unasked = await Self.waitForPause(seconds: Self.pauseBeforeBorrowing, upTo: 20) { [weak self] in
                 guard let self else { return true }
-                return !self.active || self.stopped || Task.isCancelled
+                return !self.active || self.stopped || Task.isCancelled || self.ladder?.sheetClosed == true
             }
         }
         if unasked { Log.info("control: borrowing input without asking (smooth)") }
@@ -765,7 +890,7 @@ final class ComputerController {
         } onCancel: { [weak self] in
             Task { @MainActor in self?.resolveHandoff(false, requestID: requestID) }
         }
-        guard allowed, active, !stopped, !Task.isCancelled, ladder?.target.cgWindowID == requestWindow else {
+        guard allowed, active, !stopped, !Task.isCancelled, ladder?.sheetClosed == false, ladder?.target.cgWindowID == requestWindow else {
             peek.phase = stopped ? .stopped : .working
             caption("Carrying on without the mouse")
             return Self.mouseNotBorrowed
@@ -1068,12 +1193,7 @@ final class ComputerController {
                         let app = unresolved.first.map { $0.bundle } ?? ""
                         restoreNote = " Note: I couldn't confirm \(unresolved.map(\.flag).joined(separator: " and ")) turned back off in \(app); I won't change its accessibility settings again this run."
                     }
-                    ladder.windowPlacementChanged()
-                    ghost?.attach(targetFrameCG: t.frameCG)
-                    bindTarget(t)
-                    peek?.appName = t.appName
-                    peek?.windowTitle = t.title
-                    space = ladder.space
+                    workIn(t, ladder)
                 } else {
                     target = t
                 }
@@ -1084,6 +1204,16 @@ final class ComputerController {
         let current = ladder?.target.cgWindowID ?? target?.cgWindowID
         let lines = TargetWindow.list().map { ($0.id == Int(current ?? 0) ? "* " : "  ") + $0.line }
         return .text(lines.isEmpty ? "No windows found." : "Windows (* = current target):\n" + lines.joined(separator: "\n"))
+    }
+
+    /// Everything that belongs to the task's window, for one the ladder already has as its target.
+    private func workIn(_ t: TargetWindow, _ ladder: ActionLadder, keeping rest: [TargetWindow.Under]? = nil) {
+        ladder.windowPlacementChanged()
+        ghost?.attach(targetFrameCG: t.frameCG)
+        bindTarget(t, keeping: rest)
+        peek?.appName = t.appName
+        peek?.windowTitle = t.title
+        space = ladder.space
     }
 
     /// Background lane: open a web address in the target's own app (the browser the task works in), not the default
@@ -1321,6 +1451,7 @@ final class ComputerController {
     private func post(_ e: CGEvent?) {
         guard let e else { return }
         e.setIntegerValueField(.eventSourceUserData, value: Self.tag)
+        ladder?.lastSent = Date()
         dispatchEvent(e)
     }
 

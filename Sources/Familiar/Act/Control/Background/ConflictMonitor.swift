@@ -69,6 +69,7 @@ import AppKit
     /// How long the person must leave the target alone after using it before Noteling carries on.
     static let yieldSeconds: TimeInterval = 2.5
     private var yieldedUntil: Date?
+    /// The person clicked in the target window or in one of `sheetsUnder`, or pressed a key while the app was in front (#454).
     var onUse: () -> Void = {}
     var sheetsUnder: Set<CGWindowID> = []
     var topWindowAt: (CGPoint) -> CGWindowID? = { ConflictMonitor.topWindow(atCG: $0, excludingPID: ProcessInfo.processInfo.processIdentifier) }
@@ -160,8 +161,16 @@ import AppKit
             if e.kind == .mouseUp { mouseButtonHeld = false }
         }
         let verdict = Self.classify(e, targetPID: targetPID, targetWindowID: targetWindowID, targetFrameCG: targetFrameCG, appName: appName,
-                                    topWindowAt: { Self.topWindow(atCG: $0, excludingPID: ProcessInfo.processInfo.processIdentifier) },
+                                    topWindowAt: topWindowAt,
                                     recordOutstanding: recordOutstanding(), expectingActivation: expectingActivation())
+        if !e.isOurs {
+            switch (e.kind, verdict) {
+            case (.mouseDown, .stop): onUse()
+            case (.mouseDown, _) where !sheetsUnder.isEmpty && topWindowAt(e.locationCG).map(sheetsUnder.contains) == true: onUse()
+            case (.keyDown, _) where frontmostPID() == targetPID: onUse()
+            default: break
+            }
+        }
         switch verdict {
         case .ignore:
             break
@@ -185,7 +194,7 @@ import AppKit
         case .pause(var seconds):
             // Typing into the window Noteling works in: wait for a real pause, not the gap between two keys.
             if let yieldedUntil, yieldedUntil.addingTimeInterval(10) > now(),
-               NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID {
+               frontmostPID() == targetPID {
                 seconds = max(seconds, Self.yieldSeconds)
             }
             let until = now().addingTimeInterval(seconds)
