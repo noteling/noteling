@@ -66,6 +66,14 @@ final class ActionLadder {
         /// The field's window is a sheet or a dialog, where Return answers the dialog (#333 leaves those alone).
         var inSheetOrDialog = false
     }
+    /// #429: the enabled default button of the window a Return goes to.
+    struct DefaultButton {
+        let element: AXUIElement
+        var info: IrreversibleGuard.ElementInfo
+        let inSheet: Bool
+        let belongsToTarget: Bool
+    }
+    var readDefaultButton: (() -> DefaultButton?)?
     // Keep the text-entry boundary testable without posting input to a real application.
     var readTypingFocus: (() -> TypingFocus?)?
     var makeMainForTyping: (TargetWindow) -> Bool = PidEvents.ensureMain
@@ -96,6 +104,9 @@ final class ActionLadder {
     /// planted elements have no Accessibility tree. The target window's own checks still run, through refreshWindow.
     /// Nil in the app.
     var approvalBindingOverride: ((AXUIElement) -> Bool)?
+    /// Tests stand in for the second reading of an approved control, compared even with `approvalBindingOverride` set.
+    /// Nil in the app.
+    var readApprovedInfo: ((AXUIElement) -> IrreversibleGuard.ElementInfo)?
     /// Where do_steps writes its one line per batch (kinds and counts only); tests capture it.
     var logBatch: (String) -> Void = { Log.info($0) }
 
@@ -624,6 +635,7 @@ final class ActionLadder {
             }
             keysMaySend = true
         }
+        if !keysMaySend, let refused = typedDefaultPressRefusal(text) { return refused }
         ghost?.underline(rectCG: axFrame(field))
         let expecting = ActionVerifier.Expectation.valueContains(String(text.prefix(24)))
         var inputWasPosted = false
@@ -635,6 +647,7 @@ final class ActionLadder {
             let before = await typingSnapshot(field)
             guard !isStopped(), !Task.isCancelled else { return .text("Stopped.", isError: true) }
             guard typingFocusStillMatches(focus) else { return typingNeedsFocus }
+            if let refused = typedDefaultPressRefusal(text) { return refused }
             inputWasPosted = true
             await postTypedText(target.pid, text, isStopped)
             if isStopped() { return .text("Stopped.", isError: true) }
@@ -719,25 +732,111 @@ final class ActionLadder {
         return .text("Return was pressed once for the approved draft. Delivery is not yet verified; inspect the conversation and do not automatically repeat the send.")
     }
 
+    /// #429: the default button this key can press now, in the window that has focus. Nil for a key that doesn't reach
+    /// it (`reachesDefaultButton`), and when the window has no enabled default button or it can't be read.
+    private func defaultPress(_ combo: String) -> DefaultButton? {
+        guard IrreversibleGuard.reachesDefaultButton(combo, from: nil) else { return nil }   // no focus read for other keys
+        let focus = typingFocus()
+        guard IrreversibleGuard.reachesDefaultButton(combo, from: focus?.info) else { return nil }
+        let found: DefaultButton? = if let readDefaultButton { readDefaultButton() } else { liveDefaultButton(focus) }
+        guard var button = found else { return nil }
+        // The window named it, so it is the default button whatever the button itself says: `elementInfo` looks in
+        // AXWindow, which for a control in a sheet may be the window behind the sheet.
+        button.info.isDefaultButton = true
+        return button
+    }
+
+    private func liveDefaultButton(_ focus: TypingFocus?) -> DefaultButton? {
+        let window = focus.flatMap { AX.element($0.element, kAXWindowAttribute) } ?? AX.element(target.axApp, kAXFocusedWindowAttribute) ?? target.axWindow
+        guard let found = Self.defaultButton(of: window) else { return nil }
+        return DefaultButton(element: found.element, info: axInfo(found.element), inSheet: found.inSheet,
+                             belongsToTarget: elementBelongsToTarget(found.element))
+    }
+
+    /// How `defaultButton(of:)` reads a window, so its choice can be tested without an app.
+    struct WindowReading<Element> {
+        let children: (Element) -> [Element]
+        let role: (Element) -> String?
+        let defaultButton: (Element) -> Element?
+        /// Nil when it can't be read.
+        let enabled: (Element) -> Bool?
+    }
+
+    static func defaultButton(of window: AXUIElement) -> (element: AXUIElement, inSheet: Bool)? {
+        defaultButton(of: window, reading: WindowReading(
+            children: { AX.children($0) }, role: { AX.string($0, kAXRoleAttribute) },
+            defaultButton: { AX.element($0, kAXDefaultButtonAttribute) },
+            enabled: {
+                var enabled: CFTypeRef?
+                guard AXUIElementCopyAttributeValue($0, kAXEnabledAttribute as CFString, &enabled) == .success else { return nil }
+                return (enabled as? NSNumber)?.boolValue
+            }))
+    }
+
+    /// The enabled default button of the innermost open sheet, or of the window when it has none. A sheet can have its
+    /// own sheet ("Replace?" on a Save sheet). It never falls back to a button behind the sheet. The depth limit only
+    /// keeps a tree that loops from hanging this.
+    static func defaultButton<Element>(of window: Element, reading: WindowReading<Element>) -> (element: Element, inSheet: Bool)? {
+        var front = window
+        for _ in 0..<8 {
+            guard let sheet = reading.children(front).first(where: { reading.role($0) == "AXSheet" }) else { break }
+            front = sheet
+        }
+        guard let button = reading.defaultButton(front), reading.enabled(button) != false else { return nil }
+        return (button, reading.role(front) == "AXSheet")
+    }
+
+    private func classify(_ button: DefaultButton) -> IrreversibleGuard.Classification {
+        IrreversibleGuard.classifyPress(button.info, inSheet: button.inSheet, declared: declaredIrreversible, warningNoteLabels: warningNoteLabels)
+    }
+
+    /// #429: text with a newline is posted as keys, so in a single-line field it can press the default button. Typing
+    /// never asks: the model is told to press Return by itself, and that asks.
+    private func typedDefaultPressRefusal(_ text: String) -> ToolResult? {
+        guard text.contains(where: \.isNewline), let button = defaultPress("Return") else { return nil }
+        if let reason = pressRefusal?(button.info) { return .text(reason, isError: true) }
+        let label: String
+        switch classify(button) {
+        case .safe: return nil
+        case .forbidden(let why): label = why
+        case .confirm(let name): label = "“\(name)”"
+        }
+        return .text("Not typed: the new line would press \(label), the window's default button. Type the text without the new line, then press Return with one key action.", isError: true)
+    }
+
     /// #427: the control Space or Return would press now, in whichever window of the app has focus. Nil for any other
     /// key, for a text field or a page, and when focus can't be read.
-    private func focusedPress(_ combo: String) -> TypingFocus? {
-        guard IrreversibleGuard.isPressingKey(combo), let focus = typingFocus(), IrreversibleGuard.pressedByKeys(focus.info) else { return nil }
+    private func focusedPress(_ combo: String) -> TypingFocus? { focusedPress(combo, typingFocus()) }
+
+    private func focusedPress(_ combo: String, _ focus: TypingFocus?) -> TypingFocus? {
+        guard IrreversibleGuard.isPressingKey(combo), let focus, IrreversibleGuard.pressedByKeys(focus.info) else { return nil }
         return focus
     }
 
-    /// #427: the decision a direct press of the focused control gets, asked for here when it needs asking.
-    private func guardFocusedPress(_ focus: TypingFocus, single: Bool, batch: BatchPress?) async -> (blocked: ToolResult?, approval: PressApproval?) {
-        if let reason = pressRefusal?(focus.info) { return (.text(reason, isError: true), nil) }
-        if case .confirm(let label) = classify(focus.info, focus.element) {
+    /// #427, #429: the decision a direct press gets, for the focused control and for the default button a Return can
+    /// press, asked for here when it needs asking. At most one question; a guarded default button is the one it names.
+    private func guardKeyPress(_ focus: TypingFocus?, key: KeyBinding, single: Bool, batch: BatchPress?) async -> (blocked: ToolResult?, approval: (approval: PressApproval, element: AXUIElement)?) {
+        let button = key.button
+        for info in [focus?.info, button?.info].compactMap({ $0 }) {
+            if let reason = pressRefusal?(info) { return (.text(reason, isError: true), nil) }
+        }
+        let focusDecision = focus.map { classify($0.info, $0.element) } ?? .safe
+        let pressed: (element: AXUIElement, info: IrreversibleGuard.ElementInfo, belongsToTarget: Bool, decision: IrreversibleGuard.Classification)
+        if let button, !focusDecision.isForbidden, classify(button) != .safe {
+            pressed = (button.element, button.info, button.belongsToTarget, classify(button))
+        } else if let focus {
+            pressed = (focus.element, focus.info, focus.belongsToTarget, focusDecision)
+        } else { return (nil, nil) }
+        if case .confirm(let label) = pressed.decision {
             guard single else {
                 return (.text("Not pressed: “\(label)” is only ever pressed by one single key, not a held or repeated one.", isError: true), nil)
             }
-            guard focus.belongsToTarget else {
-                return (.text("Not pressed: “\(label)” has focus in another window of \(target.appName), so the key would press it there.", isError: true), nil)
+            guard pressed.belongsToTarget else {
+                return (.text("Not pressed: “\(label)” is in another window of \(target.appName), and the key would press it there.", isError: true), nil)
             }
         }
-        return await guardPress(focus.element, info: focus.info, batch: batch, byKey: true)
+        let permission = await guardPress(pressed.element, info: pressed.info, decision: pressed.decision, batch: batch, key: key)
+        return (permission.blocked, permission.approval.map { ($0, pressed.element) })
     }
 
     /// #427: the last look before each key, with no suspension between it and the key: the approved control must still
@@ -747,6 +846,12 @@ final class ActionLadder {
             guard let check = approvalMismatch(approved.approval, element: approved.element) else { return nil }
             logApprovedRefusal(approved.approval, at: "key", check: check)
             return staleApproval
+        }
+        if let button = defaultPress(combo) {
+            if let reason = pressRefusal?(button.info) { return .text(reason, isError: true) }
+            guard case .safe = classify(button) else {
+                return .text("Not pressed: “\(button.info.label)” became the window's default button before the key. Look at the window again before pressing it.", isError: true)
+            }
         }
         guard let focus = focusedPress(combo) else { return nil }
         if let reason = pressRefusal?(focus.info) { return .text(reason, isError: true) }
@@ -777,12 +882,14 @@ final class ActionLadder {
         // Making the window main and waiting for the person can move focus or fill the box: look again.
         if let refused = composerReturnRefusal(combo) { return refused }
         // #427: Space or Return presses the control that has focus, so it gets the decision a direct press gets.
+        // #429: a plain Return can press the window's default button instead, so that button's decision counts too.
         var approved: (approval: PressApproval, element: AXUIElement)?
-        if let pressed = focusedPress(combo) {
-            let permission = await guardFocusedPress(pressed, single: hold == nil && times == 1, batch: batch)
+        let binding = keyBinding(combo), pressed = focusedPress(combo, binding.focus)
+        if pressed != nil || binding.button != nil {
+            let permission = await guardKeyPress(pressed, key: binding, single: hold == nil && times == 1, batch: batch)
             if let blocked = permission.blocked { return blocked }
             if let approval = permission.approval {
-                approved = (approval, pressed.element)
+                approved = approval
                 // The answer may have taken a while and is itself a click: make the window ready for the key again.
                 guard makeMainForTyping(target) else { return .text("Not done: I couldn't make the window take keys (it isn't the app's main window).") }
                 guard await clear() else { return busyResult }
@@ -854,6 +961,28 @@ final class ActionLadder {
 
     // MARK: guards and verification
 
+    /// #427, #429: what a key goes to when it is approved.
+    private struct KeyBinding {
+        let combo: String
+        let focus: TypingFocus?
+        let button: DefaultButton?
+    }
+
+    private func keyBinding(_ combo: String) -> KeyBinding { KeyBinding(combo: combo, focus: typingFocus(), button: defaultPress(combo)) }
+
+    /// Nil while the key still goes where it went when the question was asked; otherwise what changed.
+    private func keyMismatch(_ key: KeyBinding) -> String? {
+        let now = keyBinding(key.combo)
+        guard Self.same(now.focus?.element, key.focus?.element), now.focus?.info == key.focus?.info else { return "focus" }
+        guard Self.same(now.button?.element, key.button?.element), now.button?.info == key.button?.info else { return "default_button" }
+        return nil
+    }
+
+    private static func same(_ a: AXUIElement?, _ b: AXUIElement?) -> Bool {
+        guard let a, let b else { return a == nil && b == nil }
+        return CFEqual(a, b)
+    }
+
     private struct PressApproval {
         let pid: pid_t
         let windowID: CGWindowID
@@ -863,8 +992,8 @@ final class ActionLadder {
         let elementFrame: CGRect
         let info: IrreversibleGuard.ElementInfo
         let inSheet: Bool
-        /// The control is pressed by a key, so it must also keep focus (#427).
-        var byKey = false
+        /// Set when a key presses the control: what had focus and the default button must both stay the same.
+        var key: KeyBinding?
         /// When the human's answer came (uptime ns), for the refusal log only.
         var grantedAt: UInt64 = 0
     }
@@ -898,9 +1027,9 @@ final class ActionLadder {
         IrreversibleGuard.classifyPress(info, inSheet: isInSheet(el), declared: declaredIrreversible, warningNoteLabels: warningNoteLabels)
     }
 
-    private func guardPress(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo, batch: BatchPress? = nil,
-                            byKey: Bool = false) async -> (blocked: ToolResult?, approval: PressApproval?) {
-        let now = classify(info, el)
+    private func guardPress(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo, decision: IrreversibleGuard.Classification? = nil,
+                            batch: BatchPress? = nil, key: KeyBinding? = nil) async -> (blocked: ToolResult?, approval: PressApproval?) {
+        let now = decision ?? classify(info, el)
         // The page may have changed since the batch began, and the refresh below accepts a new title. So a control
         // that is guarded, or was when it was found, must still be the one its id was given to (#409). A web menu item
         // found guarded or greyed out counts too (#431). Forbidden keeps its own refusal below.
@@ -931,14 +1060,14 @@ final class ActionLadder {
                 guard approvalBindingOverride(el) else { return (staleApproval, nil) }
                 frame = axFrame(el) ?? .zero
             } else {
-                guard let f = axFrame(el), elementBelongsToTarget(el), byKey || axActions(el).contains(kAXPressAction) else {
+                guard let f = axFrame(el), elementBelongsToTarget(el), key != nil || axActions(el).contains(kAXPressAction) else {
                     return (staleApproval, nil)
                 }
                 frame = f
             }
             var approval = PressApproval(pid: target.pid, windowID: target.cgWindowID, window: target.axWindow,
                                          windowTitle: target.title, windowFrame: target.frameCG, elementFrame: frame,
-                                         info: info, inSheet: isInSheet(el), byKey: byKey)
+                                         info: info, inSheet: isInSheet(el), key: key)
             let decision = await requestApproval(label)
             guard !isStopped(), !Task.isCancelled else {
                 return (.text("Stopped before pressing “\(label)”.", isError: true), nil)
@@ -981,15 +1110,22 @@ final class ActionLadder {
         guard CFEqual(target.axWindow, approval.window) else { return "ax_window" }
         guard target.title == approval.windowTitle else { return "title" }
         guard target.frameCG == approval.windowFrame else { return "window_frame" }
-        if approval.byKey {
-            guard let focus = typingFocus(), CFEqual(focus.element, element) else { return "focus" }
+        if let key = approval.key, let changed = keyMismatch(key) { return changed }
+        if let approvalBindingOverride {
+            guard approvalBindingOverride(element) else { return "binding" }
+        } else {
+            guard axFrame(element) == approval.elementFrame else { return "element_frame" }
         }
-        if let approvalBindingOverride { return approvalBindingOverride(element) ? nil : "binding" }
-        guard axFrame(element) == approval.elementFrame else { return "element_frame" }
-        guard axInfo(element) == approval.info else { return "element_info" }
+        if var now = readApprovedInfo?(element) ?? (approvalBindingOverride == nil ? axInfo(element) : nil) {
+            // keyMismatch just found this button to be the default one still, so its own mark, which may be read from
+            // the wrong window (`defaultPress`), doesn't count (#429). Everything else must be the same.
+            if let button = approval.key?.button, CFEqual(button.element, element) { now.isDefaultButton = approval.info.isDefaultButton }
+            guard now == approval.info else { return "element_info" }
+        }
+        if approvalBindingOverride != nil { return nil }
         guard isInSheet(element) == approval.inSheet else { return "in_sheet" }
         guard elementBelongsToTarget(element) else { return "detached" }
-        guard approval.byKey || axActions(element).contains(kAXPressAction) else { return "no_press_action" }
+        guard approval.key != nil || axActions(element).contains(kAXPressAction) else { return "no_press_action" }
         var enabled: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabled) == .success,
            let enabled = enabled as? NSNumber, !enabled.boolValue { return "disabled" }

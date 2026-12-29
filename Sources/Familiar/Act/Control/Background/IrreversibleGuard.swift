@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import Foundation
 
 /// Decides which background actions run freely, which need the human's word first, and which never run.
@@ -290,6 +291,22 @@ enum IrreversibleGuard {
     /// Pure. Whether a pressing key on this focused element presses it, so it gets `classifyPress`'s decision.
     static func pressedByKeys(_ el: ElementInfo) -> Bool { !notPressedByKeys.contains(el.role ?? "") }
 
+    // MARK: Return and a window's default button (#429)
+
+    /// Pure. Whether this key can press the window's default button while `focused` has focus (nil: nothing has). Read
+    /// from the key as it is posted, so a modifier the key names don't know doesn't count. Measured in AppKit: Return
+    /// alone or with Shift, and keypad Enter with any modifier. A multi-line text area keeps them all as a new line,
+    /// except Cmd+keypad Enter, which is a key equivalent and goes to the window's buttons first.
+    static func reachesDefaultButton(_ combo: String, from focused: ElementInfo?) -> Bool {
+        guard let (code, modifiers) = ComputerController.parseCombo(combo) else { return false }
+        let inTextArea = focused?.role == "AXTextArea"
+        switch Int(code) {
+        case kVK_Return: return !inTextArea && modifiers.isSubset(of: .maskShift)
+        case kVK_ANSI_KeypadEnter: return !inTextArea || modifiers.contains(.maskCommand)
+        default: return false
+        }
+    }
+
     // MARK: Keys while the human lends the mouse (#354)
 
     /// What has keyboard focus system-wide when a key is posted on the mouse loan. `unreadable` is an Accessibility
@@ -313,20 +330,36 @@ enum IrreversibleGuard {
 
     /// Pure. Why a key or held key is refused on the mouse loan, or nil when it may be posted: the forbidden combos,
     /// then a Return that can send in a filled (or unreadable) message box, as in the background lane, then Space or
-    /// Return on a focused control that a click would be refused on (#427). `single` is false for a held or repeated key.
-    static func foregroundKeyRefusal(_ combo: String, focus: ForegroundFocus, single: Bool = true, asksFirst: Bool = true,
+    /// Return on a focused control that a click would be refused on (#427), then a Return whose window has such a
+    /// default button (#429). `single` is false for a held or repeated key.
+    static func foregroundKeyRefusal(_ combo: String, focus: ForegroundFocus, defaultButton: PointPress? = nil,
+                                     single: Bool = true, asksFirst: Bool = true,
                                      declared: [String] = [], warningNoteLabels: [String] = []) -> String? {
         let f = resolved(focus)
         if case .forbidden(let why) = classifyKey(combo, focused: f?.0, inSheetOrDialog: f?.1 ?? false) { return why }
         guard isPressingKey(combo) else { return nil }
-        return focusedPressRefusal(focus, single: single, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
+        if let why = focusedPressRefusal(focus, single: single, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels) { return why }
+        return defaultButtonRefusal(defaultButton, combo: combo, focus: focus, single: single, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
     }
 
-    /// Pure. `foregroundClickRefusal` for the control that has focus. With asking first off a guarded control may be
-    /// pressed, but only by one single key.
+    /// Pure. The refusal for a Return that can press the window's default button (#429).
+    private static func defaultButtonRefusal(_ button: PointPress?, combo: String, focus: ForegroundFocus, single: Bool, asksFirst: Bool,
+                                             declared: [String], warningNoteLabels: [String]) -> String? {
+        guard case .control(let el, let inSheet, let inner) = button, reachesDefaultButton(combo, from: resolved(focus)?.0) else { return nil }
+        return keyPressRefusal(el, inSheet: inSheet, inner: inner, single: single, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
+    }
+
+    /// Pure. `foregroundClickRefusal` for the control that has focus.
     private static func focusedPressRefusal(_ focus: ForegroundFocus, single: Bool, asksFirst: Bool, declared: [String],
                                             warningNoteLabels: [String]) -> String? {
         guard case .field(let el, _, let inSheet, let inner) = focus, pressedByKeys(el) else { return nil }
+        return keyPressRefusal(el, inSheet: inSheet, inner: inner, single: single, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
+    }
+
+    /// Pure. `foregroundClickRefusal` for a control that a key would press. With asking first off a guarded control may
+    /// be pressed, but only by one single key.
+    private static func keyPressRefusal(_ el: ElementInfo, inSheet: Bool, inner: ElementInfo?, single: Bool, asksFirst: Bool,
+                                        declared: [String], warningNoteLabels: [String]) -> String? {
         let at = PointPress.control(el, inSheet: inSheet, inner: inner)
         if let why = foregroundClickRefusal(at, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels) { return why }
         guard !single, foregroundClickRefusal(at, asksFirst: true, declared: declared, warningNoteLabels: warningNoteLabels) != nil else { return nil }
@@ -335,15 +368,17 @@ enum IrreversibleGuard {
 
     /// Pure. Why typed text is refused on the mouse loan, or nil. Posted keys turn each newline into Return, so a
     /// newline that can send a filled composer is refused, and so is any typing into a password field. A space or
-    /// newline typed while a control has focus presses it, so it follows the key rule (#427). `single` is false when
-    /// the text is a repeated key.
-    static func foregroundTypeRefusal(_ text: String, focus: ForegroundFocus, single: Bool = true, asksFirst: Bool = true,
+    /// newline typed while a control has focus presses it, so it follows the key rule (#427), and a newline can
+    /// press the window's default button (#429). `single` is false when the text is a repeated key.
+    static func foregroundTypeRefusal(_ text: String, focus: ForegroundFocus, defaultButton: PointPress? = nil, single: Bool = true, asksFirst: Bool = true,
                                       declared: [String] = [], warningNoteLabels: [String] = []) -> String? {
-        guard let (el, inSheet) = resolved(focus) else { return nil }
-        if case .forbidden(let why) = classifyTypedReturn(text, into: el, inSheetOrDialog: inSheet) { return why }
+        if let (el, inSheet) = resolved(focus), case .forbidden(let why) = classifyTypedReturn(text, into: el, inSheetOrDialog: inSheet) { return why }
         let presses = text.filter { $0 == " " || $0.isNewline }.count
         guard presses > 0 else { return nil }
-        return focusedPressRefusal(focus, single: single && presses == 1, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
+        if let why = focusedPressRefusal(focus, single: single && presses == 1, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels) { return why }
+        let returns = text.filter(\.isNewline).count
+        guard returns > 0 else { return nil }
+        return defaultButtonRefusal(defaultButton, combo: "Return", focus: focus, single: single && returns == 1, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
     }
 
     // MARK: Clicks while the human lends the mouse (#357)
@@ -352,7 +387,16 @@ enum IrreversibleGuard {
     /// (`unreadable`, refused: the guard can't see what the click would hit), or the first pressable element up from
     /// the hit element, with the hit element itself when it is a label or picture inside it (a web "Send" button often
     /// carries its name only on its text child).
-    enum PointPress: Equatable { case nothing, unreadable, control(ElementInfo, inSheet: Bool, inner: ElementInfo?) }
+    enum PointPress: Equatable {
+        case nothing, unreadable, control(ElementInfo, inSheet: Bool, inner: ElementInfo?)
+
+        /// The same control as its window's default button, whatever the control's own reading says (#429).
+        var asDefaultButton: PointPress {
+            guard case .control(var el, let inSheet, let inner) = self else { return self }
+            el.isDefaultButton = true
+            return .control(el, inSheet: inSheet, inner: inner)
+        }
+    }
 
     /// Why the point can't be read, as the session logs and counts it.
     static let unreadablePointReason = "the control under the click can't be read"
