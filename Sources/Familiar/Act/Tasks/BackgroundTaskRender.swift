@@ -99,6 +99,14 @@ enum BackgroundTaskRender {
         store.selectTask(id: partway)
         try save("task-partway.png")
 
+        let anotherWay = UUID()
+        populateFeed()
+        store.start(id: anotherWay, title: "Find the claim by its number")
+        store.finish(id: anotherWay, outcome: .completed, text: "The claim is open in the window.", elapsed: 31,
+                     handback: TaskHandback(stoppedAt: TaskHandback.otherWay(refused: ["menus"], how: "Used the search box instead."), canKeepGoing: false))
+        store.selectTask(id: anotherWay)
+        try save("task-another-way.png")
+
         populateFeed()
         store.start(id: UUID(), title: "Prepare tomorrow’s checklist")
         store.selectTask(id: first)

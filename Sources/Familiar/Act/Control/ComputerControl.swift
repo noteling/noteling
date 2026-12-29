@@ -64,9 +64,10 @@ final class ComputerController {
     ]
     static let taskEndingDefinition: [String: Any] = [
         "name": "task_ending",
-        "description": "Background lane: say that you are giving up before the task is done, right before your final reply. The task is then marked “Stopped partway” with your two lines above the reply. Use finished false when part of what the person asked for is still undone and you are about to stop: you couldn't find something, a page won't load, only they can sign in, or an approval timed out. Don't call it when the job is done, when they only asked a question, when you skipped an extra nobody asked for, or when a check at the end was unclear (say that in the reply). finished true only withdraws an earlier report.",
+        "description": "Background lane: say that you are giving up before the task is done, right before your final reply. The task is then marked “Stopped partway” with your two lines above the reply. Use finished false when part of what the person asked for is still undone and you are about to stop: you couldn't find something, a page won't load, only they can sign in, or an approval timed out. Use finished true, with how, only when a step was refused and you still got the job done by an ordinary route to what the person asked for, and you saw that it worked. Another way is never the refused action through a different control or key, and a person's no always stands. Don't call it when the job is done with no step refused, when they only asked a question, when you skipped an extra nobody asked for, or when a check at the end was unclear (say that in the reply).",
         "input_schema": ["type": "object", "properties": [
-            "finished": ["type": "boolean", "description": "false when part of the task is still undone"],
+            "finished": ["type": "boolean", "description": "false when part of the task is still undone; true when a step was refused and another way got it done"],
+            "how": ["type": "string", "description": "With finished true: the way that worked, one short plain sentence, e.g. “Used the search box instead.”"],
             "stopped_at": ["type": "string", "description": "With finished false: where you stopped, one short plain sentence to the person, e.g. “I couldn't find Search by Id.”"],
             "next": ["type": "string", "description": "With finished false: what the person can do next, one short plain sentence, e.g. “Open the search menu.” Don't mention Noteling's own buttons."],
         ], "required": ["finished"]],
@@ -114,11 +115,14 @@ final class ComputerController {
     var peek: PeekFeed?
 
     private(set) var stopped = false
-    /// The first step this request's guard refused or the person declined, in their words (#306). A refused task is
+    /// The person's first no, else the first step this request's guard refused, in their words (#306). A refused task is
     /// not offered Keep going.
     private(set) var refusedBy: String?
+    private var refusals = TaskRefusals()
     /// What the model reported it leaves undone (`task_ending`, #428), until it goes on or is refused something.
     private(set) var ending: TaskEnding?
+    /// The card's line when the model reported that it finished by another route after a refusal; dropped as `ending` is.
+    private(set) var otherWay: String?
     private var changesRunning = 0
     private(set) var active = false
     private var stopReason = ""
@@ -306,6 +310,12 @@ final class ComputerController {
             return !self.active || self.stopped || self.ladder !== backgroundSession
         }
         wireApproval(backgroundSession)
+        wireProgress(backgroundSession)
+    }
+
+    private func wireProgress(_ l: ActionLadder) {
+        l.onConfirmed = { [weak self] in self?.refusals.worked = true }
+        l.onSent = { [weak self] in self?.refusals.lookOwed = true }
     }
 
     /// The one approval path for a guarded press, single step or do_steps: asking first off presses without asking,
@@ -328,14 +338,17 @@ final class ComputerController {
         if grantActive { leaveGrant(reason: "New request") }
         grantRevoked = false; pendingGrantNotice = nil
         stopped = false; stopReason = ""; taskActivation.reset()
-        refusedBy = nil
-        ending = nil
+        refusedBy = nil; refusals = TaskRefusals()
+        dropReport()
     }
 
-    func noteRefusal(_ line: String) {
-        if refusedBy == nil { refusedBy = line }
-        ending = nil
+    func noteRefusal(_ refusal: TaskRefusal) {
+        if refusedBy == nil || (refusal.byPerson && !refusals.byPerson) { refusedBy = refusal.line }
+        refusals.add(refusal)
+        dropReport()
     }
+
+    private func dropReport() { ending = nil; otherWay = nil }
 
     // MARK: the model's report that it gives up partway (#428)
 
@@ -345,19 +358,34 @@ final class ComputerController {
 
     /// Runs one tool call. One that may change something makes an earlier report out of date.
     func tool(_ name: String, _ run: () async -> ToolResult) async -> ToolResult {
-        if Self.onlyLooks.contains(name) { return await run() }
-        ending = nil
+        if Self.onlyLooks.contains(name) {
+            let owed = refusals.lookOwed
+            let result = await run()
+            if owed, refusals.lookOwed, Self.showsWindow(name, result) { refusals.lookOwed = false; refusals.worked = true }
+            return result
+        }
+        dropReport()
         changesRunning += 1
         defer { changesRunning -= 1 }
         return await run()
     }
 
-    /// `finished` false files the task "Stopped partway" with these lines; true withdraws an earlier report.
+    /// The window as it is now reached the model. A zoom may enlarge an earlier picture, so it doesn't count.
+    private static func showsWindow(_ name: String, _ result: ToolResult) -> Bool {
+        switch name {
+        case "screenshot", "look_at_screen": return !result.isError && result.content is [[String: Any]]
+        case "read_screen": return !result.isError
+        default: return false
+        }
+    }
+
+    /// `finished` false files the task "Stopped partway" with these lines. True, after a guard refused a step, files it
+    /// as a result with a line saying so; it needs a confirmed step since the last refusal, and nobody's no.
     func taskEnding(_ input: [String: Any]) -> ToolResult {
         if Task.isCancelled || stopped { return .text("Stopped.", isError: true) }
         guard changesRunning == 0 else { return .text("Not noted: another step is still running. Look at how it ended, then report.", isError: true) }
-        ending = nil
-        if input["finished"] as? Bool == true { return .text("Nothing to note. Just reply.") }
+        dropReport()
+        if input["finished"] as? Bool == true { return finishedAnotherWay(TaskEnding.line(input["how"] as? String)) }
         guard input["finished"] as? Bool == false,
               let left = TaskEnding(stoppedAt: input["stopped_at"] as? String, next: input["next"] as? String) else {
             return .text("Not noted: finished false needs stopped_at and next, each one short line. If nothing is left, just reply.", isError: true)
@@ -365,6 +393,19 @@ final class ComputerController {
         ending = left
         Log.info("control: the model reported that it stops partway")
         return .text("Noted. Now reply. If you go on with the task instead, this is dropped: call task_ending again if you still stop partway.")
+    }
+
+    private func finishedAnotherWay(_ how: String?) -> ToolResult {
+        guard refusedBy != nil else { return .text("Nothing to note. Just reply.") }
+        guard !refusals.stand else {
+            return .text("Not noted: \(refusals.byPerson ? "the person said no to a step" : "a password field is theirs to fill in"), so the task stays marked as not finished. Just reply.")
+        }
+        guard let how else { return .text("Not noted: a step was refused, so say in how, one short line, which way got the job done.", isError: true) }
+        guard !refusals.lookOwed else { return .text("Not noted: look at the window first. If it shows the job is done, report then.", isError: true) }
+        guard refusals.worked else { return .text("Not noted: no step since the refused one was confirmed to work. Just reply and say what is left.", isError: true) }
+        otherWay = TaskHandback.otherWay(refused: refusals.steps, how: how)
+        Log.info("control: the model reported that it finished another way after a refusal")
+        return .text("Noted. Now reply. If you go on with the task instead, this is dropped.")
     }
 
     func begin() {
@@ -410,6 +451,7 @@ final class ComputerController {
         l.onRefused = { [weak self] line in self?.noteRefusal(line) }
         l.asksFirst = asksFirst
         wireApproval(l)
+        wireProgress(l)
         if ghostEnabled {
             let g = GhostCursorPanel(hideFromScreenShare: hideFromScreenShare)
             g.attach(targetFrameCG: target.frameCG)
@@ -1056,6 +1098,7 @@ final class ComputerController {
             return .text("Couldn't open the link in \(t.appName): \(failure.localizedDescription)", isError: true)
         }
         ladder?.markDirty(.link)
+        refusals.lookOwed = true   // what opened is for the model to see
         Log.info("control: opened a link in \(t.appName)")
         return .text("Opened in \(t.appName). The task window is unchanged: take a screenshot. If the page opened in another \(t.appName) window or tab you can't see, switch to it with target_window.")
     }
@@ -1113,6 +1156,7 @@ final class ComputerController {
                 return .text("Not sent: the approved conversation no longer has input focus.")
             }
             _ = press("Return")
+            refusals.lookOwed = true
             return .text("Return was pressed once for the approved draft. Delivery is not yet verified; inspect the conversation and do not automatically repeat the send.")
         }
         return await ladder.sendApprovedMessage(validation: valid)
