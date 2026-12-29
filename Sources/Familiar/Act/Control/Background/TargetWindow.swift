@@ -314,11 +314,19 @@ struct TargetWindow {
                      parent: { AX.element($0, kAXParentAttribute) })
     }
 
-    /// The control a click at `p` is for: the nearest one, from the element there outwards, that can be pressed.
+    /// Roles that are pressed, so a greyed-out one is what a click on it is for even when it offers no press. Not a
+    /// label or a group: those can read as greyed out inside a row that takes the press.
+    static let pressRoles: Set<String> = ["AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXMenuButton", "AXPopUpButton",
+                                          "AXTab", "AXTabButton", "AXSwitch", "AXDisclosureTriangle"]
+
+    /// The control a click at `p` is for: the nearest one, from the element there outwards, that can be pressed or is
+    /// a greyed-out button. Without the second, a click on a greyed-out button that offers no press would press what is
+    /// around it.
     static func controlToPress<Element>(at p: CGPoint, reading: PointReading<Element>) -> Element? {
         guard var el = reading.hit(p) else { return nil }
         for _ in 0..<12 {
             if reading.pressable(el) { return el }
+            if let role = reading.role(el), pressRoles.contains(role), reading.enabled(el) == false { return el }
             guard let parent = reading.parent(el) else { return nil }
             el = parent
         }

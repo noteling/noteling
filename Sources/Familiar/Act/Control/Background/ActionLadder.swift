@@ -337,7 +337,7 @@ final class ActionLadder {
                 let pressable = axActions(el).contains(kAXPressAction)
                 var info = IrreversibleGuard.ElementInfo(role: axRole, title: title, description: desc, domID: domID, value: value)
                 Self.readMenuPlace(el, into: &info)
-                found.append((el, "\(role) “\(t.prefix(60))” center=[\(x), \(y)] size=\(Int(frame.width))x\(Int(frame.height))\(Self.hitState(role: axRole, pressable: pressable, enabled: { nil }))\(space.contains(cg: center) ? "" : " (off the visible window)")",
+                found.append((el, "\(role) “\(t.prefix(60))” center=[\(x), \(y)] size=\(Int(frame.width))x\(Int(frame.height))\(Self.hitState(role: axRole, pressable: pressable, enabled: { Self.isEnabled(el) }))\(space.contains(cg: center) ? "" : " (off the visible window)")",
                               info))
             }
             for k in AX.children(el).reversed() { stack.append(k) }
@@ -347,7 +347,8 @@ final class ActionLadder {
 
     /// What a find says about whether the control can be pressed. `enabled` is only read for one that could be.
     static func hitState(role: String?, pressable: Bool, enabled: () -> Bool?) -> String {
-        pressable ? " pressable" : ""
+        let greyedOut = (pressable || TargetWindow.pressRoles.contains(role ?? "")) && enabled() == false
+        return (pressable ? " pressable" : "") + (greyedOut ? " greyed out" : "")
     }
 
     /// Tests plant find results without an Accessibility tree.
@@ -465,7 +466,7 @@ final class ActionLadder {
             // as click_element's does, and a decline, cancel or timeout comes back as a refusal that ends the batch.
             caption("Pressing “\(plainName(info))”")
             if let frame = axFrame(el) { updateGhost(at: CGPoint(x: frame.midX, y: frame.midY)) }
-            let r = await press(el, info: info, batch: BatchPress(started: started, found: hit.found), then: { nil }, verdict: record)
+            let r = await press(el, info: info, found: hit.found, batch: BatchPress(started: started, found: hit.found), then: { nil }, verdict: record)
             return end(r)
         case .type(let text, let id):
             guard let el = hits[id]?.element else { return .stop("no element #\(id)", kind: "other") }
@@ -487,19 +488,20 @@ final class ActionLadder {
     static let unknownIDAdvice = "Call find_on_screen again; ids last until the window moves or another window is chosen."
 
     func clickElement(id: Int) async -> ToolResult {
-        guard let el = hits[id]?.element else { return .text("No element #\(id). \(Self.unknownIDAdvice)", isError: true) }
+        guard let hit = hits[id] else { return .text("No element #\(id). \(Self.unknownIDAdvice)", isError: true) }
         if let gone = refreshTarget() { return gone }
-        return await pressElement(el)
+        return await pressElement(hit.element, found: hit.found)
     }
 
-    func pressElement(_ el: AXUIElement) async -> ToolResult {
+    /// `found`: the control as the find read it, to name one that is no longer there.
+    func pressElement(_ el: AXUIElement, found: IrreversibleGuard.ElementInfo? = nil) async -> ToolResult {
         step += 1
         peek?.step = step
         let info = readPressInfo?(el) ?? axInfo(el)
         caption("Pressing “\(plainName(info))”")
         if let frame = axFrame(el) { updateGhost(at: CGPoint(x: frame.midX, y: frame.midY)) }
         let noReaction = Self.needsForeground("“\(info.label)” did not react to being pressed")
-        return await press(el, info: info, then: { noReaction }) ?? noReaction
+        return await press(el, info: info, found: found, then: { noReaction }) ?? noReaction
     }
 
     // MARK: click
@@ -557,11 +559,24 @@ final class ActionLadder {
     }
 
     /// Rung A press with the irreversible guard and verification. `then` supplies the fall-through result (nil = try the next rung).
-    private func press(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo, batch: BatchPress? = nil, then fallback: () -> ToolResult?,
+    private func press(_ el: AXUIElement, info first: IrreversibleGuard.ElementInfo, found: IrreversibleGuard.ElementInfo? = nil,
+                       batch: BatchPress? = nil, then fallback: () -> ToolResult?,
                        verdict report: ((Verdict) -> Void)? = nil) async -> ToolResult? {
+        var info = first
         if let reason = pressRefusal?(info) { return .text(reason, isError: true) }
-        let permission = await guardPress(el, info: info, batch: batch)
+        var renamed: ToolResult?
+        if await becameActive(el, info) {
+            // The page redrew it while we waited, and a greyed-out "Next" can come back as "Place order". Everything
+            // below decides from what it is now.
+            info = readPressInfo?(el) ?? axInfo(el)
+            if let reason = pressRefusal?(info) { return .text(reason, isError: true) }
+            renamed = Self.renamedWhileWaiting(from: first, to: info)
+        }
+        if isStopped() || Task.isCancelled { return .text("Stopped before pressing the control.", isError: true) }
+        let name = info.label.isEmpty ? found?.label ?? "" : info.label
+        let permission = await guardPress(el, info: info, name: name, batch: batch)
         if let blocked = permission.blocked { return blocked }
+        if let renamed, permission.approval?.asked != true { return renamed }
         ghost?.highlight(rectCG: axFrame(el), label: info.label.isEmpty ? nil : String(info.label.prefix(40)))
         defer { ghost?.highlight(rectCG: nil, label: nil) }
         let point = axFrame(el).map { CGPoint(x: $0.midX, y: $0.midY) }
@@ -571,10 +586,9 @@ final class ActionLadder {
         guard !isStopped(), !Task.isCancelled else { return .text("Stopped before pressing the control.", isError: true) }
         // Capturing is asynchronous too. Check again immediately before AXPress, with no suspension between
         // validation and the action, so a target switch or changed control cannot inherit the human's answer.
-        if let approval = permission.approval, let check = approvalMismatch(approval, element: el) {
-            logApprovedRefusal(approval, at: "press", check: check)
-            return Self.staleTarget(asked: approval.asked)
-        }
+        if let approval = permission.approval {
+            if let refused = lateRefusal(approval, element: el, at: "press") { return refused }
+        } else if let refused = notPressable(el, info, name: name) { return refused }
         let late = readPressInfo?(el) ?? axInfo(el)
         if let reason = pressRefusal?(late) {
             if let approval = permission.approval { logApprovedRefusal(approval, at: "press", check: "press_refusal") }
@@ -820,11 +834,14 @@ final class ActionLadder {
         defaultButton(of: window, reading: WindowReading(
             children: { AX.children($0) }, role: { AX.string($0, kAXRoleAttribute) },
             defaultButton: { AX.element($0, kAXDefaultButtonAttribute) },
-            enabled: {
-                var enabled: CFTypeRef?
-                guard AXUIElementCopyAttributeValue($0, kAXEnabledAttribute as CFString, &enabled) == .success else { return nil }
-                return (enabled as? NSNumber)?.boolValue
-            }))
+            enabled: { Self.isEnabled($0) }))
+    }
+
+    /// Nil when it can't be read.
+    private static func isEnabled(_ el: AXUIElement) -> Bool? {
+        var enabled: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXEnabledAttribute as CFString, &enabled) == .success else { return nil }
+        return (enabled as? NSNumber)?.boolValue
     }
 
     /// The enabled default button of the innermost open sheet, or of the window when it has none. A sheet can have its
@@ -897,9 +914,7 @@ final class ActionLadder {
     /// be the one with focus, and without an approval focus must not have moved to a control that needs one.
     private func lateKeyRefusal(_ combo: String, approved: (approval: PressApproval, element: AXUIElement)?) -> ToolResult? {
         if let approved {
-            guard let check = approvalMismatch(approved.approval, element: approved.element) else { return nil }
-            logApprovedRefusal(approved.approval, at: "key", check: check)
-            return Self.staleTarget(asked: approved.approval.asked)
+            return lateRefusal(approved.approval, element: approved.element, at: "key")
         }
         if let refused = passwordKeyRefusal(combo) { return refused }
         if let button = defaultPress(combo) {
@@ -939,10 +954,22 @@ final class ActionLadder {
         // #427: Space or Return presses the control that has focus, so it gets the decision a direct press gets.
         // #429: a plain Return can press the window's default button instead, so that button's decision counts too.
         var approved: (approval: PressApproval, element: AXUIElement)?
-        let binding = keyBinding(combo), pressed = focusedPress(combo, binding.focus)
+        var binding = keyBinding(combo), pressed = focusedPress(combo, binding.focus)
+        var renamed: ToolResult?
+        if let waited = pressed, await becameActive(waited.element, waited.info) {
+            guard await clear() else { return busyResult }
+            binding = keyBinding(combo)
+            pressed = focusedPress(combo, binding.focus)
+            guard let now = pressed, Self.same(now.element, waited.element) else {
+                return .text("Not pressed: focus moved away from \(Self.quoted(waited.info.label)) while it was greyed out. Look at the window again before pressing a key.")
+            }
+            renamed = Self.renamedWhileWaiting(from: waited.info, to: now.info)
+        }
+        if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
         if pressed != nil || binding.button != nil {
             let permission = await guardKeyPress(pressed, key: binding, single: hold == nil && times == 1, batch: batch)
             if let blocked = permission.blocked { return blocked }
+            if let renamed, permission.approval?.approval.asked != true { return renamed }
             if let approval = permission.approval {
                 approved = approval
                 // The answer may have taken a while and is itself a click: make the window ready for the key again.
@@ -954,6 +981,8 @@ final class ActionLadder {
         let before = await typingSnapshot(field)
         if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
         if let refused = lateKeyRefusal(combo, approved: approved) { return refused }
+        // Only before the first key: a repeated one may itself have used the control up, and then it does nothing.
+        if approved == nil, let late = focusedPress(combo), let refused = notPressable(late.element, late.info, name: late.info.label) { return refused }
         if let hold {
             await postHeldKey(target.pid, code, flags, hold)
         } else {
@@ -1086,7 +1115,88 @@ final class ActionLadder {
         IrreversibleGuard.classifyPress(info, inSheet: isInSheet(el), declared: declaredIrreversible, warningNoteLabels: warningNoteLabels)
     }
 
-    private func guardPress(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo, decision: IrreversibleGuard.Classification? = nil,
+    // MARK: greyed out and gone
+
+    /// How long a greyed-out control gets to become active: pages often enable Next just after the last field is filled.
+    private static let activeWaits: [Double] = [0.1, 0.1, 0.1, 0.1]
+
+    private func controlState(_ el: AXUIElement, _ info: IrreversibleGuard.ElementInfo) -> ControlState {
+        // Menu items have their own rule for greyed-out ones (#431, `classifyPress`).
+        if info.role == "AXMenuItem" { return .active }
+        if let readControlState { return readControlState(el) }
+        func roleError(_ el: AXUIElement) -> AXError {
+            var role: CFTypeRef?
+            return AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &role)
+        }
+        return Self.controlState(role: roleError(el), windowRole: { roleError(target.axWindow) }, enabled: { Self.isEnabled(el) })
+    }
+
+    /// What reading the control's role, its window's role and its enabled state says about it.
+    static func controlState(role: AXError, windowRole: () -> AXError, enabled: () -> Bool?) -> ControlState {
+        // Only an element that is no longer valid is gone, and only while its window still answers. A timeout isn't.
+        if role == .invalidUIElement { return windowRole() == .success ? .gone : .active }
+        return enabled() == false ? .greyedOut : .active
+    }
+
+    /// True when the control was greyed out and became active while this waited. It may have changed too, so the caller
+    /// must read it again before deciding anything.
+    private func becameActive(_ el: AXUIElement, _ info: IrreversibleGuard.ElementInfo) async -> Bool {
+        guard controlState(el, info) == .greyedOut else { return false }
+        for wait in Self.activeWaits {
+            await sleep(wait)
+            if isStopped() || Task.isCancelled { return false }
+            switch controlState(el, info) {
+            case .greyedOut: continue
+            case .active: return true
+            case .gone: return false
+            }
+        }
+        return false
+    }
+
+    /// Nil when the control can take a press; otherwise what the model reads. Not an error: an error from a click ends
+    /// every later computer action of the turn, and the model may only have to fill in a field.
+    private func notPressable(_ el: AXUIElement, _ info: IrreversibleGuard.ElementInfo, name: String) -> ToolResult? {
+        switch controlState(el, info) {
+        case .active: return nil
+        case .greyedOut:
+            logBatch("bg: not pressed state=greyed_out")
+            return Self.greyedOut(name)
+        case .gone:
+            logBatch("bg: not pressed state=gone")
+            return .text("Not pressed: \(Self.quoted(name)) is no longer there. The page may have changed. Look again and call find_on_screen before pressing anything.")
+        }
+    }
+
+    /// Nil when an approved control may still be pressed. One that went grey since says so; any other change is a
+    /// changed target.
+    private func lateRefusal(_ approval: PressApproval, element: AXUIElement, at site: String) -> ToolResult? {
+        if controlState(element, approval.info) == .greyedOut {
+            logApprovedRefusal(approval, at: site, check: "disabled")
+            return Self.greyedOut(approval.info.label, approved: approval.asked)
+        }
+        guard let check = approvalMismatch(approval, element: element) else { return nil }
+        logApprovedRefusal(approval, at: site, check: check)
+        return Self.staleTarget(asked: approval.asked)
+    }
+
+    private static func quoted(_ name: String) -> String { name.isEmpty ? "the control" : "“\(name)”" }
+
+    /// `approved`: the person said yes to it before it went grey.
+    private static func greyedOut(_ name: String, approved: Bool = false) -> ToolResult {
+        .text("Not pressed: \(quoted(name)) is greyed out. Look for what is still missing on the page, such as a required field or a box to tick, then find it again."
+              + (approved ? " The user had approved this press, but it was not made; pressing it later needs a new approval." : ""))
+    }
+
+    /// Nil when a control that became active is still the one that was asked for. Otherwise only the person's yes to
+    /// its new name may press it.
+    private static func renamedWhileWaiting(from first: IrreversibleGuard.ElementInfo, to now: IrreversibleGuard.ElementInfo) -> ToolResult? {
+        guard changedSinceFound(now, first) != nil else { return nil }
+        return .text("Not pressed: \(quoted(first.label)) was greyed out and then changed to \(quoted(now.label)). Look again and call find_on_screen before pressing anything.")
+    }
+
+    /// `name`: what to call the control when it can't say so itself any more.
+    private func guardPress(_ el: AXUIElement, info: IrreversibleGuard.ElementInfo, name: String? = nil, decision: IrreversibleGuard.Classification? = nil,
                             batch: BatchPress? = nil, key: KeyBinding? = nil) async -> (blocked: ToolResult?, approval: PressApproval?) {
         let now = decision ?? classify(info, el)
         // The page may have changed since the batch began, and the refresh below accepts a new title. So a control
@@ -1097,6 +1207,8 @@ final class ActionLadder {
             logBatch("bg: batch press refused check=\(check)")
             return (.text("Not pressed: “\(found.label)” changed since find_on_screen returned it. Call find_on_screen again before pressing it.", isError: true), nil)
         }
+        // Before the question: nobody should be asked about a control that can't be pressed.
+        if !now.isForbidden, let refused = notPressable(el, info, name: name ?? info.label) { return (refused, nil) }
         switch now {
         case .safe: return (nil, nil)
         case .forbidden(let why):
@@ -1135,10 +1247,7 @@ final class ActionLadder {
             case .approved, .notAsked:
                 approval.asked = decision == .approved
                 approval.grantedAt = DispatchTime.now().uptimeNanoseconds
-                if let check = approvalMismatch(approval, element: el) {
-                    logApprovedRefusal(approval, at: "granted", check: check)
-                    return (Self.staleTarget(asked: approval.asked), nil)
-                }
+                if let refused = lateRefusal(approval, element: el, at: "granted") { return (refused, nil) }
                 return (nil, approval)
             case .denied:
                 onRefused?(TaskHandback.refusal(declined: label))
@@ -1186,10 +1295,7 @@ final class ActionLadder {
         guard isInSheet(element) == approval.inSheet else { return "in_sheet" }
         guard elementBelongsToTarget(element) else { return "detached" }
         guard approval.key != nil || axActions(element).contains(kAXPressAction) else { return "no_press_action" }
-        var enabled: CFTypeRef?
-        if AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &enabled) == .success,
-           let enabled = enabled as? NSNumber, !enabled.boolValue { return "disabled" }
-        return nil
+        return Self.isEnabled(element) == false ? "disabled" : nil
     }
 
     /// An element handle surviving a navigation or window switch is insufficient: it must still be attached
@@ -1304,9 +1410,6 @@ final class ActionLadder {
         try? await Task.sleep(nanoseconds: UInt64(max(0, s) * 1_000_000_000))
     }
 
-    /// What reading the control's role, its window's role and its enabled state says about it.
-    static func controlState(role: AXError, windowRole: () -> AXError, enabled: () -> Bool?) -> ControlState { .active }
-
     // MARK: Accessibility helpers
 
     private func focusedElement() -> AXUIElement? { AX.element(target.axApp, kAXFocusedUIElementAttribute) }
@@ -1347,9 +1450,7 @@ final class ActionLadder {
         guard info.role == "AXMenuItem" else { return }
         info.inWebMenu = IrreversibleGuard.isInWebMenu(el, role: { AX.string($0, kAXRoleAttribute) }, parent: { AX.element($0, kAXParentAttribute) })
         guard info.inWebMenu else { return }
-        var enabled: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(el, kAXEnabledAttribute as CFString, &enabled) == .success else { return }
-        info.menuItemEnabled = (enabled as? NSNumber)?.boolValue
+        info.menuItemEnabled = isEnabled(el)
     }
 
     /// A sheet, or a window whose subrole says dialog: Return there answers the dialog, not a message box.
