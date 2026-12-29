@@ -112,6 +112,10 @@ final class ActionLadder {
     var postKey: (pid_t, CGKeyCode, CGEventFlags) -> Void = { PidEvents.press(pid: $0, code: $1, flags: $2) }
     /// The key rung's held key (tests record it instead of posting it).
     var postHeldKey: (pid_t, CGKeyCode, CGEventFlags, Double) async -> Void = { await PidEvents.holdKey(pid: $0, code: $1, flags: $2, seconds: $3) }
+    /// Tests count the clicks at a point instead of sending them.
+    var clickAtPoint: (() -> ToolResult?)?
+    /// Tests describe the window after a press; nil reads the app.
+    var capturePressResult: (() async -> AXSnapshot)?
     // do_steps seams (tests): a scripted verdict instead of reading the app, a scripted answer from the yield, and the
     // one look at the end of a batch.
     var verifyOverride: ((ActionVerifier.Expectation) async -> Verdict)?
@@ -554,6 +558,7 @@ final class ActionLadder {
     /// check runs here when it hasn't yet: at the start of a job it is deferred while Noteling itself is active, and
     /// by the time a click is wanted the person has usually moved on.
     private func coordinateClick(at cg: CGPoint, count: Int, flags: CGEventFlags) async -> ToolResult? {
+        if let clickAtPoint { return clickAtPoint() }
         guard preciseClicks, !target.sharedWithHuman else { return nil }
         if SkyLightClick.shared.state == .untested { _ = await SkyLightClick.shared.prepare(flagOn: true) }
         guard SkyLightClick.shared.state == .ready else { return nil }
@@ -1511,7 +1516,8 @@ final class ActionLadder {
         // Electron echoes AX writes without applying them, and a Chromium window with no web tree has nothing to read: pixels only.
         let trustAX = t.toolkit != .electron && !t.axDegraded
         return await ActionVerifier.verify(before: before, expecting: expecting, pollMs: [80, 200, 400], trustAX: trustAX) {
-            await ActionVerifier.snapshot(target: t, element: element, cropAroundCG: cropAroundCG)
+            if let capturePressResult { return await capturePressResult() }
+            return await ActionVerifier.snapshot(target: t, element: element, cropAroundCG: cropAroundCG)
         }
     }
 

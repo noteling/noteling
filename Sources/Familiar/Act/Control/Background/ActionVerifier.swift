@@ -158,7 +158,7 @@ enum ActionVerifier {
 
     /// Polls `after` at the given delays and returns the first verdict that is not `noEffect`, else the last `noEffect`.
     static func verify(before: AXSnapshot, expecting: Expectation, pollMs: [Int] = [80, 200, 400], trustAX: Bool = true,
-                       after: () async -> AXSnapshot) async -> Verdict {
+                       focusAloneIsUnclear: Bool = false, after: () async -> AXSnapshot) async -> Verdict {
         var last = Verdict.noEffect("not checked")
         var elapsed = 0
         for at in pollMs {
