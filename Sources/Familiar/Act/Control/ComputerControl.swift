@@ -214,7 +214,7 @@ final class ComputerController {
                 let hitInfo = ActionLadder.elementInfo(hit)
                 let inner = !CFEqual(el, hit) && ["AXStaticText", "AXImage"].contains(hitInfo.role ?? "") ? hitInfo : nil
                 // As the background lane's press check: a sheet (not any dialog) makes its default button ask.
-                let inSheet = AX.element(el, kAXWindowAttribute).flatMap { AX.string($0, kAXRoleAttribute) } == "AXSheet"
+                let inSheet = SheetReading.live.inSheet(el)
                 return .control(info, inSheet: inSheet, inner: inner)
             }
             guard let parent = AX.element(el, kAXParentAttribute) else { break }
@@ -230,8 +230,8 @@ final class ComputerController {
         guard err == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return .unreadable }
         let el = value as! AXUIElement
         let info = ActionLadder.elementInfo(el)
-        let inSheet = AX.element(el, kAXWindowAttribute).flatMap { AX.string($0, kAXRoleAttribute) } == "AXSheet"
-        return .field(info, inSheetOrDialog: ActionLadder.inSheetOrDialog(el), inSheet: inSheet,
+        let inSheet = SheetReading.live.inSheet(el)
+        return .field(info, inSheetOrDialog: SheetReading.live.inSheetOrDialog(el), inSheet: inSheet,
                       inner: info.label.isEmpty ? innerLabel(el) : nil)
     }
 

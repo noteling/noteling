@@ -1263,7 +1263,7 @@ final class ActionLadder {
 
     static func elementInfo(_ el: AXUIElement) -> IrreversibleGuard.ElementInfo {
         var info = elementInfo(reading: { AX.string(el, $0) })
-        if let w = AX.element(el, kAXWindowAttribute), let def = AX.element(w, kAXDefaultButtonAttribute) { info.isDefaultButton = CFEqual(def, el) }
+        info.isDefaultButton = SheetReading.live.isDefaultButton(el)
         readMenuPlace(el, into: &info)
         return info
     }
@@ -1292,18 +1292,9 @@ final class ActionLadder {
     }
 
     /// A sheet, or a window whose subrole says dialog: Return there answers the dialog, not a message box.
-    private func isInSheetOrDialog(_ el: AXUIElement) -> Bool { Self.inSheetOrDialog(el) }
+    private func isInSheetOrDialog(_ el: AXUIElement) -> Bool { SheetReading.live.inSheetOrDialog(el) }
 
-    static func inSheetOrDialog(_ el: AXUIElement) -> Bool {
-        guard let w = AX.element(el, kAXWindowAttribute) else { return false }
-        if AX.string(w, kAXRoleAttribute) == "AXSheet" { return true }
-        return ["AXDialog", "AXSystemDialog"].contains(AX.string(w, kAXSubroleAttribute) ?? "")
-    }
-
-    private func isInSheet(_ el: AXUIElement) -> Bool {
-        guard let w = AX.element(el, kAXWindowAttribute) else { return false }
-        return AX.string(w, kAXRoleAttribute) == "AXSheet"
-    }
+    private func isInSheet(_ el: AXUIElement) -> Bool { SheetReading.live.inSheet(el) }
 
     /// Frame in CG global coordinates (kAXPosition is already top-left CG).
     private func axFrame(_ el: AXUIElement) -> CGRect? {

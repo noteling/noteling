@@ -42,7 +42,7 @@ struct BackgroundTaskRecord: Identifiable {
 
     var metaLine: String {
         var parts = [appName, windowTitle].filter { !$0.isEmpty }
-        if step > 0 { parts.append("\(step) steps") }
+        if step > 0 { parts.append(step == 1 ? "1 step" : "\(step) steps") }
         return parts.joined(separator: " · ")
     }
 
