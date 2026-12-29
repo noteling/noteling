@@ -29,9 +29,14 @@ enum WindowMatch {
     /// one on screen: the tabs behind the one in front share its frame but aren't on screen.
     static func number(known: CGWindowID?, frame: CGRect, among listed: [Listed], except others: Set<CGWindowID> = [],
                        within limit: CGFloat = .infinity, inFront: Bool = false) -> Found<CGWindowID> {
-        // As before: the nearest frame, the first of two.
-        listed.filter { !others.contains($0.id) && distance($0.bounds, frame) <= limit }
-            .min { distance($0.bounds, frame) < distance($1.bounds, frame) }.map { .window($0.id) } ?? .none
+        if let known, listed.contains(where: { $0.id == known }) { return others.contains(known) ? .none : .window(known) }
+        let nearest = listed.filter { !others.contains($0.id) }.map { (window: $0, off: distance($0.bounds, frame)) }
+            .filter { $0.off <= limit }.sorted { $0.off < $1.off }
+        guard let first = nearest.first else { return .none }
+        let fits = nearest.filter { $0.off - first.off <= near }
+        if fits.count == 1 { return .window(first.window.id) }
+        let seen = fits.filter(\.window.onScreen)
+        return inFront && seen.count == 1 ? .window(seen[0].window.id) : .unclear
     }
 
     /// Where in `candidates` the window server's window `id` is. A candidate with another number is another window. Among
@@ -39,13 +44,21 @@ enum WindowMatch {
     /// `listed`, fits about as well (a tab behind the one in front isn't always a candidate). Then only a title that one
     /// of them alone has settles it.
     static func index(of id: CGWindowID, bounds: CGRect, title: String, in candidates: [Candidate], among listed: [Listed]) -> Found<Int> {
-        // As before: the nearest frame, the title breaks a tie.
-        candidates.indices.min { i, j in
-            let di = candidates[i].frame.map { distance($0, bounds) } ?? .greatestFiniteMagnitude
-            let dj = candidates[j].frame.map { distance($0, bounds) } ?? .greatestFiniteMagnitude
-            if di != dj { return di < dj }
-            return !title.isEmpty && candidates[i].title == title && candidates[j].title != title
-        }.map { .window($0) } ?? .none
+        if let i = candidates.firstIndex(where: { $0.number == id }) { return .window(i) }
+        let nearest = candidates.indices.filter { candidates[$0].number == nil }
+            .map { i in (i: i, off: candidates[i].frame.map { distance($0, bounds) } ?? .greatestFiniteMagnitude) }
+            .sorted { $0.off < $1.off }
+        guard let first = nearest.first else { return .none }
+        let fits = nearest.filter { $0.off - first.off <= near }
+        let taken = Set(candidates.compactMap(\.number) + [id])
+        let rivals = listed.filter { other in
+            !taken.contains(other.id) && fits.contains { fit in
+                candidates[fit.i].frame.map { distance($0, other.bounds) <= fit.off + near } ?? false
+            }
+        }
+        if fits.count == 1, rivals.isEmpty { return .window(first.i) }
+        let named = fits.filter { !title.isEmpty && candidates[$0.i].title == title }
+        return named.count == 1 && !rivals.contains { $0.title == title } ? .window(named[0].i) : .unclear
     }
 
     static func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {
