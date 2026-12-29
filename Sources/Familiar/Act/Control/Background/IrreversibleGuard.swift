@@ -314,6 +314,15 @@ enum IrreversibleGuard {
         }
     }
 
+    /// Pure. Whether this key from a field answers the field's sheet or dialog, so it isn't refused as one that can send a
+    /// message. In a sheet (#433) only when it reaches the sheet's enabled default button, whose own check then decides:
+    /// any other Return there could send with nothing checking it.
+    static func returnAnswersDialog(_ combo: String, from field: ElementInfo, inSheetOrDialog: Bool, inSheet: Bool,
+                                    sheetHasDefaultButton: Bool) -> Bool {
+        guard inSheet else { return inSheetOrDialog }
+        return sheetHasDefaultButton && reachesDefaultButton(combo, from: field)
+    }
+
     // MARK: Keys while the human lends the mouse (#354)
 
     /// What has keyboard focus system-wide when a key is posted on the mouse loan. `unreadable` is an Accessibility
@@ -327,12 +336,19 @@ enum IrreversibleGuard {
     /// The field assumed when focus can't be read: a text field whose value is unknown, so a Return that can send is refused.
     static let unreadableFocus = ElementInfo(role: "AXTextField")
 
-    private static func resolved(_ focus: ForegroundFocus) -> (ElementInfo, Bool)? {
+    private static func resolved(_ focus: ForegroundFocus) -> ElementInfo? {
         switch focus {
         case .none: return nil
-        case .unreadable: return (unreadableFocus, false)
-        case .field(let el, let inSheet, _, _): return (el, inSheet)
+        case .unreadable: return unreadableFocus
+        case .field(let el, _, _, _): return el
         }
+    }
+
+    private static func returnAnswersDialog(_ combo: String, _ focus: ForegroundFocus, defaultButton: PointPress?) -> Bool {
+        guard case .field(let el, let inSheetOrDialog, let inSheet, _) = focus else { return false }
+        var found = false
+        if case .control(_, inSheet: true, _) = defaultButton { found = true }
+        return returnAnswersDialog(combo, from: el, inSheetOrDialog: inSheetOrDialog, inSheet: inSheet, sheetHasDefaultButton: found)
     }
 
     /// Pure. Why a key or held key is refused on the mouse loan, or nil when it may be posted: a key that types or
@@ -344,8 +360,8 @@ enum IrreversibleGuard {
                                      single: Bool = true, asksFirst: Bool = true,
                                      declared: [String] = [], warningNoteLabels: [String] = []) -> String? {
         let f = resolved(focus)
-        if let el = f?.0, case .forbidden(let why) = classifyPasswordKey(combo, into: el) { return why }
-        if case .forbidden(let why) = classifyKey(combo, focused: f?.0, inSheetOrDialog: f?.1 ?? false) { return why }
+        if let el = f, case .forbidden(let why) = classifyPasswordKey(combo, into: el) { return why }
+        if case .forbidden(let why) = classifyKey(combo, focused: f, inSheetOrDialog: returnAnswersDialog(combo, focus, defaultButton: defaultButton)) { return why }
         guard isPressingKey(combo) else { return nil }
         if let why = focusedPressRefusal(focus, single: single, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels) { return why }
         return defaultButtonRefusal(defaultButton, combo: combo, focus: focus, single: single, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
@@ -354,7 +370,7 @@ enum IrreversibleGuard {
     /// Pure. The refusal for a Return that can press the window's default button (#429).
     private static func defaultButtonRefusal(_ button: PointPress?, combo: String, focus: ForegroundFocus, single: Bool, asksFirst: Bool,
                                              declared: [String], warningNoteLabels: [String]) -> String? {
-        guard case .control(let el, let inSheet, let inner) = button, reachesDefaultButton(combo, from: resolved(focus)?.0) else { return nil }
+        guard case .control(let el, let inSheet, let inner) = button, reachesDefaultButton(combo, from: resolved(focus)) else { return nil }
         return keyPressRefusal(el, inSheet: inSheet, inner: inner, single: single, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
     }
 
@@ -381,7 +397,8 @@ enum IrreversibleGuard {
     /// press the window's default button (#429). `single` is false when the text is a repeated key.
     static func foregroundTypeRefusal(_ text: String, focus: ForegroundFocus, defaultButton: PointPress? = nil, single: Bool = true, asksFirst: Bool = true,
                                       declared: [String] = [], warningNoteLabels: [String] = []) -> String? {
-        if let (el, inSheet) = resolved(focus), case .forbidden(let why) = classifyTypedReturn(text, into: el, inSheetOrDialog: inSheet) { return why }
+        if let el = resolved(focus),
+           case .forbidden(let why) = classifyTypedReturn(text, into: el, inSheetOrDialog: returnAnswersDialog("Return", focus, defaultButton: defaultButton)) { return why }
         let presses = text.filter { $0 == " " || $0.isNewline }.count
         guard presses > 0 else { return nil }
         if let why = focusedPressRefusal(focus, single: single && presses == 1, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels) { return why }

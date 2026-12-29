@@ -65,6 +65,8 @@ final class ActionLadder {
         let belongsToTarget: Bool
         /// The field's window is a sheet or a dialog, where Return answers the dialog (#333 leaves those alone).
         var inSheetOrDialog = false
+        /// It is a sheet, where Return is left alone only when its default button gets checked (`returnAnswersDialog`).
+        var inSheet = false
     }
     /// #429: the enabled default button of the window a Return goes to.
     struct DefaultButton {
@@ -628,7 +630,7 @@ final class ActionLadder {
         // #333: posted keys turn "\n" into Return, which can send a filled composer. A text area takes the newlines
         // through the Accessibility insert below instead (no key is posted); any other field refuses before typing.
         var keysMaySend = false
-        if case .forbidden(let why) = IrreversibleGuard.classifyTypedReturn(text, into: info, inSheetOrDialog: focus.inSheetOrDialog) {
+        if case .forbidden(let why) = IrreversibleGuard.classifyTypedReturn(text, into: info, inSheetOrDialog: returnAnswersDialog("Return", focus)) {
             guard role == "AXTextArea" else {
                 onRefused?(TaskHandback.refusal(forbidden: why))
                 return .text(IrreversibleGuard.composerReturnMessage(why), isError: true)
@@ -696,7 +698,7 @@ final class ActionLadder {
     private func focusedFieldRefusal(_ combo: String) -> ToolResult? {
         if let refused = passwordKeyRefusal(combo) { return refused }
         let focus = typingFocus()
-        guard case .forbidden(let why) = IrreversibleGuard.classifyKey(combo, focused: focus?.info, inSheetOrDialog: focus?.inSheetOrDialog ?? false),
+        guard case .forbidden(let why) = IrreversibleGuard.classifyKey(combo, focused: focus?.info, inSheetOrDialog: focus.map { returnAnswersDialog(combo, $0) } ?? false),
               why == IrreversibleGuard.composerReturnReason || why == IrreversibleGuard.addressBarReturnReason else { return nil }
         onRefused?(TaskHandback.refusal(forbidden: why))
         return .text(IrreversibleGuard.composerReturnMessage(why), isError: true)
@@ -706,7 +708,12 @@ final class ActionLadder {
         if let readTypingFocus { return readTypingFocus() }
         guard let field = focusedElement() else { return nil }
         return TypingFocus(element: field, info: axInfo(field), belongsToTarget: elementBelongsToTarget(field),
-                           inSheetOrDialog: isInSheetOrDialog(field))
+                           inSheetOrDialog: isInSheetOrDialog(field), inSheet: isInSheet(field))
+    }
+
+    private func returnAnswersDialog(_ combo: String, _ focus: TypingFocus) -> Bool {
+        IrreversibleGuard.returnAnswersDialog(combo, from: focus.info, inSheetOrDialog: focus.inSheetOrDialog, inSheet: focus.inSheet,
+                                              sheetHasDefaultButton: focus.inSheet && defaultPress(combo)?.inSheet == true)
     }
 
     private var typingNeedsFocus: ToolResult {

@@ -344,6 +344,85 @@ struct DefaultButtonReturnTests {
         #expect(posted.events.isEmpty)
     }
 
+    // MARK: a filled field in a sheet (#433): Return goes only as far as the default button's own check
+
+    private static let draft = E(role: "AXTextArea", value: "draft")
+    /// Nothing checks these: the key doesn't reach the sheet's default button from this field, or the sheet has no enabled
+    /// one (a disabled one reads as none), or the button found isn't the sheet's.
+    private static let unchecked: [(focus: E, button: E?, buttonInSheet: Bool, combo: String)] = [
+        (name, ok, true, "cmd+Return"), (name, ok, true, "ctrl+Return"), (name, ok, true, "opt+Return"),
+        (draft, ok, true, "Return"), (draft, ok, true, "cmd+Return"), (draft, ok, true, "KP_Enter"),
+        (name, nil, true, "Return"), (name, ok, false, "Return"),
+    ]
+
+    private static func inSheet(_ focused: E, button: E?, buttonInSheet: Bool = true) -> Fixture {
+        let f = Fixture(focused, button: button)
+        f.fieldInSheet = true
+        f.inSheet = buttonInSheet
+        return f
+    }
+
+    @Test(arguments: [BackgroundActionApproval.Decision.approved, .denied])
+    func returnInAFilledFieldInASheetAsksForItsDefaultButton(answer: BackgroundActionApproval.Decision) async {
+        let f = Self.inSheet(Self.name, button: Self.ok)
+        f.answer = answer
+        let result = await f.ladder.run("key", ["text": "Return"])
+        #expect(f.asked == ["OK"])
+        #expect(f.keys == (answer == .approved ? [36] : []))
+        #expect(result.isError == (answer == .denied))
+    }
+
+    @Test
+    func aReturnInASheetThatNothingChecksIsRefusedAsBefore() async {
+        for (focus, button, buttonInSheet, combo) in Self.unchecked {
+            let f = Self.inSheet(focus, button: button, buttonInSheet: buttonInSheet)
+            let result = await f.ladder.run("key", ["text": combo])
+            let about = "\(combo) \(focus.role ?? "") button \(button?.label ?? "none") \(buttonInSheet)"
+            #expect(result.isError && f.text(result).contains(IrreversibleGuard.composerReturnReason), "\(about)")
+            #expect(f.keys.isEmpty && f.asked.isEmpty, "\(about)")
+            #expect(f.refusals.count == 1, "\(about)")
+        }
+    }
+
+    @Test
+    func aNewLineTypedInASheetPostsNoReturn() async {
+        let area = Self.inSheet(Self.draft, button: Self.ok)
+        let inserted = await area.ladder.run("type", ["text": "one\ntwo"])
+        #expect(!inserted.isError)   // through Accessibility
+        #expect(area.typed.isEmpty && area.asked.isEmpty)
+        for button in [Self.ok, nil] {
+            let field = Self.inSheet(Self.name, button: button)
+            let result = await field.ladder.run("type", ["text": "report\n"])
+            #expect(result.isError && field.typed.isEmpty)
+            #expect(field.text(result).contains(button == nil ? IrreversibleGuard.composerReturnReason : "“OK”"))
+        }
+    }
+
+    @Test
+    func onTheLoanReturnInAFilledFieldInASheetGetsItsDefaultButtonsCheck() async {
+        for asksFirst in [true, false] {
+            let (control, posted) = Self.loan(.field(Self.name, inSheetOrDialog: true, inSheet: true), button: Self.ok, inSheet: true, asksFirst: asksFirst)
+            let result = await control.perform("key", ["text": "Return"])
+            #expect(result.isError == asksFirst)
+            #expect(posted.events == (asksFirst ? [] : [.keyDown, .keyUp]))
+            if asksFirst { #expect(Fixture(nil, button: nil).text(result).contains("“OK” needs")) }
+        }
+    }
+
+    /// With ask-first off, so that only the message-box refusal can stop the key.
+    @Test
+    func onTheLoanAReturnInASheetThatNothingChecksIsRefusedAsBefore() async {
+        for (focus, button, buttonInSheet, combo) in Self.unchecked {
+            for (tool, text) in [("key", combo)] + (combo == "Return" ? [("type", "one\ntwo")] : []) {
+                let (control, posted) = Self.loan(.field(focus, inSheetOrDialog: true, inSheet: true), button: button, inSheet: buttonInSheet, asksFirst: false)
+                let result = await control.perform(tool, ["text": text])
+                let about = "\(tool) \(combo) \(focus.role ?? "") button \(button?.label ?? "none") \(buttonInSheet)"
+                #expect(result.isError && Fixture(nil, button: nil).text(result).contains(IrreversibleGuard.composerReturnReason), "\(about)")
+                #expect(posted.events.isEmpty, "\(about)")
+            }
+        }
+    }
+
     // MARK: which button (#429: the choice itself, without an app)
 
     /// A window as a tree of names. Every sheet is a child of what it is attached to.
@@ -433,6 +512,7 @@ struct DefaultButtonReturnTests {
         var focused: E?
         var button: E?
         var inSheet = false
+        var fieldInSheet = false
         var belongsToTarget = true
         var answer: BackgroundActionApproval.Decision = .approved
         var duringApproval: ((Fixture) -> Void)?
@@ -468,7 +548,7 @@ struct DefaultButtonReturnTests {
             // Weak: the loan tests keep the ladder longer than this fixture.
             ladder.readTypingFocus = { [weak self] in
                 guard let self, let info = self.focused else { return nil }
-                return ActionLadder.TypingFocus(element: element, info: info, belongsToTarget: belongsToTarget, inSheetOrDialog: true)
+                return ActionLadder.TypingFocus(element: element, info: info, belongsToTarget: belongsToTarget, inSheetOrDialog: true, inSheet: fieldInSheet)
             }
             ladder.readDefaultButton = { [weak self] in
                 guard let self, let info = self.button else { return nil }
