@@ -562,7 +562,7 @@ final class ActionLadder {
         // validation and the action, so a target switch or changed control cannot inherit the human's answer.
         if let approval = permission.approval, let check = approvalMismatch(approval, element: el) {
             logApprovedRefusal(approval, at: "press", check: check)
-            return staleApproval
+            return Self.staleTarget(asked: approval.asked)
         }
         let late = readPressInfo?(el) ?? axInfo(el)
         if let reason = pressRefusal?(late) {
@@ -579,7 +579,7 @@ final class ActionLadder {
         let v = await verify(before: before, element: el, cropAroundCG: point, expecting: .anyChange, counts: true)
         Log.info("bg: rung=ax.press “\(info.label.prefix(40))” \(v)")
         report?(v)
-        if permission.approval != nil { return Self.approvedPressResult(info.label, v) }
+        if let approval = permission.approval { return Self.guardedPressResult(info.label, asked: approval.asked, v) }
         switch v {
         case .confirmed: return .text("OK — pressed “\(info.label)”")
         case .unverifiable(let why): return .text("OK — pressed “\(info.label)”; no change seen yet (\(why)). Screenshot to check.")
@@ -587,8 +587,22 @@ final class ActionLadder {
         }
     }
 
-    /// What the model reads after the one press an approval allowed, by AXPress or by a key (#427).
-    private static func approvedPressResult(_ label: String, _ v: Verdict) -> ToolResult {
+    /// Said to the model when a guarded action went ahead with asking first off, so it can't tell the person they approved it.
+    static let notAskedNote = "The user was not asked, because asking first is turned off in Settings. Don't say they approved it."
+
+    /// What the model reads after the one press of a guarded control, by AXPress or by a key (#427).
+    private static func guardedPressResult(_ label: String, asked: Bool, _ v: Verdict) -> ToolResult {
+        guard asked else {
+            let pressed = "“\(label)” was pressed once without asking."
+            switch v {
+            case .confirmed(let evidence):
+                return .text("\(pressed) \(notAskedNote) OK — verified a change: \(evidence).")
+            case .unverifiable(let why):
+                return .text("\(pressed) \(notAskedNote) Its outcome is not fully verified (\(why)). Inspect the window to check the result; do not press again.")
+            case .noEffect:
+                return .text("\(pressed) \(notAskedNote) No change was detected. Inspect the window before deciding what to do next; do not press again.")
+            }
+        }
         let approved = "The user approved pressing this exact control, “\(label)”, once in the background task screen. That approval was consumed by this press."
         switch v {
         case .confirmed(let evidence):
@@ -737,20 +751,28 @@ final class ActionLadder {
         return await snapshot(element: field, cropAroundCG: nil)
     }
 
-    /// Called only by the suspended, approved send action. A native state check
-    /// immediately precedes the one down/up pair, with no model or retry in between.
-    func sendApprovedMessage(validation: () -> Bool) async -> ToolResult {
+    /// Called only by the suspended send action, once it was approved or asking first is off (`asked` false). A native
+    /// state check immediately precedes the one down/up pair, with no model or retry in between.
+    func sendCheckedMessage(asked: Bool, validation: () -> Bool) async -> ToolResult {
         if let refusal = refreshTarget() { return refusal }
         guard !target.sharedWithHuman, !target.isMinimized, makeMainForTyping(target) else {
-            return Self.needsForeground("the approved conversation cannot receive a background Return; request input access, then fresh send approval")
+            return Self.needsForeground(asked
+                ? "the approved conversation cannot receive a background Return; request input access, then fresh send approval"
+                : "the conversation cannot receive a background Return; request input access, then call send_message again")
         }
         guard await clear(), !Task.isCancelled, !isStopped(), validation() else {
-            return .text("Not sent: input is busy or the approved draft/conversation changed. No Return was pressed.")
+            return .text("Not sent: input is busy or the \(asked ? "approved " : "")draft/conversation changed. No Return was pressed.")
         }
-        caption("Sending the approved message")
+        caption(asked ? "Sending the approved message" : "Sending the message")
         postMessageReturn(target.pid)
         onSent?()
-        return .text("Return was pressed once for the approved draft. Delivery is not yet verified; inspect the conversation and do not automatically repeat the send.")
+        return Self.sentResult(asked: asked)
+    }
+
+    /// What the model reads after the one Return of `send_message`, in the background or with the mouse on loan.
+    static func sentResult(asked: Bool) -> ToolResult {
+        .text((asked ? "Return was pressed once for the approved draft." : "Return was pressed once for the checked draft, without asking. \(notAskedNote)")
+              + " Delivery is not yet verified; inspect the conversation and do not automatically repeat the send.")
     }
 
     /// #429: the default button this key can press now, in the window that has focus. Nil for a key that doesn't reach
@@ -866,7 +888,7 @@ final class ActionLadder {
         if let approved {
             guard let check = approvalMismatch(approved.approval, element: approved.element) else { return nil }
             logApprovedRefusal(approved.approval, at: "key", check: check)
-            return staleApproval
+            return Self.staleTarget(asked: approved.approval.asked)
         }
         if let refused = passwordKeyRefusal(combo) { return refused }
         if let button = defaultPress(combo) {
@@ -936,7 +958,7 @@ final class ActionLadder {
         if let approved {
             // A batch carries on after a key that changed nothing; after a guarded press it must stop and look.
             if case .noEffect(let why) = v { report?(.unverifiable(why)) } else { report?(v) }
-            return Self.approvedPressResult(approved.approval.info.label, v)
+            return Self.guardedPressResult(approved.approval.info.label, asked: approved.approval.asked, v)
         }
         report?(v)
         if case .confirmed = v { return .text("OK") }
@@ -1016,6 +1038,8 @@ final class ActionLadder {
         let inSheet: Bool
         /// Set when a key presses the control: what had focus and the default button must both stay the same.
         var key: KeyBinding?
+        /// False when the press went ahead because asking first is off: nobody said yes, so nothing may say so.
+        var asked = false
         /// When the human's answer came (uptime ns), for the refusal log only.
         var grantedAt: UInt64 = 0
     }
@@ -1027,8 +1051,10 @@ final class ActionLadder {
         logBatch("bg: approved press refused at=\(site) check=\(check) ms=\(ms)")
     }
 
-    private var staleApproval: ToolResult {
-        .text("Not pressed: the target window or control changed while waiting for approval. Inspect it again before requesting a new approval.", isError: true)
+    /// `asked`: the person was asked and said yes before the target changed.
+    private static func staleTarget(asked: Bool) -> ToolResult {
+        .text(asked ? "Not pressed: the target window or control changed while waiting for approval. Inspect it again before requesting a new approval."
+                    : "Not pressed: the target window or control changed before it could be pressed. Inspect it again before pressing it.", isError: true)
     }
 
     /// What a do_steps press must still match: the window the batch started in and the control its id was given to.
@@ -1079,11 +1105,11 @@ final class ActionLadder {
             }
             let frame: CGRect
             if let approvalBindingOverride {
-                guard approvalBindingOverride(el) else { return (staleApproval, nil) }
+                guard approvalBindingOverride(el) else { return (Self.staleTarget(asked: false), nil) }
                 frame = axFrame(el) ?? .zero
             } else {
                 guard let f = axFrame(el), elementBelongsToTarget(el), key != nil || axActions(el).contains(kAXPressAction) else {
-                    return (staleApproval, nil)
+                    return (Self.staleTarget(asked: false), nil)
                 }
                 frame = f
             }
@@ -1095,11 +1121,12 @@ final class ActionLadder {
                 return (.text("Stopped before pressing “\(label)”.", isError: true), nil)
             }
             switch decision {
-            case .approved:
+            case .approved, .notAsked:
+                approval.asked = decision == .approved
                 approval.grantedAt = DispatchTime.now().uptimeNanoseconds
                 if let check = approvalMismatch(approval, element: el) {
                     logApprovedRefusal(approval, at: "granted", check: check)
-                    return (staleApproval, nil)
+                    return (Self.staleTarget(asked: approval.asked), nil)
                 }
                 return (nil, approval)
             case .denied:
