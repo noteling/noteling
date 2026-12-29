@@ -62,8 +62,17 @@ final class ComputerController {
         "description": "Background lane: open a web address in the app of the task's target window (the browser the task works in), without bringing it forward. The target window stays the same; take a screenshot afterwards, and if the page opened in another window of that browser, switch to it with target_window. http and https addresses only.",
         "input_schema": ["type": "object", "properties": ["url": ["type": "string", "description": "Full address including https://"]], "required": ["url"]],
     ]
-    static var backgroundDefinitions: [[String: Any]] { [targetWindowDefinition, clickElementDefinition, doStepsDefinition, sendMessageDefinition, askForMouseDefinition, giveMouseBackDefinition, openURLDefinition] }
-    static let backgroundToolNames: Set<String> = ["target_window", "click_element", "do_steps", "send_message", "ask_for_the_mouse", "give_the_mouse_back", "open_url"]
+    static let taskEndingDefinition: [String: Any] = [
+        "name": "task_ending",
+        "description": "Background lane: say that you are giving up before the task is done, right before your final reply. The task is then marked “Stopped partway” with your two lines above the reply. Use finished false when part of what the person asked for is still undone and you are about to stop: you couldn't find something, a page won't load, only they can sign in, or an approval timed out. Don't call it when the job is done, when they only asked a question, when you skipped an extra nobody asked for, or when a check at the end was unclear (say that in the reply). finished true only withdraws an earlier report.",
+        "input_schema": ["type": "object", "properties": [
+            "finished": ["type": "boolean", "description": "false when part of the task is still undone"],
+            "stopped_at": ["type": "string", "description": "With finished false: where you stopped, one short plain sentence to the person, e.g. “I couldn't find Search by Id.”"],
+            "next": ["type": "string", "description": "With finished false: what the person can do next, one short plain sentence, e.g. “Open the search menu.” Don't mention Noteling's own buttons."],
+        ], "required": ["finished"]],
+    ]
+    static var backgroundDefinitions: [[String: Any]] { [targetWindowDefinition, clickElementDefinition, doStepsDefinition, sendMessageDefinition, askForMouseDefinition, giveMouseBackDefinition, openURLDefinition, taskEndingDefinition] }
+    static let backgroundToolNames: Set<String> = ["target_window", "click_element", "do_steps", "send_message", "ask_for_the_mouse", "give_the_mouse_back", "open_url", "task_ending"]
     /// A pack script with this short name gives way to the built-in in the background lane.
     static func shadowedInBackground(scriptID: String) -> Bool {
         (scriptID.components(separatedBy: "__").last ?? scriptID) == "open_url"
@@ -108,6 +117,9 @@ final class ComputerController {
     /// The first step this request's guard refused or the person declined, in their words (#306). A refused task is
     /// not offered Keep going.
     private(set) var refusedBy: String?
+    /// What the model reported it leaves undone (`task_ending`, #428), until it goes on or is refused something.
+    private(set) var ending: TaskEnding?
+    private var changesRunning = 0
     private(set) var active = false
     private var stopReason = ""
     private var screen: NSScreen = NSScreen.main ?? NSScreen.screens[0]
@@ -317,10 +329,42 @@ final class ComputerController {
         grantRevoked = false; pendingGrantNotice = nil
         stopped = false; stopReason = ""; taskActivation.reset()
         refusedBy = nil
+        ending = nil
     }
 
     func noteRefusal(_ line: String) {
         if refusedBy == nil { refusedBy = line }
+        ending = nil
+    }
+
+    // MARK: the model's report that it gives up partway (#428)
+
+    /// The tools that only look or tidy up. Any other call is going on with the task, even one that then fails.
+    static let onlyLooks: Set<String> = ["screenshot", "zoom", "cursor_position", "wait", "look_at_screen", "read_screen", "find_on_screen",
+                                         "target_window", "give_the_mouse_back", "task_ending"]
+
+    /// Runs one tool call. One that may change something makes an earlier report out of date.
+    func tool(_ name: String, _ run: () async -> ToolResult) async -> ToolResult {
+        if Self.onlyLooks.contains(name) { return await run() }
+        ending = nil
+        changesRunning += 1
+        defer { changesRunning -= 1 }
+        return await run()
+    }
+
+    /// `finished` false files the task "Stopped partway" with these lines; true withdraws an earlier report.
+    func taskEnding(_ input: [String: Any]) -> ToolResult {
+        if Task.isCancelled || stopped { return .text("Stopped.", isError: true) }
+        guard changesRunning == 0 else { return .text("Not noted: another step is still running. Look at how it ended, then report.", isError: true) }
+        ending = nil
+        if input["finished"] as? Bool == true { return .text("Nothing to note. Just reply.") }
+        guard input["finished"] as? Bool == false,
+              let left = TaskEnding(stoppedAt: input["stopped_at"] as? String, next: input["next"] as? String) else {
+            return .text("Not noted: finished false needs stopped_at and next, each one short line. If nothing is left, just reply.", isError: true)
+        }
+        ending = left
+        Log.info("control: the model reported that it stops partway")
+        return .text("Noted. Now reply. If you go on with the task instead, this is dropped: call task_ending again if you still stop partway.")
     }
 
     func begin() {

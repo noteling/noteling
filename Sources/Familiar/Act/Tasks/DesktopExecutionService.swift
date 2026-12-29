@@ -15,6 +15,8 @@ final class DesktopExecutionService {
         var refusedBy: String? = nil
         /// The window it worked in (#306: Keep going carries on there).
         var window: CGWindowID? = nil
+        /// What the model reported it leaves undone (#428).
+        var left: TaskEnding? = nil
     }
 
     let peek: PeekFeed
@@ -106,7 +108,9 @@ final class DesktopExecutionService {
     func finish(id: UUID) -> Receipt? {
         guard owner == id else { return nil }
         let receipt = control.summary.map { Receipt(steps: $0.steps, appName: $0.appName, stopped: control.stopped, refusedBy: control.refusedBy,
-                                                         window: control.ladder?.target.cgWindowID) }
+                                                         window: control.ladder?.target.cgWindowID, left: control.ending) }
+            // Given up before it had a window to work in: the report still counts.
+            ?? control.ending.map { Receipt(steps: 0, appName: "", stopped: control.stopped, refusedBy: control.refusedBy, left: $0) }
         control.end()
         control.pressRefusal = nil
         if let lease { activities.release(lease) }
