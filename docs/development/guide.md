@@ -101,7 +101,8 @@ mouse, and it uses the company's own notes and scripts for the tool you are in.
    and an action waits up to 30 s for a pause instead of failing after 5. Never done either way: password fields, ⌘Q /
    ⌘W, window controls. While the person lends the mouse (`ask_for_the_mouse`), the same rules hold for real events:
    keys and typing check the focused field (#354), and each click, drag start or mouse-down first reads what it would
-   press at that point (`IrreversibleGuard.foregroundClickRefusal`, #357). Window controls, menus and a point
+   press at that point (`IrreversibleGuard.foregroundClickRefusal`, #357). Window controls, menus (except ordinary items in a web page's own
+   menu, `IrreversibleGuard.isInWebMenu`, #431) and a point
    Accessibility can't read are refused; Send / Delete / Pay and the like are refused with the setting on (the loan has
    no approval screen) and go ahead with it off. Without a loan, full-screen control is unchanged. With the setting on, Background Send / Submit / Delete / Pay button presses pause for a
    one-action approval on the task screen; a changed window or control invalidates that approval. A pack can list more
