@@ -232,8 +232,9 @@ struct FinishedAnotherWayTests {
     }
 
     /// The other route a refusal names: Return in the address bar is refused, open_url opens the page. What opened must be seen.
-    @Test(arguments: [false, true])
-    func anOpenedLinkCountsOnceTheWindowWasLookedAt(looked: Bool) async throws {
+    /// A step confirmed before the link was opened doesn't replace that look.
+    @Test(arguments: [false, true], [false, true])
+    func anOpenedLinkCountsOnceTheWindowWasLookedAt(looked: Bool, confirmedBefore: Bool) async throws {
         let f = Fixture(label: "Close")
         f.control.linkOpener = TargetLinkOpener(appURL: { _ in URL(fileURLWithPath: "/Applications/Fixture Browser.app") },
                                                 canOpen: { _, _ in true }, open: { _, _ in nil })
@@ -241,6 +242,7 @@ struct FinishedAnotherWayTests {
         f.ladder.captureOverride = { shot }
         let record = try await f.task {
             _ = await $0("do_steps", Self.refused)
+            if confirmedBefore { _ = await $0("do_steps", Self.details) }
             _ = await $0("open_url", ["url": "https://example.test/"])
             if looked { _ = await $0("look_at_screen", [:]) }
             _ = await $0("task_ending", Self.done)
