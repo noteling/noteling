@@ -732,12 +732,12 @@ final class ActionLadder {
         return .text("Return was pressed once for the approved draft. Delivery is not yet verified; inspect the conversation and do not automatically repeat the send.")
     }
 
-    /// #429: the default button a plain Return can press now, in the window that has focus. Nil for any other key, in a
-    /// multi-line text area, and when the window has no enabled default button or it can't be read.
+    /// #429: the default button this key can press now, in the window that has focus. Nil for a key that doesn't reach
+    /// it (`reachesDefaultButton`), and when the window has no enabled default button or it can't be read.
     private func defaultPress(_ combo: String) -> DefaultButton? {
-        guard IrreversibleGuard.isPlainReturn(combo) else { return nil }
+        guard IrreversibleGuard.reachesDefaultButton(combo, from: nil) else { return nil }   // no focus read for other keys
         let focus = typingFocus()
-        guard IrreversibleGuard.returnReachesDefaultButton(from: focus?.info) else { return nil }
+        guard IrreversibleGuard.reachesDefaultButton(combo, from: focus?.info) else { return nil }
         let found: DefaultButton? = if let readDefaultButton { readDefaultButton() } else { liveDefaultButton(focus) }
         guard var button = found else { return nil }
         // The window named it, so it is the default button whatever the button itself says: `elementInfo` looks in

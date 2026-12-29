@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import Foundation
 
 /// Decides which background actions run freely, which need the human's word first, and which never run.
@@ -292,15 +293,19 @@ enum IrreversibleGuard {
 
     // MARK: Return and a window's default button (#429)
 
-    /// Pure. Return, Enter or keypad Enter without modifiers: the key a window gives to its default button.
-    static func isPlainReturn(_ combo: String) -> Bool {
-        let parts = combo.lowercased().split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        return parts.count == 1 && ["return", "enter", "kp_enter"].contains(parts[0])
+    /// Pure. Whether this key can press the window's default button while `focused` has focus (nil: nothing has). Read
+    /// from the key as it is posted, so a modifier the key names don't know doesn't count. Measured in AppKit: Return
+    /// alone or with Shift, and keypad Enter with any modifier. A multi-line text area keeps them all as a new line,
+    /// except Cmd+keypad Enter, which is a key equivalent and goes to the window's buttons first.
+    static func reachesDefaultButton(_ combo: String, from focused: ElementInfo?) -> Bool {
+        guard let (code, modifiers) = ComputerController.parseCombo(combo) else { return false }
+        let inTextArea = focused?.role == "AXTextArea"
+        switch Int(code) {
+        case kVK_Return: return !inTextArea && modifiers.isSubset(of: .maskShift)
+        case kVK_ANSI_KeypadEnter: return !inTextArea || modifiers.contains(.maskCommand)
+        default: return false
+        }
     }
-
-    /// Pure. Whether Return on this focused element can go on to the default button: anywhere but a multi-line text
-    /// area, where it adds a line. Nothing focused counts too.
-    static func returnReachesDefaultButton(from focused: ElementInfo?) -> Bool { focused?.role != "AXTextArea" }
 
     // MARK: Keys while the human lends the mouse (#354)
 
@@ -325,7 +330,7 @@ enum IrreversibleGuard {
 
     /// Pure. Why a key or held key is refused on the mouse loan, or nil when it may be posted: the forbidden combos,
     /// then a Return that can send in a filled (or unreadable) message box, as in the background lane, then Space or
-    /// Return on a focused control that a click would be refused on (#427), then a plain Return whose window has such a
+    /// Return on a focused control that a click would be refused on (#427), then a Return whose window has such a
     /// default button (#429). `single` is false for a held or repeated key.
     static func foregroundKeyRefusal(_ combo: String, focus: ForegroundFocus, defaultButton: PointPress? = nil,
                                      single: Bool = true, asksFirst: Bool = true,
@@ -334,14 +339,13 @@ enum IrreversibleGuard {
         if case .forbidden(let why) = classifyKey(combo, focused: f?.0, inSheetOrDialog: f?.1 ?? false) { return why }
         guard isPressingKey(combo) else { return nil }
         if let why = focusedPressRefusal(focus, single: single, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels) { return why }
-        guard isPlainReturn(combo) else { return nil }
-        return defaultButtonRefusal(defaultButton, focus: focus, single: single, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
+        return defaultButtonRefusal(defaultButton, combo: combo, focus: focus, single: single, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
     }
 
     /// Pure. The refusal for a Return that can press the window's default button (#429).
-    private static func defaultButtonRefusal(_ button: PointPress?, focus: ForegroundFocus, single: Bool, asksFirst: Bool,
+    private static func defaultButtonRefusal(_ button: PointPress?, combo: String, focus: ForegroundFocus, single: Bool, asksFirst: Bool,
                                              declared: [String], warningNoteLabels: [String]) -> String? {
-        guard case .control(let el, let inSheet, let inner) = button, returnReachesDefaultButton(from: resolved(focus)?.0) else { return nil }
+        guard case .control(let el, let inSheet, let inner) = button, reachesDefaultButton(combo, from: resolved(focus)?.0) else { return nil }
         return keyPressRefusal(el, inSheet: inSheet, inner: inner, single: single, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
     }
 
@@ -374,7 +378,7 @@ enum IrreversibleGuard {
         if let why = focusedPressRefusal(focus, single: single && presses == 1, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels) { return why }
         let returns = text.filter(\.isNewline).count
         guard returns > 0 else { return nil }
-        return defaultButtonRefusal(defaultButton, focus: focus, single: single && returns == 1, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
+        return defaultButtonRefusal(defaultButton, combo: "Return", focus: focus, single: single && returns == 1, asksFirst: asksFirst, declared: declared, warningNoteLabels: warningNoteLabels)
     }
 
     // MARK: Clicks while the human lends the mouse (#357)
