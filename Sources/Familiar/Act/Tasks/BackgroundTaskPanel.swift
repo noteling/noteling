@@ -326,6 +326,10 @@ struct BackgroundTaskPanelView: View {
                 Text(handback.stoppedAt).font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(handback.canKeepGoing ? Pad.ink : Pad.redInk)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                // The model's own lines (#428).
+                ForEach([handback.also, handback.next.map { "Next: \($0)" }].compactMap { $0 }, id: \.self) { line in
+                    Text(line).font(.system(size: 12)).frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             TaskResultText(text: record.text.isEmpty ? record.outcome.label : record.text)
                 .font(.system(size: 12.5)).lineSpacing(3)

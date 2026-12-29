@@ -29,8 +29,12 @@ enum ExecutionTools {
             for script in pack.scripts where !(builtinOpenURL && ComputerController.shadowedInBackground(scriptID: script.id)) {
                 let requirements = pack.requires
                 routes.append(ToolRoute(match: .tool(name: script.id), definition: script.definition(scope: scope)) { _, input, _ in
-                    do { return .text(try await runner.run(script, args: input, context: context, secrets: requirements, env: env)) }
-                    catch { return .text(error.localizedDescription, isError: true) }
+                    let run = { () async -> ToolResult in
+                        do { return .text(try await runner.run(script, args: input, context: context, secrets: requirements, env: env)) }
+                        catch { return .text(error.localizedDescription, isError: true) }
+                    }
+                    guard let control else { return await run() }
+                    return await control.tool(script.id, run)   // a script may change something
                 })
             }
         }
@@ -58,13 +62,13 @@ enum ExecutionTools {
                 await control.find(input)
             })
             routes.append(ToolRoute(match: .toolset("computer"), definition: ComputerController.toolsetDefinition) { name, input, _ in
-                await control.perform(name, input)
+                await control.tool(name) { await control.perform(name, input) }
             })
             if background {
                 for definition in ComputerController.backgroundDefinitions {
                     guard let name = definition["name"] as? String else { continue }
                     routes.append(ToolRoute(match: .tool(name: name), definition: definition) { _, input, _ in
-                        switch name {
+                        await control.tool(name) { switch name {
                         case "target_window": return await control.targetWindow(input)
                         case "click_element": return await control.clickElement(input)
                         case "do_steps": return await control.doSteps(input)
@@ -72,8 +76,9 @@ enum ExecutionTools {
                         case "ask_for_the_mouse": return await control.askForMouse(input)
                         case "give_the_mouse_back": return control.giveMouseBack()
                         case "open_url": return await control.openURL(input)
+                        case "task_ending": return control.taskEnding(input)
                         default: return .text("Unknown tool \(name)", isError: true)
-                        }
+                        } }
                     })
                 }
             }
