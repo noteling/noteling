@@ -33,6 +33,12 @@ struct KeyWindow<Element> {
         return nil
     }
 
+    /// What is directly under a sheet: the next sheet down or the window, also under an Open or Save panel (#454).
+    func directlyUnder(_ sheet: Element) -> Element? {
+        guard isSheet(sheet), let next = parent(sheet), let role = role(next), ["AXSheet", "AXWindow"].contains(role) else { return nil }
+        return next
+    }
+
     /// Makes the window under the sheet main, never the sheet itself. A minimized one stays minimized.
     func makeMain(under sheet: Element) -> Bool {
         guard let window = window(under: sheet), !minimized(window) else { return false }

@@ -59,7 +59,7 @@ enum ExecutionTools {
 
         if let control {
             routes.append(ToolRoute(match: .tool(name: "find_on_screen"), definition: ComputerController.findDefinition) { _, input, _ in
-                await control.find(input)
+                await control.tool("find_on_screen") { await control.find(input) }
             })
             routes.append(ToolRoute(match: .toolset("computer"), definition: ComputerController.toolsetDefinition) { name, input, _ in
                 await control.tool(name) { await control.perform(name, input) }

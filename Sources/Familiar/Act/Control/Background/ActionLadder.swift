@@ -13,6 +13,11 @@ final class ActionLadder {
     var target: TargetWindow
     private(set) var space: CaptureSpace
     var maxLongEdge: Int
+    /// The sheet this task works in has closed (#454). The step under way stays tied to it and sends nothing more; the
+    /// controller moves the task on once no step is running.
+    var sheetClosed = false
+    /// When the task last sent a press, a click, a key or text.
+    var lastSent: Date?
     var preciseClicks = false                    // Config flag and the SkyLight self-test both passed
     var monitor: ConflictMonitor?
     var ghost: GhostCursorPanel?
@@ -412,6 +417,8 @@ final class ActionLadder {
             if isStopped() || Task.isCancelled { lines.append("\(n). Stopped."); isError = true; ran = n; endKind = "stopped at=\(step.kind)"; break }
             guard await clear() else { lines.append("\(n). waiting for you: the user is typing or holding the mouse, so it was not done"); ran = n; endKind = "waiting at=\(step.kind)"; break }
             ran = n
+            // The ids and keys of these steps were meant for the sheet.
+            if sheetClosed { lines.append("\(n). not done: the sheet closed"); endKind = "sheet_closed at=\(step.kind)"; break }
             let end = await runBatchStep(step, started: started)
             switch end {
             case .verified: lines.append("\(n). done (\(describe(step)))"); continue
@@ -426,6 +433,7 @@ final class ActionLadder {
         if ran < parsed.count, !lines.isEmpty {
             for j in ran..<parsed.count { lines.append("\(j + 1). not run (\(describe(parsed[j])))") }
         }
+        if sheetClosed { return .text(lines.joined(separator: "\n"), isError: isError) }   // nothing left to look at
         let look: ToolResult
         if let finalLook { look = await finalLook() } else { look = await screenshot() }
         let text = lines.joined(separator: "\n")
@@ -515,6 +523,7 @@ final class ActionLadder {
         let cg = input["coordinate"] == nil ? ghostCG : cgPoint(input["coordinate"])
         guard let cg else { return .text("Invalid coordinate.", isError: true) }
         if let stale = await staleViewport(at: cg) { return stale }
+        if sheetClosed { return Self.sheetClosedFirst }
         guard space.contains(cg: cg) else { return .text("That point is outside the window I'm working in. Take a screenshot; coordinates are pixels of the window capture.", isError: true) }
         updateGhost(at: cg)
         let (mx, my) = space.model(fromCG: cg)
@@ -550,6 +559,8 @@ final class ActionLadder {
         guard SkyLightClick.shared.state == .ready else { return nil }
         guard await clear() else { return busyResult }
         let before = await snapshot(element: nil, cropAroundCG: cg)
+        if sheetClosed { return Self.sheetClosedFirst }
+        lastSent = Date()
         let ok = await SkyLightClick.shared.click(target: target, globalCG: cg, local: space.local(fromCG: cg), button: .left, count: count, flags: flags)
         ghost?.pulse(count: count)
         peek?.pulse += count
@@ -608,6 +619,8 @@ final class ActionLadder {
             logBatch("bg: not pressed state=changed")
             return Self.changedBeforePress(from: name, to: late.label)
         }
+        if sheetClosed { return Self.sheetClosedFirst }
+        lastSent = Date()
         performPress(el)
         ghost?.pulse(count: 1)
         peek?.pulse += 1
@@ -712,11 +725,12 @@ final class ActionLadder {
             guard typingFocusStillMatches(focus) else { return typingNeedsFocus }
             if let refused = typedDefaultPressRefusal(text) { return refused }
             let progress = TypedIntoSheet()
+            lastSent = Date()
             if inSheet {
                 let keys = readsKeyWindow, sheet = target.axWindow, stopped = isStopped
                 await postTypedText(target.pid, text) {
                     if stopped() || progress.lost { return true }
-                    guard keys.takesKeys(sheet) else { progress.lost = true; return true }
+                    guard !self.sheetClosed, keys.takesKeys(sheet) else { progress.lost = true; return true }
                     progress.characters += 1
                     return false
                 }
@@ -748,6 +762,8 @@ final class ActionLadder {
                 ? .text("Typing was attempted, but its result could not be verified and the focused field changed. Inspect the target window before typing again; text may already be present.", isError: true)
                 : typingNeedsFocus
         }
+        if sheetClosed { return Self.sheetClosedFirst }
+        lastSent = Date()
         if target.toolkit == .appKit {
             axSet(field, kAXSelectedTextAttribute, text as CFString)
         } else {
@@ -982,11 +998,13 @@ final class ActionLadder {
         if flags.contains(.maskCommand) { return Self.needsForeground("⌘ shortcuts go through the menu bar, which only answers the frontmost app") }
         if target.sharedWithHuman { return Self.needsForeground("keystrokes would go to the window you are using in \(target.appName)") }
         if target.isMinimized { return .text("Not done: the window is minimized, so keystrokes are dropped. I can press buttons and set values; ask the user to bring it back for keys.") }
-        let inSheet = targetIsSheet
+        // Bound once: what is under a sheet that closes must never pass for the sheet.
+        let sheetHere = targetIsSheet ? target.axWindow : nil
+        let inSheet = sheetHere != nil
         if inSheet, hold != nil {
             return .text("Not done: a key can't be held down in a sheet from the background, because the sheet can close while it is down. Press it once instead.")
         }
-        if let refused = await keysRefusal(sheet: inSheet ? target.axWindow : nil) { return refused }
+        if let refused = await keysRefusal(sheet: sheetHere) { return refused }
         guard await clear() else { return busyResult }
         // Making the window main and waiting for the person can move focus or fill the box: look again.
         if let refused = focusedFieldRefusal(combo) { return refused }
@@ -1022,7 +1040,7 @@ final class ActionLadder {
             if let approval = permission.approval {
                 approved = approval
                 // The answer may have taken a while and is itself a click: make the window ready for the key again.
-                if let refused = await keysRefusal(sheet: inSheet ? target.axWindow : binding.sheet, approvedPress: approval.approval.asked) { return refused }
+                if let refused = await keysRefusal(sheet: sheetHere ?? binding.sheet, approvedPress: approval.approval.asked) { return refused }
                 guard await clear() else { return busyResult }
             }
         }
@@ -1042,16 +1060,20 @@ final class ActionLadder {
             case .unclear(let refused): return refused
             case .button, .key: return Self.staleTarget(asked: approved.approval.asked)
             }
+            if sheetClosed { return Self.sheetLostKeys(approvedPress: approved.approval.asked) }
+            lastSent = Date()
             performPress(approved.element)
         } else if let hold {
+            lastSent = Date()
             await postHeldKey(target.pid, code, flags, hold)
         } else {
             for i in 0..<times {
                 if isStopped() { return .text("Stopped.", isError: true) }
                 // The first look keeps what is behind a closed sheet out of the checks; the last is right before the key.
-                if inSheet, !takesKeysNow { return Self.sheetLostKeys(combo, sent: i, of: times, approvedPress: approved?.approval.asked == true) }
+                if let sheetHere, !takesKeysNow(sheetHere) { return Self.sheetLostKeys(combo, sent: i, of: times, approvedPress: approved?.approval.asked == true) }
                 if i > 0, let refused = lateKeyRefusal(combo, approved: nil) { return refused }   // focus may have moved
-                if i > 0, inSheet, !takesKeysNow { return Self.sheetLostKeys(combo, sent: i, of: times) }
+                if i > 0, let sheetHere, !takesKeysNow(sheetHere) { return Self.sheetLostKeys(combo, sent: i, of: times) }
+                lastSent = Date()
                 postKey(target.pid, code, flags)
                 await sleep(0.05)
             }
@@ -1072,7 +1094,8 @@ final class ActionLadder {
 
     private var readsKeyWindow: KeyWindow<AXUIElement> { keyWindow ?? .live(target.axApp) }
     private var targetIsSheet: Bool { readsKeyWindow.isSheet(target.axWindow) }
-    private var takesKeysNow: Bool { readsKeyWindow.takesKeys(target.axWindow) }
+    private func takesKeysNow(_ sheet: AXUIElement) -> Bool { !sheetClosed && readsKeyWindow.takesKeys(sheet) }
+    private static let sheetClosedFirst = ToolResult.text("Not done: the sheet closed first.")
 
     private func makeMain() -> Bool {
         if let makeMainForTyping { return makeMainForTyping(target) }
@@ -1161,6 +1184,7 @@ final class ActionLadder {
         if !target.sharedWithHuman {
             guard await clear() else { return busyResult }
             let before = await snapshot(element: nil, cropAroundCG: cg)
+            if sheetClosed { return Self.sheetClosedFirst }
             PidEvents.scroll(pid: target.pid, windowID: target.cgWindowID, globalCG: cg, local: space.local(fromCG: cg), vertical: v, horizontal: h, flags: flags)
             let verdict = await verify(before: before, element: nil, cropAroundCG: cg, expecting: .anyChange)
             Log.info("bg: rung=pid.scroll \(verdict)")
@@ -1170,10 +1194,12 @@ final class ActionLadder {
             case .noEffect: break
             }
         }
+        if sheetClosed { return Self.sheetClosedFirst }
         // Rung A: nudge the scroll area's scroll bar.
         if let bar = scrollBar(atCG: cg, vertical: dir == "up" || dir == "down"), let current = axNumber(bar, kAXValueAttribute) {
             let delta = Double(amount) * 0.05 * ((dir == "down" || dir == "right") ? 1 : -1)
             let before = await snapshot(element: nil, cropAroundCG: cg)
+            if sheetClosed { return Self.sheetClosedFirst }
             axSet(bar, kAXValueAttribute, NSNumber(value: min(1, max(0, current + delta))))
             let verdict = await verify(before: before, element: nil, cropAroundCG: cg, expecting: .anyChange)
             Log.info("bg: rung=ax.scrollbar \(verdict)")
