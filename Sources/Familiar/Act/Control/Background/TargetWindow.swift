@@ -124,11 +124,15 @@ struct TargetWindow {
         guard let app = NSRunningApplication(processIdentifier: win.pid) else { return .failure(.noWindow(win.owner)) }
         guard Permissions.accessibilityGranted else { return .failure(.permission(accessibilityMessage)) }
         let axApp = application(win.pid)
-        // Minimized and hidden windows are still in kAXWindows; match by frame, title breaks ties.
-        guard let axWindow = closest(to: win.bounds, title: win.name, in: axWindows(of: axApp)) else {
-            return .failure(.noWindow(app.localizedName ?? win.owner))
+        // Minimized and hidden windows are still in kAXWindows. A sheet isn't: it is a child of its window.
+        var wins = axWindows(of: axApp)
+        if !wins.contains(where: { $0.number == windowID }) { wins += wins.flatMap { sheets(on: $0.element) } }
+        let candidates = wins.map { WindowMatch.Candidate(number: $0.number, frame: $0.frame, title: $0.title) }
+        switch WindowMatch.index(of: windowID, bounds: win.bounds, title: win.name, in: candidates, among: listed(win.pid)) {
+        case .window(let i): return await build(app: app, axApp: axApp, axWindow: wins[i].element, cgWindowID: windowID)
+        case .none: return .failure(.noWindow(app.localizedName ?? win.owner))
+        case .unclear: return .failure(.refused(sameSizeMessage(app.localizedName ?? win.owner)))
         }
-        return await build(app: app, axApp: axApp, axWindow: axWindow, cgWindowID: windowID)
     }
 
     /// Candidate windows for the model: layer-0 windows with a title or an owner name, excluding Noteling, sorted
@@ -163,7 +167,7 @@ struct TargetWindow {
     /// anyone sees or Noteling can work in. Chrome keeps several even with no window open (toolbar strips across the
     /// top of the screen, a 500-point box); listing them sent the reader through five "off screen" windows.
     static func isHelperSurface(title: String, onScreen: Bool, bounds: CGRect, axFrames: [CGRect]) -> Bool {
-        !onScreen && title.isEmpty && !axFrames.contains { distance($0, bounds) <= 8 }
+        !onScreen && title.isEmpty && !axFrames.contains { WindowMatch.distance($0, bounds) <= WindowMatch.near }
     }
 
     private static let accessibilityMessage = "Accessibility permission is off. Open System Settings → Privacy & Security → Accessibility and enable Noteling."
@@ -176,7 +180,14 @@ struct TargetWindow {
             return .failure(.refused(why))
         }
         guard let frame = axFrameCG(axWindow), frame.width > 0, frame.height > 0 else { return .failure(.noWindow(appName)) }
-        guard let windowID = cgWindowID ?? windowID(pid: pid, near: frame) else { return .failure(.noWindow(appName)) }
+        let windowID: CGWindowID
+        if let cgWindowID { windowID = cgWindowID } else {
+            switch number(of: axWindow, pid: pid, frame: frame, inFront: true) {
+            case .window(let id): windowID = id
+            case .none: return .failure(.noWindow(appName))
+            case .unclear: return .failure(.refused(sameSizeMessage(appName)))
+            }
+        }
         let scWindow: SCWindow?
         do { scWindow = try await ScreenCapture.shareableWindow(id: windowID) }
         catch { return .failure(.permission(error.localizedDescription)) }
@@ -190,6 +201,10 @@ struct TargetWindow {
                                      title: AX.string(axWindow, kAXTitleAttribute) ?? ""))
     }
 
+    static func sameSizeMessage(_ app: String) -> String {
+        "\(app) has two windows that look the same to me, and I can't tell which one is meant. I haven't clicked or typed anything. Move or resize one of them, then try again."
+    }
+
     struct Under {
         let window: TargetWindow
         let isSheet: Bool
@@ -200,7 +215,7 @@ struct TargetWindow {
     func under(_ windows: KeyWindow<AXUIElement>) -> [Under] {
         var out: [Under] = [], ids: Set<CGWindowID> = [cgWindowID], node = axWindow
         while out.count < 8, let below = windows.directlyUnder(node), let frame = Self.axFrameCG(below), frame.width > 0, frame.height > 0,
-              let id = Self.windowID(pid: pid, near: frame, except: ids, within: 8) {
+              case .window(let id) = Self.number(of: below, pid: pid, frame: frame, except: ids, within: WindowMatch.near) {
             let window = TargetWindow(pid: pid, bundleID: bundleID, appName: appName, cgWindowID: id, axApp: axApp, axWindow: below,
                                       toolkit: toolkit, backingScale: backingScale, scWindow: nil, frameCG: frame,
                                       title: AX.string(below, kAXTitleAttribute) ?? "")
@@ -642,31 +657,35 @@ struct TargetWindow {
         return CGRect(origin: p, size: s)
     }
 
-    private struct AXWindowInfo { let element: AXUIElement; let frame: CGRect?; let title: String; let minimized: Bool }
+    private struct AXWindowInfo { let element: AXUIElement; let number: CGWindowID?; let frame: CGRect?; let title: String; let minimized: Bool }
 
     private static func axWindows(of axApp: AXUIElement) -> [AXWindowInfo] {
         var v: CFTypeRef?
         guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &v) == .success,
               let wins = v as? [AXUIElement] else { return [] }
-        return wins.map { AXWindowInfo(element: $0, frame: axFrameCG($0), title: AX.string($0, kAXTitleAttribute) ?? "",
-                                       minimized: bool($0, kAXMinimizedAttribute) ?? false) }
+        return wins.map(info)
     }
 
-    private static func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {
-        abs(a.minX - b.minX) + abs(a.minY - b.minY) + abs(a.width - b.width) + abs(a.height - b.height)
+    private static func info(_ window: AXUIElement) -> AXWindowInfo {
+        AXWindowInfo(element: window, number: WindowMatch.number(of: window), frame: axFrameCG(window),
+                     title: AX.string(window, kAXTitleAttribute) ?? "", minimized: bool(window, kAXMinimizedAttribute) ?? false)
+    }
+
+    /// The sheets on a window, and the sheets on those.
+    private static func sheets(on window: AXUIElement, depth: Int = 0) -> [AXWindowInfo] {
+        var v: CFTypeRef?
+        guard depth < 8, AXUIElementCopyAttributeValue(window, kAXChildrenAttribute as CFString, &v) == .success,
+              let children = v as? [AXUIElement] else { return [] }
+        return children.filter { AX.string($0, kAXRoleAttribute) == "AXSheet" }.flatMap { [info($0)] + sheets(on: $0, depth: depth + 1) }
     }
 
     private static func closestInfo(to bounds: CGRect, title: String, in wins: [AXWindowInfo]) -> AXWindowInfo? {
         wins.min { a, b in
-            let da = a.frame.map { distance($0, bounds) } ?? .greatestFiniteMagnitude
-            let db = b.frame.map { distance($0, bounds) } ?? .greatestFiniteMagnitude
+            let da = a.frame.map { WindowMatch.distance($0, bounds) } ?? .greatestFiniteMagnitude
+            let db = b.frame.map { WindowMatch.distance($0, bounds) } ?? .greatestFiniteMagnitude
             if da != db { return da < db }
             return !title.isEmpty && a.title == title && b.title != title
         }
-    }
-
-    private static func closest(to bounds: CGRect, title: String, in wins: [AXWindowInfo]) -> AXUIElement? {
-        closestInfo(to: bounds, title: title, in: wins)?.element
     }
 
     // MARK: Window server
@@ -694,10 +713,14 @@ struct TargetWindow {
         }
     }
 
-    /// The pid's window whose bounds sit closest to the AX frame.
-    private static func windowID(pid: pid_t, near frame: CGRect, except others: Set<CGWindowID> = [], within limit: CGFloat = .infinity) -> CGWindowID? {
-        cgWindows().filter { $0.pid == pid && !others.contains($0.id) && distance($0.bounds, frame) <= limit }
-            .min { distance($0.bounds, frame) < distance($1.bounds, frame) }?.id
+    /// The window server's number for one of the pid's windows or sheets.
+    private static func number(of window: AXUIElement, pid: pid_t, frame: CGRect, except others: Set<CGWindowID> = [],
+                               within limit: CGFloat = .infinity, inFront: Bool = false) -> WindowMatch.Found<CGWindowID> {
+        WindowMatch.number(known: WindowMatch.number(of: window), frame: frame, among: listed(pid), except: others, within: limit, inFront: inFront)
+    }
+
+    private static func listed(_ pid: pid_t) -> [WindowMatch.Listed] {
+        cgWindows().filter { $0.pid == pid }.map { .init(id: $0.id, bounds: $0.bounds, title: $0.name, onScreen: $0.onScreen) }
     }
 }
 
