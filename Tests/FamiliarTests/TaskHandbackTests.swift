@@ -6,7 +6,7 @@ import FamiliarContracts
 
 /// #306: a background task that ends other than as a finished answer is handed back: what it did, where it stopped in
 /// the person's words, and Keep going, unless a guard refused or the person said no.
-@Suite @MainActor
+@Suite(.timeLimit(.minutes(2))) @MainActor
 struct TaskHandbackTests {
     /// Test 2: a latched failure is handed back, naming the step in plain words.
     @Test func aLatchedFailureIsHandedBackNamingTheStep() throws {
@@ -81,8 +81,7 @@ struct TaskHandbackTests {
         #expect(record.report.canKeepGoing)
         #expect(assistant.keepGoing(record.report))
         #expect(assistant.transcript.last(where: { $0.role == .user })?.text == Assistant.keepGoingText)
-        let end = Date().addingTimeInterval(30)
-        while Date() < end, assistant.chatBusy { try await Task.sleep(for: .milliseconds(20)) }
+        await Waiting.until { !assistant.chatBusy }
         #expect(client.requests.count == 1)
         let last = try #require(client.requests.first?.last)
         #expect(last["role"] as? String == "user")

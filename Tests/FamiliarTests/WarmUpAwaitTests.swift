@@ -5,9 +5,11 @@ import Testing
 
 /// #326 (reopened 12-18): the Chromium warm-up runs off the action path, and in all five do_steps a-runs the first
 /// find_on_screen ran ~50 ms after `began`, before the web tree existed (q=6 hits=0). The tools that read the
-/// target's AX tree wait for a warm-up still in flight, up to a cap; nothing else does.
+/// target's AX tree wait for a warm-up still in flight, up to a cap (clicks and keys: EarlyClickTests). No test here reads the clock:
+/// the cap is far past the suite's time limit, so a wait that ends only at the cap fails by that limit, and a main actor
+/// busy with other suites does not.
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .timeLimit(.minutes(2)))
 struct WarmUpAwaitTests {
     private final class Probe {
         var done = false
@@ -23,6 +25,7 @@ struct WarmUpAwaitTests {
         ladder.refreshWindow = { _ in true }
         ladder.matchOverride = { _, _ in probe.seenByFind.append(probe.done); return [] }
         let control = ComputerController(backgroundSession: ladder, mouseGranted: false)
+        control.warmUpWaitCap = 600
         control.probeWarmUp = { _ in
             try? await Task.sleep(nanoseconds: delay)
             probe.done = true
@@ -34,14 +37,9 @@ struct WarmUpAwaitTests {
     @Test func findWaitsForTheWarmUpInFlight() async {
         let probe = Probe()
         let (control, ladder) = fixture(probe: probe)
-        // A long cap and a loose bound: the full suite's parallel load has delayed this ~0.3 s wait to ~7 s (one run,
-        // 12-18), so only "ended at the cap" fails here, not a slow main actor.
-        control.warmUpWaitCap = 30
         control.startWarmUp(ladder)
-        let start = Date()
         _ = await control.find(["queries": ["Name", "Email"]])
         #expect(probe.seenByFind == [true, true])
-        #expect(Date().timeIntervalSince(start) < 20)   // ends when the warm-up does, not at the cap
     }
 
     @Test func singleQueryFindWaitsToo() async {
@@ -70,21 +68,22 @@ struct WarmUpAwaitTests {
 
     @Test func aStuckWarmUpIsWaitedForOnlyUpToTheCap() async {
         let probe = Probe()
-        let (control, ladder) = fixture(probe: probe, delay: 30_000_000_000)
+        let (control, ladder) = fixture(probe: probe, delay: 600_000_000_000)
         control.warmUpWaitCap = 0.2
         control.startWarmUp(ladder)
-        let start = Date()
         _ = await control.find(["query": "Name"])
-        #expect(Date().timeIntervalSince(start) < 15)
         #expect(probe.seenByFind == [false])   // the search ran on what there was
+    }
+
+    /// The cap in the app (the tests above set their own) leaves the warm-up all the time it may take.
+    @Test func theCapIsLongerThanTheWarmUpsOwnLimit() {
+        #expect(ComputerController().warmUpWaitCap > TargetWindow.webAreaWait)
     }
 
     @Test func noWarmUpMeansNoWait() async {
         let probe = Probe()
         let (control, _) = fixture(probe: probe)
-        let start = Date()
         _ = await control.find(["query": "Name"])
-        #expect(Date().timeIntervalSince(start) < 5)
         #expect(probe.seenByFind == [false])
     }
 }

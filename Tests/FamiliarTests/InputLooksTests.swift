@@ -7,7 +7,7 @@ import FamiliarRuntime
 
 /// Whether a typed question takes the screen is said over the input before it's sent, and a click changes it for that
 /// one question: the guess is still the default, but it can be seen and fixed.
-@Suite
+@Suite(.timeLimit(.minutes(2)))
 @MainActor
 struct InputLooksTests {
     static let report = ScreenContext(appName: "Expenses", bundleID: "com.example.expenses", windowTitle: "New Report",
@@ -71,10 +71,7 @@ struct InputLooksTests {
         assistant.toggleLook(for: assistant.question)
         assistant.ask()
         #expect(assistant.lookOverride == nil)
-        // The answer comes on the main actor's time, which the whole suite shares: under its load that took 2-3.3 s.
-        // Waiting longer costs nothing when it comes at once.
-        let end = Date().addingTimeInterval(30)
-        while Date() < end, assistant.chatBusy { try? await Task.sleep(for: .milliseconds(20)) }
+        await Waiting.until { !assistant.chatBusy }
 
         #expect(fixture.captures == 0)
         #expect(fixture.client.texts.count == 1)
