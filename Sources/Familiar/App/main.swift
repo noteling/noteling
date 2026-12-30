@@ -180,6 +180,10 @@ if CommandLine.arguments == [CommandLine.arguments[0], "--session"] {
     // jobs and its config save, when asked for a render it had never heard of.
     print("\(flag) isn't a render this Noteling knows.")
     exit(2)
+} else if let refusal = UnknownOption.refusal(Array(CommandLine.arguments.dropFirst())) {
+    // Only here, after every command above has had its turn.
+    FileHandle.standardError.write(Data((refusal + "\n").utf8))
+    exit(2)
 } else {
     MainActor.assumeIsolated { runApp() }
 }

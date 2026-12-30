@@ -112,14 +112,13 @@ final class ActionLadder {
     var postKey: (pid_t, CGKeyCode, CGEventFlags) -> Void = { PidEvents.press(pid: $0, code: $1, flags: $2) }
     /// The key rung's held key (tests record it instead of posting it).
     var postHeldKey: (pid_t, CGKeyCode, CGEventFlags, Double) async -> Void = { await PidEvents.holdKey(pid: $0, code: $1, flags: $2, seconds: $3) }
-    /// Tests count the clicks at a point instead of sending them.
-    var clickAtPoint: (() -> ToolResult?)?
-    /// Tests describe the window after a press; nil reads the app.
-    var capturePressResult: (() async -> AXSnapshot)?
     // do_steps seams (tests): a scripted verdict instead of reading the app, a scripted answer from the yield, and the
     // one look at the end of a batch.
     var verifyOverride: ((ActionVerifier.Expectation) async -> Verdict)?
     var clearOverride: (() async -> Bool)?
+    /// Tests script what each look before and after an action reads, and stand in for the click at a point (#463).
+    var takeSnapshot: (() -> AXSnapshot)?
+    var postPointClick: ((CGPoint) -> Void)?
     /// Tests plant find_on_screen matches (query, limit) -> element and the result text after its #id; the walk itself
     /// needs a live Accessibility tree. Ids are given by find as for the walk's matches.
     var matchOverride: ((String, Int) -> [(AXUIElement, String)])?
@@ -558,15 +557,18 @@ final class ActionLadder {
     /// check runs here when it hasn't yet: at the start of a job it is deferred while Noteling itself is active, and
     /// by the time a click is wanted the person has usually moved on.
     private func coordinateClick(at cg: CGPoint, count: Int, flags: CGEventFlags) async -> ToolResult? {
-        if let clickAtPoint { return clickAtPoint() }
         guard preciseClicks, !target.sharedWithHuman else { return nil }
-        if SkyLightClick.shared.state == .untested { _ = await SkyLightClick.shared.prepare(flagOn: true) }
-        guard SkyLightClick.shared.state == .ready else { return nil }
+        if postPointClick == nil {
+            if SkyLightClick.shared.state == .untested { _ = await SkyLightClick.shared.prepare(flagOn: true) }
+            guard SkyLightClick.shared.state == .ready else { return nil }
+        }
         guard await clear() else { return busyResult }
         let before = await snapshot(element: nil, cropAroundCG: cg)
         if sheetClosed { return Self.sheetClosedFirst }
         lastSent = Date()
-        let ok = await SkyLightClick.shared.click(target: target, globalCG: cg, local: space.local(fromCG: cg), button: .left, count: count, flags: flags)
+        let ok: Bool
+        if let postPointClick { postPointClick(cg); ok = true }
+        else { ok = await SkyLightClick.shared.click(target: target, globalCG: cg, local: space.local(fromCG: cg), button: .left, count: count, flags: flags) }
         ghost?.pulse(count: count)
         peek?.pulse += count
         let v = await verify(before: before, element: nil, cropAroundCG: cg, expecting: .anyChange, counts: true)
@@ -1219,7 +1221,11 @@ final class ActionLadder {
             axSet(bar, kAXValueAttribute, NSNumber(value: min(1, max(0, current + delta))))
             let verdict = await verify(before: before, element: nil, cropAroundCG: cg, expecting: .anyChange)
             Log.info("bg: rung=ax.scrollbar \(verdict)")
-            if case .noEffect = verdict {} else { return .text("OK") }
+            switch verdict {
+            case .confirmed: return .text("OK")
+            case .unverifiable(let why): return .text("OK — scrolled; not verified (\(why)). Screenshot to check.")
+            case .noEffect: break
+            }
         }
         return Self.needsForeground("this view does not scroll from the background")
     }
@@ -1510,7 +1516,8 @@ final class ActionLadder {
     }
 
     private func snapshot(element: AXUIElement?, cropAroundCG: CGPoint?) async -> AXSnapshot {
-        await ActionVerifier.snapshot(target: target, element: element, cropAroundCG: cropAroundCG)
+        if let takeSnapshot { return takeSnapshot() }
+        return await ActionVerifier.snapshot(target: target, element: element, cropAroundCG: cropAroundCG)
     }
 
     /// `counts`: a confirmed change here is a step that got somewhere, which a report after a refusal needs (#428).
@@ -1526,8 +1533,9 @@ final class ActionLadder {
         let t = target
         // Electron echoes AX writes without applying them, and a Chromium window with no web tree has nothing to read: pixels only.
         let trustAX = t.toolkit != .electron && !t.axDegraded
+        let scripted = takeSnapshot
         return await ActionVerifier.verify(before: before, expecting: expecting, pollMs: [80, 200, 400], trustAX: trustAX, focusAloneIsUnclear: focusAloneIsUnclear) {
-            if let capturePressResult { return await capturePressResult() }
+            if let scripted { return scripted() }
             return await ActionVerifier.snapshot(target: t, element: element, cropAroundCG: cropAroundCG)
         }
     }

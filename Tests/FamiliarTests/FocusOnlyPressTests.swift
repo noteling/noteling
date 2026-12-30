@@ -156,6 +156,15 @@ struct FocusOnlyPressTests {
         #expect(f.presses == 2 && f.pointClicks == 0)
     }
 
+    /// Without a picture (#463) nobody can say that nothing changed: not that text, and no click at the point either.
+    @Test func withoutAPictureThePressIsUncheckedAndNotRepeated() async {
+        var blind = Self.quiet
+        blind.cropGrey = nil; blind.windowGrey = nil
+        let f = Fixture(after: blind)
+        #expect(f.text(await f.click()) == "OK — pressed “Next”; no change seen yet (no accessibility change; no picture to compare, so look before trying again). Screenshot to check.")
+        #expect(f.presses == 1 && f.pointClicks == 0 && f.confirmed == 0)
+    }
+
     @Test func clickElementSaysTheSame() async {
         let f = Fixture(after: Self.quiet)
         let r = await f.ladder.clickElement(id: 1)
@@ -203,15 +212,15 @@ struct FocusOnlyPressTests {
             ladder.approvalBindingOverride = { _ in true }
             ladder.requestApproval = { [unowned self] _ in answer }
             ladder.capturePressState = { [unowned self] _ in before }
-            ladder.capturePressResult = { after }
+            ladder.takeSnapshot = { after }
             ladder.performPress = { [unowned self] _ in presses += 1 }
-            ladder.clickAtPoint = { [unowned self] in pointClicks += 1; return .text("OK") }
+            ladder.postPointClick = { [unowned self] _ in pointClicks += 1 }
             ladder.onConfirmed = { [unowned self] in confirmed += 1 }
             ladder.clearOverride = { true }
             ladder.finalLook = { .text("look") }
             ladder.logBatch = { _ in }
             ladder.pointReading = .init(hit: { _ in element }, pressable: { _ in true }, role: { [unowned self] _ in info.role }, enabled: { _ in true }, parent: { _ in nil })
-            if toolkit != .chromium || degraded { ladder.clickAtPoint = { nil } }
+            ladder.preciseClicks = toolkit == .chromium && !degraded
         }
 
         func click() async -> ToolResult { await ladder.run("left_click", ["coordinate": [100, 100]]) }

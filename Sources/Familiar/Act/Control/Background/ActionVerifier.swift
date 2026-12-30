@@ -63,6 +63,9 @@ enum ActionVerifier {
         return Double(changed) > fraction * Double(a.count)
     }
 
+    /// A missing picture is never "nothing changed": that would send the ladder on to press a second time (#463).
+    private static let noPicture = "no picture to compare, so look before trying again"
+
     /// Decide from two snapshots. `trustAX` is false for toolkits whose AX echo lags or lies (Electron): there an
     /// AX-only change is reported as `.unverifiable` unless the screen crop moved too. This reports facts only; a key
     /// press with no visible effect is the caller's call to soften.
@@ -81,7 +84,7 @@ enum ActionVerifier {
             switch screen {
             case true: return .unverifiable("\(noAX); the screen around the point changed")
             case false: return .noEffect("\(noAX); the screen around the point looks the same")
-            case nil: return .noEffect("\(noAX); no screen crop to compare")
+            case nil: return .unverifiable("\(noAX); \(noPicture)")
             }
         }
 
@@ -91,7 +94,8 @@ enum ActionVerifier {
                 return .confirmed(axChanges.isEmpty ? "the screen around the point changed" : axChanges.joined(separator: ", ") + "; the screen changed")
             }
             if !axChanges.isEmpty { return fromAX(axChanges.joined(separator: ", ")) }
-            return .noEffect(screen == nil ? "no accessibility change; no screen crop to compare" : "nothing changed: accessibility state and the screen around the point are the same")
+            if screen == nil { return .unverifiable("no accessibility change; \(noPicture)") }
+            return .noEffect("nothing changed: accessibility state and the screen around the point are the same")
 
         case .focusOn:
             switch after.focused {
@@ -175,7 +179,7 @@ enum ActionVerifier {
             && a.windowCount == b.windowCount && a.textDigest == b.textDigest
     }
 
-    /// Polls `after` at the given delays and returns the first verdict that is not `noEffect`, else the last `noEffect`.
+    /// Polls `after` at the given delays and returns the first verdict that is neither `noEffect` nor owed to a missing picture, else the last one.
     /// `focusAloneIsUnclear`: focus alone doesn't end the looking, and when the last look shows nothing more, the
     /// verdict is `unverifiable`.
     static func verify(before: AXSnapshot, expecting: Expectation, pollMs: [Int] = [80, 200, 400], trustAX: Bool = true,
@@ -194,6 +198,7 @@ enum ActionVerifier {
             stillFocusAlone = focusAloneIsUnclear && quiet && onlyGainedFocus(before, now)
             if stillFocusAlone { focusAlone = focusAlone ?? last; continue }
             if case .noEffect = last { continue }
+            if case .unverifiable(let why) = last, why.hasSuffix(noPicture) { continue }   // the next picture may come out
             return last
         }
         return stillFocusAlone ? .unverifiable(onlyFocusMoved) : focusAlone ?? last
