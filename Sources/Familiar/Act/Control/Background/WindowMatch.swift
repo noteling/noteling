@@ -61,43 +61,6 @@ enum WindowMatch {
         return named.count == 1 && !rivals.contains { $0.title == title } ? .window(named[0].i) : .unclear
     }
 
-    /// A window with a row of tabs, as Accessibility lists it: only the tab in front is a window there, the others are buttons.
-    struct Tabbed {
-        struct Tab { let title: String; let selected: Bool }
-        let frame: CGRect?
-        let tabs: [Tab]
-    }
-
-    /// Whether `window`, which isn't among the app's Accessibility windows, is a tab behind another one (#462): off
-    /// screen, as large as a window with tabs, and one of its tabs that isn't in front has the same title. The place says
-    /// nothing: moving the window leaves the tabs behind where they were. A window on another Space is no Accessibility
-    /// window either and can have the same size and title, so there may be no more such windows in `listed` than tabs
-    /// behind with that title; `shown` are the Accessibility windows' numbers. Without a title (no permission to record
-    /// the screen) there is no telling.
-    static func isTabBehind(_ window: Listed, in tabbed: [Tabbed], among listed: [Listed], shown: Set<CGWindowID>) -> Bool {
-        guard !window.onScreen, !window.title.isEmpty else { return false }
-        func behind(_ front: Tabbed) -> Int { front.tabs.filter { !$0.selected && $0.title == window.title }.count }
-        let sameSize = tabbed.contains { front in
-            behind(front) > 0 && front.frame.map { abs($0.width - window.bounds.width) + abs($0.height - window.bounds.height) <= near } ?? false
-        }
-        let alike = listed.filter { !$0.onScreen && $0.title == window.title && !shown.contains($0.id) }
-        return sameSize && alike.count <= tabbed.map(behind).reduce(0, +)
-    }
-
-    /// How the row of tabs macOS puts on a window is read, so it can be tested without an app: a tab group right under the
-    /// window, with a button for each tab. A tab that doesn't say whether it is in front counts as in front.
-    struct TabReading<Element> {
-        let children: (Element) -> [Element]
-        let role: (Element) -> String?
-        let title: (Element) -> String?
-        let selected: (Element) -> Bool?
-
-        func tabs(on window: Element) -> [Tabbed.Tab] {
-            children(window).filter { role($0) == kAXTabGroupRole }.flatMap(children).filter { role($0) == kAXRadioButtonRole }
-                .map { .init(title: title($0) ?? "", selected: selected($0) ?? true) }
-        }
-    }
-
     /// How an element's place in its app is read, so the rule can be tested without an app.
     struct ElementReading<Element> {
         let window: (Element) -> Element?

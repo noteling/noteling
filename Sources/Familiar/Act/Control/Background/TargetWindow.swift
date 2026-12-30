@@ -125,17 +125,13 @@ struct TargetWindow {
         guard Permissions.accessibilityGranted else { return .failure(.permission(accessibilityMessage)) }
         let axApp = application(win.pid)
         // Minimized and hidden windows are still in kAXWindows. A sheet isn't: it is a child of its window.
-        var wins = axWindows(of: axApp)
+        let read = axWindows(of: axApp)
+        var wins = read ?? []
         if !wins.contains(where: { $0.number == windowID }) { wins += wins.flatMap { sheets(on: $0.element) } }
         let candidates = wins.map { WindowMatch.Candidate(number: $0.number, frame: $0.frame, title: $0.title) }
-        let listed = listed(win.pid)
-        switch WindowMatch.index(of: windowID, bounds: win.bounds, title: win.name, in: candidates, among: listed) {
-        case .window(let i): return await build(app: app, axApp: axApp, axWindow: wins[i].element, cgWindowID: windowID)
-        case let found:
-            return .failure(notFound(.init(id: win.id, bounds: win.bounds, title: win.name, onScreen: win.onScreen), app: app.localizedName ?? win.owner,
-                                     unclear: found == .unclear, tabbed: wins.map { .init(frame: $0.frame, tabs: tabReading.tabs(on: $0.element)) },
-                                     among: listed, shown: Set(wins.compactMap(\.number))))
-        }
+        let found = WindowMatch.index(of: windowID, bounds: win.bounds, title: win.name, in: candidates, among: listed(win.pid))
+        if case .window(let i) = found { return await build(app: app, axApp: axApp, axWindow: wins[i].element, cgWindowID: windowID) }
+        return .failure(notFound(title: win.name, onScreen: win.onScreen, app: app.localizedName ?? win.owner, unclear: found == .unclear, windowsRead: read != nil))
     }
 
     /// Candidate windows for the model: layer-0 windows with a title or an owner name, excluding Noteling, sorted
@@ -150,7 +146,7 @@ struct TargetWindow {
             let app = NSRunningApplication(processIdentifier: w.pid)
             var minimized = false
             if !w.onScreen, Permissions.accessibilityGranted {   // on-screen windows can't be minimized
-                if axCache[w.pid] == nil { axCache[w.pid] = axWindows(of: application(w.pid, timeout: 0.3)) }
+                if axCache[w.pid] == nil { axCache[w.pid] = axWindows(of: application(w.pid, timeout: 0.3)) ?? [] }
                 let axWins = axCache[w.pid] ?? []
                 if isHelperSurface(title: w.name, onScreen: w.onScreen, bounds: w.bounds, axFrames: axWins.compactMap(\.frame)) { continue }
                 minimized = closestInfo(to: w.bounds, title: w.name, in: axWins)?.minimized ?? false
@@ -208,15 +204,16 @@ struct TargetWindow {
         "\(app) has two windows that look the same to me, and I can't tell which one is meant. I haven't clicked or typed anything. Move or resize one of them, then try again."
     }
 
-    /// Why a window picked by its number can't be worked in when Accessibility doesn't show which one it is.
-    static func notFound(_ window: WindowMatch.Listed, app: String, unclear: Bool, tabbed: [WindowMatch.Tabbed],
-                         among listed: [WindowMatch.Listed], shown: Set<CGWindowID>) -> TargetError {
-        if WindowMatch.isTabBehind(window, in: tabbed, among: listed, shown: shown) { return .refused(tabBehindMessage(app, title: window.title)) }
-        return unclear ? .refused(sameSizeMessage(app)) : .noWindow(app)
+    /// Why a window picked by its number can't be worked in when Accessibility doesn't show which one it is. Off screen it
+    /// can be a tab behind another one or a window on another desktop (#462). Which one doesn't matter: the next step is
+    /// the same. `windowsRead`: whether the app's window list could be read at all; an empty one counts as read.
+    static func notFound(title: String, onScreen: Bool, app: String, unclear: Bool, windowsRead: Bool) -> TargetError {
+        if unclear { return .refused(sameSizeMessage(app)) }
+        return windowsRead && !onScreen && !title.isEmpty ? .refused(offScreenMessage(app, title: title)) : .noWindow(app)
     }
 
-    static func tabBehindMessage(_ app: String, title: String) -> String {
-        "“\(title.prefix(60))” in \(app) is a tab behind another one, so I can't work in it. I haven't clicked or typed anything. Bring that tab to the front, then try again."
+    static func offScreenMessage(_ app: String, title: String) -> String {
+        "“\(title.prefix(60))” in \(app) isn't on the screen. It may be a tab behind another one, or on another desktop. I haven't clicked or typed anything. Bring it to the front, then try again."
     }
 
     struct Under {
@@ -682,21 +679,21 @@ struct TargetWindow {
 
     private struct AXWindowInfo { let element: AXUIElement; let number: CGWindowID?; let frame: CGRect?; let title: String; let minimized: Bool }
 
-    private static func axWindows(of axApp: AXUIElement) -> [AXWindowInfo] {
+    /// Nil when the list couldn't be read, which says nothing about the app's windows.
+    private static func axWindows(of axApp: AXUIElement) -> [AXWindowInfo]? {
         var v: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &v) == .success,
-              let wins = v as? [AXUIElement] else { return [] }
-        return wins.map(info)
+        let error = AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &v)
+        return windowList(error, v)?.map(info)
+    }
+
+    static func windowList(_ error: AXError, _ value: CFTypeRef?) -> [AXUIElement]? {
+        error == .success ? value as? [AXUIElement] : nil
     }
 
     private static func info(_ window: AXUIElement) -> AXWindowInfo {
         AXWindowInfo(element: window, number: WindowMatch.number(of: window), frame: axFrameCG(window),
                      title: AX.string(window, kAXTitleAttribute) ?? "", minimized: bool(window, kAXMinimizedAttribute) ?? false)
     }
-
-    private static let tabReading = WindowMatch.TabReading<AXUIElement>(
-        children: { AX.children($0) }, role: { AX.string($0, kAXRoleAttribute) },
-        title: { AX.string($0, kAXTitleAttribute) }, selected: { bool($0, kAXValueAttribute) })
 
     /// The sheets on a window, and the sheets on those.
     private static func sheets(on window: AXUIElement, depth: Int = 0) -> [AXWindowInfo] {
