@@ -81,8 +81,8 @@ struct PenBriefFirstTests {
     }
 
     /// A pick stops waiting for its brief after 10 s. On a busy Mac a brief can come later than that and then rightly
-    /// isn't shown, so that try says nothing and another starts, with a new pad. A brief that never joins its pick ends
-    /// at the suite's time limit.
+    /// isn't shown, so that try says nothing and another starts, with a new pad. A brief seen in time gets no other try:
+    /// it must join this pick, or the test ends at the suite's time limit.
     @Test
     func aBriefStillRunningJoinsThePickWhenItsIn() async throws {
         var joined = false
@@ -92,10 +92,13 @@ struct PenBriefFirstTests {
 
             fixture.assistant.wandPick(Fixture.circle)
             #expect(!fixture.assistant.transcript.contains { $0.role == .glance })
-            let tooLate = Date().addingTimeInterval(12)
+            let picked = Date()
+            var inTime = false
             await Waiting.until {
                 joined = fixture.assistant.transcript.contains { $0.role == .glance }
-                return joined || (Date() >= tooLate && fixture.briefs.kept(for: Fixture.item) != nil)
+                let waited = Date().timeIntervalSince(picked), kept = fixture.briefs.kept(for: Fixture.item) != nil
+                if kept, waited < 8 { inTime = true }
+                return joined || (kept && !inTime && waited >= 12)
             }
         }
         #expect(joined)
