@@ -34,17 +34,19 @@ struct RawCapture {
 }
 
 enum ScreenCaptureError: LocalizedError {
-    case noDisplay, encodeFailed, notPermitted, windowGone, windowMoving, attachedWindows
+    case noDisplay, encodeFailed, notPermitted, windowGone, windowMoving, offScreen
     var errorDescription: String? {
         switch self {
         case .noDisplay: return "No display found to capture."
         case .windowGone: return "The window is gone."
         case .windowMoving: return "The window kept moving or changing its size, so there is no picture that fits its place. Try again in a moment."
-        case .attachedWindows: return "This window isn't on screen (hidden, minimized or on another Space) and has a sheet or another window attached, or Noteling can't tell whether it has. Its picture could show the wrong area, so none was taken. It works once the window is on screen."
+        case .offScreen: return "This window isn't on screen (hidden, minimized or on another Space) and has a sheet or another window attached, or Noteling can't tell whether it has. Its picture could show the wrong area, so none was taken. It works once the window is on screen."
         case .encodeFailed: return "Could not encode the screenshot."
         case .notPermitted: return "Screen Recording permission is not granted. Open System Settings → Privacy & Security → Screen Recording and enable Noteling, then relaunch."
         }
     }
+
+    static func explain(_ error: Error, onScreen: Bool) -> Error { error }
 }
 
 /// Which part of which display shows a window. `displays` are the displays' frames, like `frame` in CG global coordinates.
@@ -204,7 +206,7 @@ enum ScreenCapture {
             config.sourceRect = cut.sourceRect
             config.ignoreShadowsDisplay = true
         } else {
-            guard AttachedWindows.stayInside(frame, group: AttachedWindows.frames(with: window.windowID)) else { throw ScreenCaptureError.attachedWindows }
+            guard AttachedWindows.stayInside(frame, group: AttachedWindows.frames(with: window.windowID)) else { throw ScreenCaptureError.offScreen }
             filter = SCContentFilter(desktopIndependentWindow: window)
             config.ignoreShadowsSingleWindow = true
         }

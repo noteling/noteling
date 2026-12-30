@@ -1,4 +1,6 @@
 import CoreGraphics
+import Foundation
+import ScreenCaptureKit
 import Testing
 @testable import Familiar
 
@@ -63,6 +65,23 @@ struct WindowCutTests {
     @Test func nothingIsKnownAboutAWindowThatIsNotThere() {
         #expect(AttachedWindows.frames(with: 0xFFFF_FFF0) == nil)
         #expect(WindowPlacement.current(0xFFFF_FFF0) == nil)
+    }
+
+    /// #466: macOS answers -3811 for a window off screen that has something attached.
+    @Test func offScreenMacOSsRefusalGetsThePlainReason() {
+        let refusal = NSError(domain: SCStreamError.errorDomain, code: -3811)
+        let plain = ScreenCaptureError.explain(refusal, onScreen: false)
+        #expect(plain as? ScreenCaptureError == .offScreen)
+        #expect(plain.localizedDescription.contains("isn't on screen"))
+        #expect(plain.localizedDescription.contains("Bring the window to the front, then try again."))
+    }
+
+    @Test func everyOtherFailureKeepsItsOwnError() {
+        let refusal = NSError(domain: SCStreamError.errorDomain, code: -3811)
+        #expect(ScreenCaptureError.explain(refusal, onScreen: true) as NSError === refusal)
+        for other in [NSError(domain: SCStreamError.errorDomain, code: -3801), NSError(domain: NSCocoaErrorDomain, code: -3811)] {
+            #expect(ScreenCaptureError.explain(other, onScreen: false) as NSError === other)
+        }
     }
 
     // MARK: the place, right before and right after
