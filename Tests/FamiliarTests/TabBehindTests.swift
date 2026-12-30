@@ -1,4 +1,4 @@
-import CoreGraphics
+import ApplicationServices
 import Testing
 @testable import Familiar
 
@@ -38,6 +38,36 @@ struct TabBehindTests {
         #expect(WindowMatch.isTabBehind(Self.win("Doc A", Self.full.offsetBy(dx: 8, dy: 0)), in: [Self.row(["Doc A"])]))
         #expect(!WindowMatch.isTabBehind(Self.win("Doc A", Self.full.offsetBy(dx: 9, dy: 0)), in: [Self.row(["Doc A"])]))
         #expect(!WindowMatch.isTabBehind(Self.win(), in: [Self.row(["Doc A"], nil)]))
+    }
+
+    /// A made-up element: role, title, selected, children.
+    final class El {
+        let role: String?, title: String?, selected: Bool?, children: [El]
+        init(_ role: String?, _ title: String? = nil, _ selected: Bool? = nil, _ children: [El] = []) {
+            self.role = role; self.title = title; self.selected = selected; self.children = children
+        }
+    }
+    static func tabs(_ children: El...) -> [String] {
+        WindowMatch.TabReading<El>(children: { $0.children }, role: { $0.role }, title: { $0.title }, selected: { $0.selected })
+            .tabs(on: El(kAXWindowRole, "Doc B", nil, children)).map { "\($0.title) \($0.selected)" }
+    }
+
+    @Test func theRowOfTabsIsRead() {
+        let row = El(kAXTabGroupRole, nil, nil, [El(kAXRadioButtonRole, "Doc A", false), El(kAXRadioButtonRole, "Doc B", true), El(kAXButtonRole, "New tab", false)])
+        #expect(Self.tabs(El(kAXGroupRole, "Doc C", false), row, El(kAXButtonRole, "Close")) == ["Doc A false", "Doc B true"])
+        #expect(Self.tabs(El(kAXTabGroupRole, nil, nil, [El(kAXRadioButtonRole)])) == [" true"], "what a tab doesn't say never makes it one behind")
+    }
+
+    @Test func onlyTheWindowsOwnTabsCount() {
+        #expect(Self.tabs(El(kAXRadioButtonRole, "Doc A", false)).isEmpty, "a radio button in the window")
+        #expect(Self.tabs(El(kAXGroupRole, nil, nil, [El(kAXRadioButtonRole, "Doc A", false)])).isEmpty, "a set of radio buttons")
+        #expect(Self.tabs(El(kAXGroupRole, nil, nil, [El(kAXTabGroupRole, nil, nil, [El(kAXRadioButtonRole, "Doc A", false)])])).isEmpty, "tabs inside the document")
+    }
+
+    @Test(arguments: [false, true]) func aPickedTabBehindIsNamedElseTheOldMessagesStay(unclear: Bool) {
+        let why = { TargetWindow.notFound(Self.win(), app: "Finder", unclear: unclear, tabbed: $0).errorDescription }
+        #expect(why([Self.row(["Doc A"])]) == TargetWindow.tabBehindMessage("Finder", title: "Doc A"))
+        #expect(why([Self.row(["Doc C"])]) == (unclear ? TargetWindow.sameSizeMessage("Finder") : "Finder has no window I can work in."))
     }
 
     @Test func theMessageNamesTheTabAndWhatToDo() {

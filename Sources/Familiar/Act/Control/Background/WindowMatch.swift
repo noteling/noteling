@@ -78,6 +78,20 @@ enum WindowMatch {
         }
     }
 
+    /// How the row of tabs macOS puts on a window is read, so it can be tested without an app: a tab group right under the
+    /// window, with a button for each tab. A tab that doesn't say whether it is in front counts as in front.
+    struct TabReading<Element> {
+        let children: (Element) -> [Element]
+        let role: (Element) -> String?
+        let title: (Element) -> String?
+        let selected: (Element) -> Bool?
+
+        func tabs(on window: Element) -> [Tabbed.Tab] {
+            children(window).filter { role($0) == kAXTabGroupRole }.flatMap(children).filter { role($0) == kAXRadioButtonRole }
+                .map { .init(title: title($0) ?? "", selected: selected($0) ?? true) }
+        }
+    }
+
     /// How an element's place in its app is read, so the rule can be tested without an app.
     struct ElementReading<Element> {
         let window: (Element) -> Element?

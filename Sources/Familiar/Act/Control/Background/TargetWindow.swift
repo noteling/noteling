@@ -131,11 +131,8 @@ struct TargetWindow {
         switch WindowMatch.index(of: windowID, bounds: win.bounds, title: win.name, in: candidates, among: listed(win.pid)) {
         case .window(let i): return await build(app: app, axApp: axApp, axWindow: wins[i].element, cgWindowID: windowID)
         case let found:
-            let name = app.localizedName ?? win.owner
-            if WindowMatch.isTabBehind(.init(id: win.id, bounds: win.bounds, title: win.name, onScreen: win.onScreen), in: wins.map { tabbed($0) }) {
-                return .failure(.refused(tabBehindMessage(name, title: win.name)))
-            }
-            return .failure(found == .none ? .noWindow(name) : .refused(sameSizeMessage(name)))
+            return .failure(notFound(.init(id: win.id, bounds: win.bounds, title: win.name, onScreen: win.onScreen), app: app.localizedName ?? win.owner,
+                                     unclear: found == .unclear, tabbed: wins.map { .init(frame: $0.frame, tabs: tabReading.tabs(on: $0.element)) }))
         }
     }
 
@@ -207,6 +204,12 @@ struct TargetWindow {
 
     static func sameSizeMessage(_ app: String) -> String {
         "\(app) has two windows that look the same to me, and I can't tell which one is meant. I haven't clicked or typed anything. Move or resize one of them, then try again."
+    }
+
+    /// Why a window picked by its number can't be worked in when Accessibility doesn't show which one it is.
+    static func notFound(_ window: WindowMatch.Listed, app: String, unclear: Bool, tabbed: [WindowMatch.Tabbed]) -> TargetError {
+        if WindowMatch.isTabBehind(window, in: tabbed) { return .refused(tabBehindMessage(app, title: window.title)) }
+        return unclear ? .refused(sameSizeMessage(app)) : .noWindow(app)
     }
 
     static func tabBehindMessage(_ app: String, title: String) -> String {
@@ -684,12 +687,9 @@ struct TargetWindow {
                      title: AX.string(window, kAXTitleAttribute) ?? "", minimized: bool(window, kAXMinimizedAttribute) ?? false)
     }
 
-    /// The row of tabs macOS puts on a window: a tab group right under it, with a button for each tab.
-    private static func tabbed(_ window: AXWindowInfo) -> WindowMatch.Tabbed {
-        let rows = AX.children(window.element).filter { AX.string($0, kAXRoleAttribute) == kAXTabGroupRole }
-        let buttons = rows.flatMap { AX.children($0) }.filter { AX.string($0, kAXRoleAttribute) == kAXRadioButtonRole }
-        return .init(frame: window.frame, tabs: buttons.map { .init(title: AX.string($0, kAXTitleAttribute) ?? "", selected: bool($0, kAXValueAttribute) ?? true) })
-    }
+    private static let tabReading = WindowMatch.TabReading<AXUIElement>(
+        children: { AX.children($0) }, role: { AX.string($0, kAXRoleAttribute) },
+        title: { AX.string($0, kAXTitleAttribute) }, selected: { bool($0, kAXValueAttribute) })
 
     /// The sheets on a window, and the sheets on those.
     private static func sheets(on window: AXUIElement, depth: Int = 0) -> [AXWindowInfo] {
