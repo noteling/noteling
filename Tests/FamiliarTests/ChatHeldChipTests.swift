@@ -7,7 +7,7 @@ import FamiliarContracts
 
 /// A typed question about the screen says "Got your screen" only when something of the screen was kept: a picture or
 /// the page's text. Without Screen Recording nothing is, and the pad says so the way a pen pick does.
-@Suite
+@Suite(.timeLimit(.minutes(2)))
 @MainActor
 struct ChatHeldChipTests {
     static let chrome = ScreenContext(appName: "Google Chrome", bundleID: "com.google.Chrome", windowTitle: "Shop",
@@ -37,7 +37,7 @@ struct ChatHeldChipTests {
 
         fixture.assistant.question = "what is this window about"
         fixture.assistant.ask()
-        try await fixture.answered()
+        await fixture.answered()
 
         let question = try #require(fixture.assistant.transcript.first { $0.role == .user })
         #expect(question.seen?.held != true)
@@ -57,7 +57,7 @@ struct ChatHeldChipTests {
 
         fixture.assistant.question = "what is this window about"
         fixture.assistant.ask()
-        try await fixture.answered()
+        await fixture.answered()
 
         let question = try #require(fixture.assistant.transcript.first { $0.role == .user })
         #expect(question.seen?.held == true)
@@ -75,7 +75,7 @@ struct ChatHeldChipTests {
 
         fixture.assistant.question = "what's here"
         fixture.assistant.ask()
-        try await fixture.answered()
+        await fixture.answered()
 
         let question = try #require(fixture.assistant.transcript.first { $0.role == .user })
         #expect(question.seen?.held == true)
@@ -109,12 +109,7 @@ struct ChatHeldChipTests {
         }
 
         /// Waits until the question was sent and its answer landed.
-        func answered() async throws {
-            let end = Date().addingTimeInterval(30)
-            while Date() < end, client.asked == 0 || assistant.chatBusy {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-        }
+        func answered() async { await Waiting.until { client.asked > 0 && !assistant.chatBusy } }
 
         func remove() { try? FileManager.default.removeItem(at: root) }
     }

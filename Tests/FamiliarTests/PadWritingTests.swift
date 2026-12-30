@@ -7,7 +7,7 @@ import FamiliarRuntime
 
 /// The answer shows on the pad as it is written, and the finished one takes its place: one answer, never the
 /// Suggestions line, and the follow-ups as tabs at the end.
-@Suite
+@Suite(.timeLimit(.minutes(2)))
 @MainActor
 struct PadWritingTests {
     @Test
@@ -32,19 +32,18 @@ struct PadWritingTests {
             if let answer = transcript.last(where: { $0.role == .assistant }) { during.append(answer.text) }
         }
         defer { watching.cancel() }
+        var over = false   // the connection stops waiting for the pad when the test ends
+        defer { over = true }
         // The pad shows at most about twelve answers a second and skips any it had no time for, so the connection
         // writes each piece only once the one before is on the pad.
         fixture.client.shown = { piece in
-            assistant.transcript.last(where: { $0.role == .assistant })?.text == Assistant.writingText(piece)
+            over || assistant.transcript.last(where: { $0.role == .assistant })?.text == Assistant.writingText(piece)
         }
 
         assistant.question = "whose offer wins here"
         assistant.ask()
 
-        let end = Date().addingTimeInterval(30)   // the loop ends as soon as the answer lands; the budget is for a suite running in parallel
-        while Date() < end, assistant.chatBusy {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        await Waiting.until { !assistant.chatBusy }
         // While it writes: one answer on the pad, growing, without the Suggestions line.
         #expect(!assistant.chatBusy)
         #expect(during.contains("It's"))
@@ -74,8 +73,10 @@ struct PadWritingTests {
             if cleared { afterClear += transcript.map(\.text) }
         }
         defer { watching.cancel() }
+        var over = false
+        defer { over = true }
         client.shown = { piece in
-            assistant.transcript.last(where: { $0.role == .assistant })?.text == Assistant.writingText(piece)
+            over || assistant.transcript.last(where: { $0.role == .assistant })?.text == Assistant.writingText(piece)
         }
         client.clear = {
             assistant.clearConversation()
@@ -85,10 +86,7 @@ struct PadWritingTests {
         assistant.question = "whose offer wins here"
         assistant.ask()
 
-        let end = Date().addingTimeInterval(30)
-        while Date() < end, assistant.chatBusy {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        await Waiting.until { !assistant.chatBusy }
         #expect(!assistant.chatBusy)
         #expect(client.wroteAfterClear)
         #expect(cleared)
@@ -139,8 +137,7 @@ struct PadWritingTests {
                 onText?(piece)
                 try await Task.sleep(for: .milliseconds(200))
                 if let shown {
-                    let end = Date().addingTimeInterval(30)
-                    while Date() < end, !(await MainActor.run { shown(piece) }) { try await Task.sleep(for: .milliseconds(20)) }
+                    while !(await MainActor.run { shown(piece) }) { try await Task.sleep(for: .milliseconds(20)) }
                 }
             }
             messages.append(["role": "assistant", "content": [["type": "text", "text": final]]])
@@ -164,8 +161,7 @@ struct PadWritingTests {
                       executor: @escaping ToolExecutor, onStatus: @escaping (String) -> Void) async throws -> ClaudeReply {
             onText?("It's")
             if let shown {
-                let end = Date().addingTimeInterval(30)
-                while Date() < end, !(await MainActor.run { shown("It's") }) { try await Task.sleep(for: .milliseconds(20)) }
+                while !(await MainActor.run { shown("It's") }) { try await Task.sleep(for: .milliseconds(20)) }
             }
             if let clear { await MainActor.run { clear() } }
             for piece in ["It's ADS Inc's offer.", "It's ADS Inc's offer, the only one."] {
