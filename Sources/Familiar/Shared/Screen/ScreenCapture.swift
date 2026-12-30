@@ -40,7 +40,7 @@ enum ScreenCaptureError: LocalizedError {
         case .noDisplay: return "No display found to capture."
         case .windowGone: return "The window is gone."
         case .windowMoving: return "The window kept moving or changing its size, so there is no picture that fits its place. Try again in a moment."
-        case .offScreen: return "This window isn't on screen (hidden, minimized or on another Space), so no right picture of it could be taken. Bring the window to the front, then try again."
+        case .offScreen: return "This window isn't on screen (hidden, minimized or on another desktop), so no right picture of it could be taken. Bring the window to the front, then try again."
         case .encodeFailed: return "Could not encode the screenshot."
         case .notPermitted: return "Screen Recording permission is not granted. Open System Settings → Privacy & Security → Screen Recording and enable Noteling, then relaunch."
         }
