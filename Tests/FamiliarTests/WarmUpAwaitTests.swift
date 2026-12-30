@@ -5,7 +5,7 @@ import Testing
 
 /// #326 (reopened 12-18): the Chromium warm-up runs off the action path, and in all five do_steps a-runs the first
 /// find_on_screen ran ~50 ms after `began`, before the web tree existed (q=6 hits=0). The tools that read the
-/// target's AX tree wait for a warm-up still in flight, up to a cap; nothing else does. No test here reads the clock:
+/// target's AX tree wait for a warm-up still in flight, up to a cap (clicks and keys: EarlyClickTests). No test here reads the clock:
 /// the cap is far past the suite's time limit, so a wait that ends only at the cap fails by that limit, and a main actor
 /// busy with other suites does not.
 @MainActor

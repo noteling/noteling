@@ -69,6 +69,33 @@ struct HeadlessScrollTests {
         #expect(c.isEmpty && partial.exit == 23)
     }
 
+    /// #408: the act lock is held until the browser is let go, and ends with the call, even while a copy of its open file
+    /// is still around: after a scroll, after one that showed nothing, and after a refusal.
+    @Test(arguments: ["shown", "hidden", "refused"])
+    func aCopyOfTheOpenLockFileDoesNotKeepTheLock(ending: String) throws {
+        typealias Lock = HeadlessEnsureActLockTests
+        let lock = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: lock) }
+        let label = ending == "refused" ? "Mute" : "More entries"
+        var copy: Int32?, acted = 0, freeAtAct: Bool?, freeAtSettle: Bool?
+        let browser = HeadlessRead.Browser(trusted: { true }, app: { _ in .current }, hold: { _ in false },
+            nudge: { _ in }, read: { _ in
+                if copy == nil { copy = Lock.copyOfOpenLock(lock) }
+                return HeadlessReadTests.page("https://example.org/", [target(ending == "shown" && acted > 0, label)])
+            }, settle: { freeAtSettle = Lock.free(lock) }, wait: { _ in })
+        let r = HeadlessScroll.run(["--scroll-to-visible", label, "--role", "button"], browser: browser, lock: lock) { _ in
+            acted += 1
+            freeAtAct = Lock.free(lock)
+            return true
+        }
+        let held = try #require(copy, "The call never had the lock file open")
+        defer { close(held) }
+        #expect(r.exit == ["shown": 0, "hidden": 23, "refused": 19][ending])
+        #expect(acted == (ending == "refused" ? 0 : 1) && freeAtAct == (ending == "refused" ? nil : false))
+        #expect(freeAtSettle == false)
+        #expect(Lock.free(lock))
+    }
+
     @Test func freshUniqueRequired() {
         for page in [[target(), target(true)], []] {
             let (r, actions) = check([[target()], page])

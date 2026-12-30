@@ -44,7 +44,7 @@ enum HeadlessScroll {
               case .pid(let pid) = HeadlessRead.pidArgument(args, app: app) else { return usage }
 
         guard case .held(let fd) = EnsureActLock.take(lock) else { return Report(exit: 20, reason: "ensure_busy") }
-        defer { close(fd) }
+        defer { EnsureActLock.release(fd) }
         defer { browser.settle() }
         var report = Report()
         guard browser.trusted(), case .copy(let running?, _) = HeadlessRead.bind(app: app, pid: pid, browser: browser)

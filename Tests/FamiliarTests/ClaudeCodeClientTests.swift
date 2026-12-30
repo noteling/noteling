@@ -507,9 +507,14 @@ struct FakeClaude {
         #expect(!(FileManager.default.fileExists(atPath: workingDirectory)), "Request data was left behind at \(workingDirectory)", sourceLocation: sourceLocation)
     }
 
-    func assertProcessTerminated(sourceLocation: SourceLocation = #_sourceLocation) async throws {
+    /// How long a test waits for a stopped CLI to be gone. The app's SIGKILL is due 1 s after the SIGTERM, but on a busy
+    /// Mac it has come more than 4 s late (#408). Stand-ins that ignore SIGTERM must run for longer than this (they
+    /// sleep 30 s or more), so that a SIGKILL that never comes still fails the test.
+    static let killWait: TimeInterval = 20
+
+    func assertProcessTerminated(by deadline: Date = Date().addingTimeInterval(FakeClaude.killWait),
+                                 sourceLocation: SourceLocation = #_sourceLocation) async throws {
         let pid = pid_t(try #require(try capture()["pid"] as? Int, sourceLocation: sourceLocation))
-        let deadline = Date().addingTimeInterval(3)
         while kill(pid, 0) == 0, Date() < deadline {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -942,11 +947,12 @@ extension ClaudeCodeClientTests {
         var messages: [[String: Any]] = [["role": "user", "content": "Hello"]]
         _ = try? await client.converse(system: "Test", tools: [], messages: &messages,
                                        executor: { _, _, _ in .text("unexpected") }, onStatus: { _ in })
-        try await fixture.assertProcessTerminated()
+        // One deadline for both: a second full wait could outlast the helper's own 30 s and miss a SIGKILL never sent.
+        let deadline = Date().addingTimeInterval(FakeClaude.killWait)
+        try await fixture.assertProcessTerminated(by: deadline)
         let text = try String(contentsOf: fixture.directory.appendingPathComponent("helper.pid"), encoding: .utf8)
         let helper = try #require(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)))
         defer { if kill(helper, 0) == 0 { _ = kill(helper, SIGKILL) } }
-        let deadline = Date().addingTimeInterval(3)
         while kill(helper, 0) == 0, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
         #expect(kill(helper, 0) == -1 && errno == ESRCH, "The CLI's helper outlived it.")
     }

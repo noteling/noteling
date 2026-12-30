@@ -27,7 +27,8 @@ enum EnsureKey {
 }
 
 /// The single-flight act lock beside the binding file (`<file>.act-lock`): an exclusive flock taken without waiting.
-/// It is never unlocked by hand; closing the descriptor, or the process dying, frees it.
+/// `release` unlocks it before closing (#408): a process being started at that moment can hold a copy of the open file
+/// until it runs its own program, and a close alone would leave the lock held that long. The process dying frees it too.
 enum EnsureActLock {
     enum Taken: Equatable { case held(Int32), busy, unavailable }
 
@@ -43,6 +44,11 @@ enum EnsureActLock {
             return busy ? .busy : .unavailable
         }
         return .held(fd)
+    }
+
+    static func release(_ fd: Int32) {
+        flock(fd, LOCK_UN)
+        close(fd)
     }
 }
 

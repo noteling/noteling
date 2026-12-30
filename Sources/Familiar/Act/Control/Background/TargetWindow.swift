@@ -376,7 +376,11 @@ struct TargetWindow {
     /// a greyed-out button. Without the second, a click on a greyed-out button that offers no press would press what is
     /// around it.
     static func controlToPress<Element>(at p: CGPoint, reading: PointReading<Element>) -> Element? {
-        guard var el = reading.hit(p) else { return nil }
+        reading.hit(p).flatMap { controlToPress(from: $0, reading: reading) }
+    }
+
+    static func controlToPress<Element>(from hit: Element, reading: PointReading<Element>) -> Element? {
+        var el = hit
         for _ in 0..<12 {
             if reading.pressable(el) { return el }
             if let role = reading.role(el), pressRoles.contains(role), reading.enabled(el) == false { return el }
