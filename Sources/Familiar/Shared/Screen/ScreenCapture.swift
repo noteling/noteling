@@ -44,6 +44,38 @@ enum ScreenCaptureError: LocalizedError {
     }
 }
 
+/// Which part of which display shows a window. `displays` are the displays' frames, like `frame` in CG global coordinates.
+struct WindowCut: Equatable {
+    let display: Int
+    /// In the display's own coordinates. It may reach past the display's edge; that part of a window is still drawn.
+    let sourceRect: CGRect
+
+    /// The display with the largest part of the window. Nil when no display shows any of it.
+    init?(frame: CGRect, displays: [CGRect]) {
+        func area(_ i: Int) -> CGFloat { let r = displays[i].intersection(frame); return r.isNull ? 0 : r.width * r.height }
+        guard let best = displays.indices.max(by: { area($0) < area($1) }), area(best) > 0 else { return nil }
+        display = best
+        sourceRect = frame.offsetBy(dx: -displays[best].minX, dy: -displays[best].minY)
+    }
+}
+
+/// The displays as ScreenCaptureKit wants them. Asking for them lists every window too, so they are kept until a display
+/// comes, goes, moves or changes its size: a check after a click takes several pictures within half a second.
+private actor DisplayList {
+    static let shared = DisplayList()
+    private var known: [SCDisplay] = []
+
+    func current() async throws -> [SCDisplay] {
+        var count: UInt32 = 0
+        CGGetActiveDisplayList(0, nil, &count)
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        CGGetActiveDisplayList(count, &ids, &count)
+        let same = !known.isEmpty && Set(ids) == Set(known.map(\.displayID)) && known.allSatisfy { $0.frame == CGDisplayBounds($0.displayID) }
+        if !same { known = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true).displays }
+        return known
+    }
+}
+
 enum ScreenCapture {
     /// Captures the display containing `point` (or the mouse) at native resolution, excluding Noteling's own windows.
     static func captureDisplay(containing point: NSPoint? = nil) async throws -> RawCapture {
@@ -82,26 +114,47 @@ enum ScreenCapture {
         return content.windows.first { $0.windowID == id }
     }
 
-    /// Native-resolution capture of one window, independent of what covers it: live content for occluded windows,
-    /// hidden apps and minimized windows (verified on macOS 26). The window's own shadow is left out.
-    /// `backingScale` is the display's scale factor (2 on Retina); `frame` on the result is the window frame in CG
-    /// global coordinates, so `imagePoint(cg:)` maps screen points into the image.
+    /// Native-resolution capture of one window, whatever covers it. The picture shows exactly `frame` of the result (CG
+    /// global coordinates), so `imagePoint(cg:)` maps screen points into it. The window's own shadow is left out.
+    /// `backingScale` is the display's scale factor (2 on Retina).
+    ///
+    /// A window on screen is cut out of its display, with a filter that holds only this window (its sheet, child windows
+    /// and popovers come along, clipped to the frame). The single-window filter draws the window *and* everything attached
+    /// to it, a sheet's parent included, scaled down to fit, and its `contentRect` doesn't say so: a click at a point in a
+    /// sheet landed on another control (#463). It stays for windows that aren't on screen.
     static func captureWindow(_ window: SCWindow, backingScale: CGFloat) async throws -> RawCapture {
         guard Permissions.screenRecordingGranted else { throw ScreenCaptureError.notPermitted }
-        let frame = window.frame
+        // `window` can be older than the window's last move or resize, and the cut needs the place it has now.
+        let now = placement(of: window.windowID)
+        let frame = now?.frame ?? window.frame
         guard frame.width >= 1, frame.height >= 1 else { throw ScreenCaptureError.noDisplay }
-        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let displays = now?.onScreen == true ? try await DisplayList.shared.current() : []
         let config = SCStreamConfiguration()
         config.width = Int(frame.width * backingScale)
         config.height = Int(frame.height * backingScale)
         config.showsCursor = false
-        config.ignoreShadowsSingleWindow = true
         config.captureResolution = .best
+        let filter: SCContentFilter
+        if let cut = WindowCut(frame: frame, displays: displays.map(\.frame)) {
+            filter = SCContentFilter(display: displays[cut.display], including: [window])
+            config.sourceRect = cut.sourceRect
+            config.ignoreShadowsDisplay = true
+        } else {
+            filter = SCContentFilter(desktopIndependentWindow: window)
+            config.ignoreShadowsSingleWindow = true
+        }
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         let ppp = CGFloat(image.width) / frame.width
         let screen = NSScreen.screens.first { $0.frame.intersects(CGRect(origin: CaptureSpace.appKit(CGPoint(x: frame.minX, y: frame.maxY)), size: frame.size)) }
             ?? NSScreen.main ?? NSScreen.screens[0]
         return RawCapture(image: image, screen: screen, pixelsPerPoint: ppp, frame: frame)
+    }
+
+    /// Where the window server has this window right now, and whether it is on screen (a covered window is). Nil when it is gone.
+    static func placement(of id: CGWindowID) -> (frame: CGRect, onScreen: Bool)? {
+        guard let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first,
+              let bounds = info[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+        return (frame, info[kCGWindowIsOnscreen as String] as? Bool ?? false)
     }
 
     /// Convenience: one downscaled screenshot of the display under the mouse.
