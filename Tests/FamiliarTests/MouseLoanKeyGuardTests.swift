@@ -178,6 +178,7 @@ struct MouseLoanKeyGuardTests {
             ladder.refreshWindow = { _ in true }
             control = ComputerController(backgroundSession: ladder, mouseGranted: true)
             control.readForegroundFocus = { focus }
+            control.readForegroundDefaultButton = { nil }   // never the app in front on this Mac (#457)
             control.dispatchEvent = { [unowned self] in self.posted.append($0.type) }
         }
     }

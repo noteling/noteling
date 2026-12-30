@@ -1001,14 +1001,21 @@ struct ClaudeCodeOneShotTests {
 
     @Test
     func aCallPastItsTimeoutIsKilledAndGivesNothing() async throws {
-        let fixture = try FakeClaude(script: "signal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(30)")
-        defer { fixture.remove() }
-        let client = ClaudeCodeClient(config: fixture.config)
-        let started = Date()
-        #expect(client.oneShot(prompt: "Pick one", system: "s", timeout: 1) == nil)
-        #expect(Date().timeIntervalSince(started) < 5)
-        try fixture.assertWorkingDirectoryRemoved()
-        try await fixture.assertProcessTerminated()
+        // The limit counts from the launch, so on a busy Mac the fake can be killed before it has started (#408).
+        // Then nothing was tested yet: try again with a longer limit.
+        for limit in [1.0, 5, 15] {
+            let fixture = try FakeClaude(script: "signal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)")
+            defer { fixture.remove() }
+            let client = ClaudeCodeClient(config: fixture.config)
+            let started = Date()
+            #expect(client.oneShot(prompt: "Pick one", system: "s", timeout: limit) == nil)
+            #expect(Date().timeIntervalSince(started) < limit + 4)
+            guard FileManager.default.fileExists(atPath: fixture.captureFile.path) else { continue }
+            try fixture.assertWorkingDirectoryRemoved()
+            try await fixture.assertProcessTerminated()
+            return
+        }
+        Issue.record("The fake Claude never started, not even within 15 s")
     }
 
     @Test

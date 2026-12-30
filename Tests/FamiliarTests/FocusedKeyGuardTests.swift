@@ -340,6 +340,7 @@ struct FocusedKeyGuardTests {
         let control = ComputerController(backgroundSession: f.ladder, mouseGranted: true)
         control.asksFirst = asksFirst
         control.readForegroundFocus = { focus }
+        control.readForegroundDefaultButton = { nil }   // never the app in front on this Mac (#457)
         let posted = Posted()
         control.dispatchEvent = { posted.events.append($0.type) }
         return (control, posted)
