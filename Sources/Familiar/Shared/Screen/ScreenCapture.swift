@@ -34,16 +34,24 @@ struct RawCapture {
 }
 
 enum ScreenCaptureError: LocalizedError {
-    case noDisplay, encodeFailed, notPermitted, windowGone, windowMoving, attachedWindows
+    case noDisplay, encodeFailed, notPermitted, windowGone, windowMoving, offScreen
     var errorDescription: String? {
         switch self {
         case .noDisplay: return "No display found to capture."
         case .windowGone: return "The window is gone."
         case .windowMoving: return "The window kept moving or changing its size, so there is no picture that fits its place. Try again in a moment."
-        case .attachedWindows: return "This window isn't on screen (hidden, minimized or on another Space) and has a sheet or another window attached, or Noteling can't tell whether it has. Its picture could show the wrong area, so none was taken. It works once the window is on screen."
+        case .offScreen: return "This window isn't on screen (hidden, minimized or on another desktop), so no right picture of it could be taken. Bring the window to the front, then try again."
         case .encodeFailed: return "Could not encode the screenshot."
         case .notPermitted: return "Screen Recording permission is not granted. Open System Settings → Privacy & Security → Screen Recording and enable Noteling, then relaunch."
         }
+    }
+
+    /// What to say when a window's picture failed. Off screen, macOS answers -3811 for a window that has something attached
+    /// (a sheet, a full-screen window's title bar; #466); its own text, "audio/video capture failure", helps nobody.
+    static func explain(_ error: Error, onScreen: Bool) -> Error {
+        let e = error as NSError
+        guard !onScreen, e.domain == SCStreamError.errorDomain, e.code == SCStreamError.Code.internalError.rawValue else { return error }
+        return ScreenCaptureError.offScreen
     }
 }
 
@@ -204,11 +212,19 @@ enum ScreenCapture {
             config.sourceRect = cut.sourceRect
             config.ignoreShadowsDisplay = true
         } else {
-            guard AttachedWindows.stayInside(frame, group: AttachedWindows.frames(with: window.windowID)) else { throw ScreenCaptureError.attachedWindows }
+            guard AttachedWindows.stayInside(frame, group: AttachedWindows.frames(with: window.windowID)) else {
+                Log.info("capture: no picture of window \(window.windowID), on screen \(place.onScreen): something attached reaches outside it, or macOS doesn't say what is attached")
+                throw ScreenCaptureError.offScreen
+            }
             filter = SCContentFilter(desktopIndependentWindow: window)
             config.ignoreShadowsSingleWindow = true
         }
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        let image: CGImage
+        do { image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) } catch {
+            let e = error as NSError
+            Log.info("capture: no picture of window \(window.windowID), on screen \(place.onScreen): \(e.domain) \(e.code) \(e.localizedDescription)")
+            throw ScreenCaptureError.explain(error, onScreen: place.onScreen)
+        }
         let ppp = CGFloat(image.width) / frame.width
         let screen = NSScreen.screens.first { $0.frame.intersects(CGRect(origin: CaptureSpace.appKit(CGPoint(x: frame.minX, y: frame.maxY)), size: frame.size)) }
             ?? NSScreen.main ?? NSScreen.screens[0]
