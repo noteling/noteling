@@ -7,7 +7,7 @@ import FamiliarRuntime
 
 /// On a page whose pack briefs it, the brief's own answer shows on the pick at once, and a question about the pick is
 /// one lean turn: no pack tools (the brief ran them), on the pen's model and effort.
-@Suite
+@Suite(.timeLimit(.minutes(2)))
 @MainActor
 struct PenBriefFirstTests {
     private static let glanceJSON = """
@@ -68,7 +68,7 @@ struct PenBriefFirstTests {
         let fixture = try await Fixture()
         defer { fixture.remove() }
         fixture.briefs.prefetch(Fixture.item)
-        await fixture.wait(until: { fixture.briefs.kept(for: Fixture.item) != nil })
+        await Waiting.until { fixture.briefs.kept(for: Fixture.item) != nil }
 
         fixture.assistant.wandPick(Fixture.circle)
 
@@ -80,15 +80,28 @@ struct PenBriefFirstTests {
         #expect(fixture.assistant.transcript.filter { $0.role == .glance }.count == 1)   // not shown twice
     }
 
+    /// A pick stops waiting for its brief after 10 s. On a busy Mac a brief can come later than that and then rightly
+    /// isn't shown, so that try says nothing and another starts, with a new pad. A brief seen in time gets no other try:
+    /// it must join this pick, or the test ends at the suite's time limit.
     @Test
     func aBriefStillRunningJoinsThePickWhenItsIn() async throws {
-        let fixture = try await Fixture(briefDelay: .milliseconds(150))
-        defer { fixture.remove() }
+        var joined = false
+        while !joined, !Task.isCancelled {
+            let fixture = try await Fixture(briefDelay: .milliseconds(150))
+            defer { fixture.remove() }
 
-        fixture.assistant.wandPick(Fixture.circle)
-        #expect(!fixture.assistant.transcript.contains { $0.role == .glance })
-        await fixture.wait(until: { fixture.assistant.transcript.contains { $0.role == .glance } })
-        #expect(fixture.assistant.transcript.contains { $0.role == .glance })
+            fixture.assistant.wandPick(Fixture.circle)
+            #expect(!fixture.assistant.transcript.contains { $0.role == .glance })
+            let picked = Date()
+            var inTime = false
+            await Waiting.until {
+                joined = fixture.assistant.transcript.contains { $0.role == .glance }
+                let waited = Date().timeIntervalSince(picked), kept = fixture.briefs.kept(for: Fixture.item) != nil
+                if kept, waited < 8 { inTime = true }
+                return joined || (kept && !inTime && waited >= 12)
+            }
+        }
+        #expect(joined)
     }
 
     @Test
@@ -96,7 +109,7 @@ struct PenBriefFirstTests {
         let fixture = try await Fixture()
         defer { fixture.remove() }
         fixture.briefs.prefetch(Fixture.item)
-        await fixture.wait(until: { fixture.briefs.kept(for: Fixture.item) != nil })
+        await Waiting.until { fixture.briefs.kept(for: Fixture.item) != nil }
 
         fixture.assistant.wandPick(Fixture.circle)
         let first = try #require(fixture.assistant.transcript.first?.id)
@@ -112,7 +125,7 @@ struct PenBriefFirstTests {
         let fixture = try await Fixture()
         defer { fixture.remove() }
         fixture.briefs.prefetch(Fixture.item)
-        await fixture.wait(until: { fixture.briefs.kept(for: Fixture.item) != nil })
+        await Waiting.until { fixture.briefs.kept(for: Fixture.item) != nil }
 
         fixture.assistant.wandPick(Fixture.circle)
         fixture.assistant.dismissPick()
@@ -224,19 +237,12 @@ struct PenBriefFirstTests {
 
         /// A short pause for tests that check nothing more happens; it ends early once a turn has run and finished.
         func settle(seconds: Double = 0.3) async {
-            await wait(until: { !self.assistant.chatBusy && !self.client.calls.isEmpty }, seconds: seconds)
+            let end = Date().addingTimeInterval(seconds)
+            await Waiting.until { Date() >= end || (!assistant.chatBusy && !client.calls.isEmpty) }
         }
 
         /// Waits until the turn has run and finished.
-        func turnDone() async { await wait(until: { !self.assistant.chatBusy && !self.client.calls.isEmpty }) }
-
-        /// Waits for `condition`. The bound only stops a broken test from hanging: in the full suite the main actor is
-        /// shared by every @MainActor suite, and others' synchronous work holds it for seconds at a time, so a tight
-        /// wall-clock bound fails tests whose work is merely queued behind it.
-        func wait(until condition: () -> Bool, seconds: Double = 30) async {
-            let end = Date().addingTimeInterval(seconds)
-            while Date() < end, !condition() { try? await Task.sleep(for: .milliseconds(20)) }
-        }
+        func turnDone() async { await Waiting.until { !assistant.chatBusy && !client.calls.isEmpty } }
 
         func remove() { try? FileManager.default.removeItem(at: root) }
     }

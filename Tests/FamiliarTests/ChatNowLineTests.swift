@@ -6,7 +6,7 @@ import FamiliarContracts
 
 /// A chat question carries what time it is for the person, as the minister's turns do, so "what's on today" or "when
 /// can I have lunch" have something to go by: typed or picked with the pen, and on the Claude Code connection too.
-@Suite
+@Suite(.timeLimit(.minutes(2)))
 @MainActor
 struct ChatNowLineTests {
     /// 2026-09-21 14:13:20 UTC.
@@ -30,7 +30,7 @@ struct ChatNowLineTests {
 
         assistant.question = "what is on my calendar this afternoon"
         assistant.ask()
-        try await fixture.answered()
+        await fixture.answered()
 
         let text = fixture.client.sentText
         #expect(fixture.client.asked == 1)
@@ -47,7 +47,7 @@ struct ChatNowLineTests {
         assistant.wandPick(WandTarget(screenPoint: .zero, element: nil, windowOwner: nil, windowTitle: "Calendar"))
         assistant.question = "is this today"
         assistant.ask()
-        try await fixture.answered()
+        await fixture.answered()
 
         let text = fixture.client.sentText
         #expect(fixture.client.asked == 1)
@@ -65,7 +65,7 @@ struct ChatNowLineTests {
 
         assistant.question = "what is on my calendar this afternoon"
         assistant.ask()
-        try await fixture.answered()
+        await fixture.answered()
 
         let input = ClaudeCodeClient.inputMessage(messages: fixture.client.sent)
         let message = input["message"] as? [String: Any]
@@ -98,12 +98,7 @@ struct ChatNowLineTests {
         }
 
         /// Waits until the question was sent and its answer landed.
-        func answered() async throws {
-            let end = Date().addingTimeInterval(30)
-            while Date() < end, client.asked == 0 || assistant.chatBusy {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-        }
+        func answered() async { await Waiting.until { client.asked > 0 && !assistant.chatBusy } }
 
         func remove() { try? FileManager.default.removeItem(at: root) }
     }
