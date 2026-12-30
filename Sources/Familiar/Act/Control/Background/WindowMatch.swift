@@ -61,6 +61,23 @@ enum WindowMatch {
         return named.count == 1 && !rivals.contains { $0.title == title } ? .window(named[0].i) : .unclear
     }
 
+    /// A window with a row of tabs, as Accessibility lists it: only the tab in front is a window there, the others are buttons.
+    struct Tabbed {
+        struct Tab { let title: String; let selected: Bool }
+        let frame: CGRect?
+        let tabs: [Tab]
+    }
+
+    /// Whether `window`, which isn't among the app's Accessibility windows, is a tab behind another one (#462): off
+    /// screen, in the place of a window with tabs, and one of its tabs that isn't in front has the same title. Without a
+    /// title (no permission to record the screen) there is no telling.
+    static func isTabBehind(_ window: Listed, in tabbed: [Tabbed]) -> Bool {
+        !window.onScreen && !window.title.isEmpty && tabbed.contains { front in
+            front.frame.map { distance($0, window.bounds) <= near } ?? false
+                && front.tabs.contains { !$0.selected && $0.title == window.title }
+        }
+    }
+
     /// How an element's place in its app is read, so the rule can be tested without an app.
     struct ElementReading<Element> {
         let window: (Element) -> Element?

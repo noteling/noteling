@@ -130,8 +130,12 @@ struct TargetWindow {
         let candidates = wins.map { WindowMatch.Candidate(number: $0.number, frame: $0.frame, title: $0.title) }
         switch WindowMatch.index(of: windowID, bounds: win.bounds, title: win.name, in: candidates, among: listed(win.pid)) {
         case .window(let i): return await build(app: app, axApp: axApp, axWindow: wins[i].element, cgWindowID: windowID)
-        case .none: return .failure(.noWindow(app.localizedName ?? win.owner))
-        case .unclear: return .failure(.refused(sameSizeMessage(app.localizedName ?? win.owner)))
+        case let found:
+            let name = app.localizedName ?? win.owner
+            if WindowMatch.isTabBehind(.init(id: win.id, bounds: win.bounds, title: win.name, onScreen: win.onScreen), in: wins.map { tabbed($0) }) {
+                return .failure(.refused(tabBehindMessage(name, title: win.name)))
+            }
+            return .failure(found == .none ? .noWindow(name) : .refused(sameSizeMessage(name)))
         }
     }
 
@@ -203,6 +207,10 @@ struct TargetWindow {
 
     static func sameSizeMessage(_ app: String) -> String {
         "\(app) has two windows that look the same to me, and I can't tell which one is meant. I haven't clicked or typed anything. Move or resize one of them, then try again."
+    }
+
+    static func tabBehindMessage(_ app: String, title: String) -> String {
+        "“\(title.prefix(60))” in \(app) is a tab behind another one, so I can't work in it. I haven't clicked or typed anything. Bring that tab to the front, then try again."
     }
 
     struct Under {
@@ -674,6 +682,13 @@ struct TargetWindow {
     private static func info(_ window: AXUIElement) -> AXWindowInfo {
         AXWindowInfo(element: window, number: WindowMatch.number(of: window), frame: axFrameCG(window),
                      title: AX.string(window, kAXTitleAttribute) ?? "", minimized: bool(window, kAXMinimizedAttribute) ?? false)
+    }
+
+    /// The row of tabs macOS puts on a window: a tab group right under it, with a button for each tab.
+    private static func tabbed(_ window: AXWindowInfo) -> WindowMatch.Tabbed {
+        let rows = AX.children(window.element).filter { AX.string($0, kAXRoleAttribute) == kAXTabGroupRole }
+        let buttons = rows.flatMap { AX.children($0) }.filter { AX.string($0, kAXRoleAttribute) == kAXRadioButtonRole }
+        return .init(frame: window.frame, tabs: buttons.map { .init(title: AX.string($0, kAXTitleAttribute) ?? "", selected: bool($0, kAXValueAttribute) ?? true) })
     }
 
     /// The sheets on a window, and the sheets on those.
