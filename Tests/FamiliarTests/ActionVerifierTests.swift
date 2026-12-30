@@ -104,8 +104,12 @@ struct ActionVerifierTests {
         for trust in [true, false] {
             // Nothing moved at all → noEffect, whoever the toolkit is.
             #expect(Self.isNoEffect(ActionVerifier.verdict(before: before, after: before, expecting: .anyChange, trustAX: trust)))
-            // No crop on either side and no AX change → still noEffect (the caller softens key presses, not us).
-            #expect(Self.isNoEffect(ActionVerifier.verdict(before: Self.snap(grey: nil), after: Self.snap(grey: nil), expecting: .anyChange, trustAX: trust)))
+            // No picture on one side or both and no AX change → never "nothing changed", which leads to a second press (#463).
+            for (a, b) in [(Self.same, nil), (nil, Self.same), (nil, nil)] as [([UInt8]?, [UInt8]?)] {
+                #expect(ActionVerifier.verdict(before: Self.snap(grey: a), after: Self.snap(grey: b), expecting: .anyChange, trustAX: trust)
+                        == .unverifiable("no accessibility change; no screen crop to compare"))
+            }
+            #expect(Self.isUnverifiable(ActionVerifier.verdict(before: Self.snap(grey: nil), after: Self.snap(grey: nil), expecting: .anyChange, trustAX: trust)))
             // The screen moved → confirmed regardless of AX trust.
             #expect(Self.isConfirmed(ActionVerifier.verdict(before: before, after: Self.snap(value: "a", grey: Self.moved), expecting: .anyChange, trustAX: trust)))
         }
@@ -157,7 +161,7 @@ struct ActionVerifierTests {
             // Value unreadable: the screen decides between a note and a fall-through.
             #expect(Self.isUnverifiable(ActionVerifier.verdict(before: Self.snap(), after: Self.snap(grey: Self.moved), expecting: .valueContains("Ada"), trustAX: trust)))
             #expect(Self.isNoEffect(ActionVerifier.verdict(before: Self.snap(), after: Self.snap(), expecting: .valueContains("Ada"), trustAX: trust)))
-            #expect(Self.isNoEffect(ActionVerifier.verdict(before: Self.snap(grey: nil), after: Self.snap(grey: nil), expecting: .valueContains("Ada"), trustAX: trust)))
+            #expect(Self.isUnverifiable(ActionVerifier.verdict(before: Self.snap(grey: nil), after: Self.snap(grey: nil), expecting: .valueContains("Ada"), trustAX: trust)))
         }
     }
 
@@ -189,6 +193,28 @@ struct ActionVerifierTests {
             // No crop to compare: never a fall-through.
             #expect(Self.isUnverifiable(ActionVerifier.verdict(before: Self.snap(grey: nil), after: Self.snap(grey: nil), expecting: .scrolled, trustAX: trust)))
         }
+    }
+
+    @Test
+    func aMissingPictureIsLookedForAgainAndNeverEndsAsNoEffect() async {
+        let before = Self.snap()
+        func verdict(_ looks: [[UInt8]?]) async -> (Verdict, Int) {
+            var calls = 0
+            let v = await ActionVerifier.verify(before: before, expecting: .anyChange, pollMs: [0, 0, 0]) { calls += 1; return Self.snap(grey: looks[calls - 1]) }
+            return (v, calls)
+        }
+        // A later picture decides.
+        var r = await verdict([nil, Self.moved])
+        #expect(Self.isConfirmed(r.0) && r.1 == 2)
+        r = await verdict([nil, nil, Self.same])
+        #expect(Self.isNoEffect(r.0) && r.1 == 3)
+        // The last look failed: what happened since the one before isn't known.
+        r = await verdict([Self.same, Self.same, nil])
+        #expect(Self.isUnverifiable(r.0) && r.1 == 3)
+        // Accessibility alone still settles it at once.
+        var calls = 0
+        let v = await ActionVerifier.verify(before: before, expecting: .anyChange, pollMs: [0, 0]) { calls += 1; return Self.snap(title: "Sent", grey: nil) }
+        #expect(Self.isConfirmed(v) && calls == 1)
     }
 
     @Test

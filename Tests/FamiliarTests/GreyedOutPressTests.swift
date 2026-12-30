@@ -37,6 +37,17 @@ struct GreyedOutPressTests {
         #expect(f.logged == ["bg: not pressed state=greyed_out"])
     }
 
+    /// #463: the made-up window has no picture. A press that can't be checked isn't one that did nothing: that answer
+    /// offers the mouse, and with it a second press.
+    @Test
+    func aPressWithoutAPictureAfterwardsIsNotCalledIneffective() async {
+        let f = Fixture(Self.next, .active)
+        f.ladder.verifyOverride = nil
+        let said = f.text(await f.ladder.clickElement(id: 1))
+        #expect(f.presses == 1)
+        #expect(said == "OK — pressed “Continue”; no change seen yet (no accessibility change; no screen crop to compare). Screenshot to check.")
+    }
+
     @Test
     func aControlWithoutANameIsStillSaidToBeGreyedOut() async {
         let f = Fixture(E(role: "AXButton"), .greyedOut)

@@ -1203,7 +1203,11 @@ final class ActionLadder {
             axSet(bar, kAXValueAttribute, NSNumber(value: min(1, max(0, current + delta))))
             let verdict = await verify(before: before, element: nil, cropAroundCG: cg, expecting: .anyChange)
             Log.info("bg: rung=ax.scrollbar \(verdict)")
-            if case .noEffect = verdict {} else { return .text("OK") }
+            switch verdict {
+            case .confirmed: return .text("OK")
+            case .unverifiable(let why): return .text("OK — scrolled; not verified (\(why)). Screenshot to check.")
+            case .noEffect: break
+            }
         }
         return Self.needsForeground("this view does not scroll from the background")
     }
