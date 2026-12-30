@@ -561,7 +561,11 @@ final class ComputerController {
         }
     }
 
-    /// #326: the tools that read the target's AX tree (find_on_screen, click_element, do_steps) wait for its app's
+    /// The actions whose checks read the control they are about to hit. In Chrome a click 1.6 s after the warm-up began
+    /// found no control yet and went to the bare point, where nothing asks before a guarded button is pressed.
+    static let needsTheControls: Set<String> = ["left_click", "double_click", "triple_click", "type", "key", "hold_key"]
+
+    /// #326: what reads the target's AX tree (find_on_screen, click_element, do_steps, `needsTheControls`) waits for its app's
     /// warm-up while it is still in flight, up to `warmUpWaitCap`; in the a-runs the first search ran ~50 ms after
     /// the warm-up began and found nothing. Past the cap they go on with whatever tree there is.
     private func awaitWarmUp() async {
@@ -1058,6 +1062,10 @@ final class ComputerController {
         if Task.isCancelled || stopped { return .text("Stopped.", isError: true) }
         if lane == .background, target == nil, !active { return .text("No target window. Call target_window to list the windows and pick one.", isError: true) }
         if !active { begin() }
+        if lane == .background, !grantActive, warmUpInFlight, Self.needsTheControls.contains(name) {
+            beginBackgroundTaskIfNeeded(for: name)
+            await awaitWarmUp()
+        }
         if let notice = takeGrantNotice() { return notice }
         if interrupted { return .text("Stopped.", isError: true) }
         if let told = notice.take(before: name) { return told }
