@@ -11,7 +11,7 @@ struct OffScreenWindowTests {
     static let noWindow = "Finder has no window I can work in."
 
     @Test func offScreenItSaysWhatItMayBeAndWhatToDo() {
-        #expect(Self.why() == "“Doc A” in Finder isn't on the screen. It may be a tab behind another one, or on another desktop. I haven't clicked or typed anything. Bring it to the front, then try again.")
+        #expect(Self.why() == "“Doc A” in Finder isn't on the screen. It may be a tab behind another one, or on another desktop. Bring it to the front, then try again.")
     }
 
     @Test func aLongTitleIsCut() {

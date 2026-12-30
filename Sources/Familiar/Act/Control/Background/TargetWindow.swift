@@ -201,7 +201,7 @@ struct TargetWindow {
     }
 
     static func sameSizeMessage(_ app: String) -> String {
-        "\(app) has two windows that look the same to me, and I can't tell which one is meant. I haven't clicked or typed anything. Move or resize one of them, then try again."
+        "\(app) has two windows that look the same to me, and I can't tell which one is meant. Move or resize one of them, then try again."
     }
 
     /// Why a window picked by its number can't be worked in when Accessibility doesn't show which one it is. Off screen it
@@ -213,7 +213,7 @@ struct TargetWindow {
     }
 
     static func offScreenMessage(_ app: String, title: String) -> String {
-        "“\(title.prefix(60))” in \(app) isn't on the screen. It may be a tab behind another one, or on another desktop. I haven't clicked or typed anything. Bring it to the front, then try again."
+        "“\(title.prefix(60))” in \(app) isn't on the screen. It may be a tab behind another one, or on another desktop. Bring it to the front, then try again."
     }
 
     struct Under {
