@@ -69,13 +69,19 @@ enum WindowMatch {
     }
 
     /// Whether `window`, which isn't among the app's Accessibility windows, is a tab behind another one (#462): off
-    /// screen, in the place of a window with tabs, and one of its tabs that isn't in front has the same title. Without a
-    /// title (no permission to record the screen) there is no telling.
-    static func isTabBehind(_ window: Listed, in tabbed: [Tabbed]) -> Bool {
-        !window.onScreen && !window.title.isEmpty && tabbed.contains { front in
-            front.frame.map { distance($0, window.bounds) <= near } ?? false
-                && front.tabs.contains { !$0.selected && $0.title == window.title }
+    /// screen, as large as a window with tabs, and one of its tabs that isn't in front has the same title. The place says
+    /// nothing: moving the window leaves the tabs behind where they were. A window on another Space is no Accessibility
+    /// window either and can have the same size and title, so there may be no more such windows in `listed` than tabs
+    /// behind with that title; `shown` are the Accessibility windows' numbers. Without a title (no permission to record
+    /// the screen) there is no telling.
+    static func isTabBehind(_ window: Listed, in tabbed: [Tabbed], among listed: [Listed], shown: Set<CGWindowID>) -> Bool {
+        guard !window.onScreen, !window.title.isEmpty else { return false }
+        func behind(_ front: Tabbed) -> Int { front.tabs.filter { !$0.selected && $0.title == window.title }.count }
+        let sameSize = tabbed.contains { front in
+            behind(front) > 0 && front.frame.map { abs($0.width - window.bounds.width) + abs($0.height - window.bounds.height) <= near } ?? false
         }
+        let alike = listed.filter { !$0.onScreen && $0.title == window.title && !shown.contains($0.id) }
+        return sameSize && alike.count <= tabbed.map(behind).reduce(0, +)
     }
 
     /// How the row of tabs macOS puts on a window is read, so it can be tested without an app: a tab group right under the

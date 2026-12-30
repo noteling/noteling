@@ -6,38 +6,63 @@ import Testing
 struct TabBehindTests {
     typealias Tabbed = WindowMatch.Tabbed
     static let full = CGRect(x: 240, y: 355, width: 640, height: 452)
-    static func win(_ title: String = "Doc A", _ frame: CGRect = full, onScreen: Bool = false) -> WindowMatch.Listed {
-        .init(id: 11, bounds: frame, title: title, onScreen: onScreen)
+    static func win(_ title: String = "Doc A", _ frame: CGRect = full, onScreen: Bool = false, id: CGWindowID = 11) -> WindowMatch.Listed {
+        .init(id: id, bounds: frame, title: title, onScreen: onScreen)
+    }
+    /// The app's other windows are `others`; Accessibility shows those in `shown`.
+    static func behind(_ window: WindowMatch.Listed, _ tabbed: [Tabbed], others: [WindowMatch.Listed] = [], shown: Set<CGWindowID> = [12]) -> Bool {
+        WindowMatch.isTabBehind(window, in: tabbed, among: [window, win("Doc B", onScreen: true, id: 12)] + others, shown: shown)
     }
     static func row(_ behind: [String], front: String = "Doc B", _ frame: CGRect? = full) -> Tabbed {
         .init(frame: frame, tabs: behind.map { .init(title: $0, selected: false) } + [.init(title: front, selected: true)])
     }
 
     @Test func aTabThatIsntInFrontIsOne() {
-        #expect(WindowMatch.isTabBehind(Self.win(), in: [Self.row(["Doc A"])]))
-        #expect(WindowMatch.isTabBehind(Self.win(), in: [Self.row(["Doc C"], .zero), Self.row(["Doc C", "Doc A"])]), "the second window's third tab")
-        #expect(WindowMatch.isTabBehind(Self.win("Untitled"), in: [Self.row(["Untitled"], front: "Untitled")]), "two documents with one name")
+        #expect(Self.behind(Self.win(), [Self.row(["Doc A"])]))
+        #expect(Self.behind(Self.win(), [Self.row(["Doc C"], .zero), Self.row(["Doc C", "Doc A"])]), "the second window's third tab")
+        #expect(Self.behind(Self.win("Untitled"), [Self.row(["Untitled"], front: "Untitled")]), "two documents with one name")
     }
 
     @Test func aWindowOnTheScreenIsNone() {
-        #expect(!WindowMatch.isTabBehind(Self.win(onScreen: true), in: [Self.row(["Doc A"])]))
+        #expect(!Self.behind(Self.win(onScreen: true), [Self.row(["Doc A"])]))
     }
 
     @Test func withoutATitleNothingIsSaid() {
-        #expect(!WindowMatch.isTabBehind(Self.win(""), in: [Self.row([""])]))
+        #expect(!Self.behind(Self.win(""), [Self.row([""])]))
     }
 
     @Test func anotherTitleOrTheTabInFrontIsNone() {
-        #expect(!WindowMatch.isTabBehind(Self.win(), in: [Self.row(["Doc C"])]), "a window that closed in the meantime")
-        #expect(!WindowMatch.isTabBehind(Self.win("Doc B"), in: [Self.row(["Doc A"])]), "named like the tab in front only")
-        #expect(!WindowMatch.isTabBehind(Self.win(), in: []))
-        #expect(!WindowMatch.isTabBehind(Self.win(), in: [.init(frame: Self.full, tabs: [])]), "a window without tabs")
+        #expect(!Self.behind(Self.win(), [Self.row(["Doc C"])]), "a window that closed in the meantime")
+        #expect(!Self.behind(Self.win("Doc B"), [Self.row(["Doc A"])]), "named like the tab in front only")
+        #expect(!Self.behind(Self.win(), []))
+        #expect(!Self.behind(Self.win(), [.init(frame: Self.full, tabs: [])]), "a window without tabs")
     }
 
-    @Test func itHasToBeInTheSamePlace() {
-        #expect(WindowMatch.isTabBehind(Self.win("Doc A", Self.full.offsetBy(dx: 8, dy: 0)), in: [Self.row(["Doc A"])]))
-        #expect(!WindowMatch.isTabBehind(Self.win("Doc A", Self.full.offsetBy(dx: 9, dy: 0)), in: [Self.row(["Doc A"])]))
-        #expect(!WindowMatch.isTabBehind(Self.win(), in: [Self.row(["Doc A"], nil)]))
+    /// Measured on macOS 26: after a move the tab behind stays where it was, with the size of the one in front.
+    @Test func theSizeCountsNotThePlace() {
+        let size = { (dw: CGFloat, dh: CGFloat) in CGRect(x: 240, y: 355, width: 640 + dw, height: 452 + dh) }
+        #expect(Self.behind(Self.win("Doc A", Self.full.offsetBy(dx: -40, dy: 400)), [Self.row(["Doc A"])]))
+        #expect(Self.behind(Self.win("Doc A", size(8, 0)), [Self.row(["Doc A"])]))
+        #expect(!Self.behind(Self.win("Doc A", size(9, 0)), [Self.row(["Doc A"])]))
+        #expect(!Self.behind(Self.win("Doc A", size(0, -9)), [Self.row(["Doc A"])]))
+        #expect(!Self.behind(Self.win(), [Self.row(["Doc A"], nil)]))
+        #expect(!Self.behind(Self.win(), [Self.row(["Doc A"], .zero), Self.row(["Doc C"])]), "the size of one window, the tab of another")
+    }
+
+    /// An ordinary window with the size and title of a tab behind: on another Space it isn't an Accessibility window either.
+    @Test func anotherWindowThatLooksLikeTheTabLeavesItOpen() {
+        let away = Self.win(id: 13)
+        #expect(!Self.behind(Self.win(), [Self.row(["Doc A"])], others: [away]), "one tab, two windows it could be")
+        #expect(!Self.behind(away, [Self.row(["Doc A"])], others: [Self.win()]))
+        #expect(!Self.behind(Self.win(), [Self.row(["Doc A"])], others: [Self.win("Doc A", .zero, id: 13)]), "whatever its size")
+        #expect(Self.behind(Self.win(), [Self.row(["Doc A", "Doc A"])], others: [away]), "two tabs with one name")
+        #expect(Self.behind(Self.win(), [Self.row(["Doc A"]), Self.row(["Doc A"], .zero)], others: [away]), "one tab in each of two windows")
+    }
+
+    @Test func aWindowAccessibilityShowsOrTheScreenShowsIsNoRival() {
+        #expect(Self.behind(Self.win(), [Self.row(["Doc A"])], others: [Self.win(id: 13)], shown: [12, 13]), "a minimised window")
+        #expect(Self.behind(Self.win(), [Self.row(["Doc A"])], others: [Self.win(onScreen: true, id: 13)]))
+        #expect(Self.behind(Self.win(), [Self.row(["Doc A"])], others: [Self.win("Doc C", id: 13)]), "another title")
     }
 
     /// A made-up element: role, title, selected, children.
@@ -65,9 +90,11 @@ struct TabBehindTests {
     }
 
     @Test(arguments: [false, true]) func aPickedTabBehindIsNamedElseTheOldMessagesStay(unclear: Bool) {
-        let why = { TargetWindow.notFound(Self.win(), app: "Finder", unclear: unclear, tabbed: $0).errorDescription }
-        #expect(why([Self.row(["Doc A"])]) == TargetWindow.tabBehindMessage("Finder", title: "Doc A"))
-        #expect(why([Self.row(["Doc C"])]) == (unclear ? TargetWindow.sameSizeMessage("Finder") : "Finder has no window I can work in."))
+        let why = { (tabbed: [Tabbed], others: [WindowMatch.Listed]) in TargetWindow.notFound(Self.win(), app: "Finder", unclear: unclear, tabbed: tabbed, among: [Self.win()] + others, shown: []).errorDescription }
+        #expect(why([Self.row(["Doc A"])], []) == TargetWindow.tabBehindMessage("Finder", title: "Doc A"))
+        let old = unclear ? TargetWindow.sameSizeMessage("Finder") : "Finder has no window I can work in."
+        #expect(why([Self.row(["Doc C"])], []) == old)
+        #expect(why([Self.row(["Doc A"])], [Self.win(id: 13)]) == old)
     }
 
     @Test func theMessageNamesTheTabAndWhatToDo() {

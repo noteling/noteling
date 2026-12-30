@@ -128,11 +128,13 @@ struct TargetWindow {
         var wins = axWindows(of: axApp)
         if !wins.contains(where: { $0.number == windowID }) { wins += wins.flatMap { sheets(on: $0.element) } }
         let candidates = wins.map { WindowMatch.Candidate(number: $0.number, frame: $0.frame, title: $0.title) }
-        switch WindowMatch.index(of: windowID, bounds: win.bounds, title: win.name, in: candidates, among: listed(win.pid)) {
+        let listed = listed(win.pid)
+        switch WindowMatch.index(of: windowID, bounds: win.bounds, title: win.name, in: candidates, among: listed) {
         case .window(let i): return await build(app: app, axApp: axApp, axWindow: wins[i].element, cgWindowID: windowID)
         case let found:
             return .failure(notFound(.init(id: win.id, bounds: win.bounds, title: win.name, onScreen: win.onScreen), app: app.localizedName ?? win.owner,
-                                     unclear: found == .unclear, tabbed: wins.map { .init(frame: $0.frame, tabs: tabReading.tabs(on: $0.element)) }))
+                                     unclear: found == .unclear, tabbed: wins.map { .init(frame: $0.frame, tabs: tabReading.tabs(on: $0.element)) },
+                                     among: listed, shown: Set(wins.compactMap(\.number))))
         }
     }
 
@@ -207,8 +209,9 @@ struct TargetWindow {
     }
 
     /// Why a window picked by its number can't be worked in when Accessibility doesn't show which one it is.
-    static func notFound(_ window: WindowMatch.Listed, app: String, unclear: Bool, tabbed: [WindowMatch.Tabbed]) -> TargetError {
-        if WindowMatch.isTabBehind(window, in: tabbed) { return .refused(tabBehindMessage(app, title: window.title)) }
+    static func notFound(_ window: WindowMatch.Listed, app: String, unclear: Bool, tabbed: [WindowMatch.Tabbed],
+                         among listed: [WindowMatch.Listed], shown: Set<CGWindowID>) -> TargetError {
+        if WindowMatch.isTabBehind(window, in: tabbed, among: listed, shown: shown) { return .refused(tabBehindMessage(app, title: window.title)) }
         return unclear ? .refused(sameSizeMessage(app)) : .noWindow(app)
     }
 
