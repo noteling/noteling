@@ -45,7 +45,7 @@ struct GreyedOutPressTests {
         f.ladder.verifyOverride = nil
         let said = f.text(await f.ladder.clickElement(id: 1))
         #expect(f.presses == 1)
-        #expect(said == "OK — pressed “Continue”; no change seen yet (no accessibility change; no screen crop to compare). Screenshot to check.")
+        #expect(said == "OK — pressed “Continue”; no change seen yet (no accessibility change; no picture to compare, so look before trying again). Screenshot to check.")
     }
 
     @Test
@@ -440,6 +440,76 @@ struct GreyedOutPressTests {
         let f = Fixture(Self.next)
         f.under([Self.text])
         #expect(f.text(await f.click()).hasPrefix("needs_foreground: nothing pressable"))
+    }
+
+    // MARK: a press that can't be checked (#463)
+
+    private static let grey = [UInt8](repeating: 100, count: 192), other = [UInt8](repeating: 200, count: 192)
+    private static let unchecked = "no change seen yet (no accessibility change; no picture to compare, so look before trying again). Screenshot to check."
+
+    /// A click at a point with precise clicks on. `looks`: the picture before the press, then at 80, 200 and 400 ms;
+    /// a click at the point itself reads on from there.
+    private func clicked(pressable: Bool = true, _ looks: [[UInt8]?]) async -> (said: String, presses: Int, pointClicks: Int) {
+        let f = Fixture(Self.next)
+        f.under([Node(role: "AXButton", name: "Continue", pressable: pressable)])
+        var left = looks, pointClicks = 0
+        f.ladder.preciseClicks = true
+        f.ladder.verifyOverride = nil
+        f.ladder.capturePressState = nil
+        f.ladder.postPointClick = { _ in pointClicks += 1 }
+        f.ladder.takeSnapshot = {
+            guard !left.isEmpty else { Issue.record("one look too many"); return AXSnapshot() }
+            return AXSnapshot(cropGrey: left.removeFirst())
+        }
+        let said = f.text(await f.click())
+        #expect(left.isEmpty)
+        return (said, f.presses, pointClicks)
+    }
+
+    @Test
+    func aPressWithoutAPictureIsNotFollowedByAClick() async {
+        for looks in [[Self.grey, nil, nil, nil], [nil, Self.grey, Self.grey, Self.grey], [Self.grey, Self.grey, Self.grey, nil]] {
+            let r = await clicked(looks)
+            #expect(r.presses == 1 && r.pointClicks == 0)
+            #expect(r.said == "OK — pressed “Continue”; \(Self.unchecked)")
+        }
+    }
+
+    @Test
+    func aLaterPictureStillConfirmsThePress() async {
+        let r = await clicked([Self.grey, nil, Self.other])
+        #expect(r.presses == 1 && r.pointClicks == 0)
+        #expect(r.said == "OK — pressed “Continue”")
+    }
+
+    /// Seen to have done nothing: the click at the point follows, as before.
+    @Test
+    func aPressThatChangedNothingIsFollowedByAClick() async {
+        let r = await clicked([Self.grey, Self.grey, nil, Self.grey, Self.grey, Self.other])
+        #expect(r.presses == 1 && r.pointClicks == 1)
+        #expect(r.said == "OK")
+    }
+
+    /// Calling it ineffective would offer the mouse, and with it a second click.
+    @Test
+    func aClickAtAPointWithoutAPictureIsNotCalledIneffective() async {
+        let r = await clicked(pressable: false, [Self.grey, nil, nil, nil])
+        #expect(r.presses == 0 && r.pointClicks == 1)
+        #expect(r.said == "OK — clicked; \(Self.unchecked)")
+    }
+
+    /// Writing the field through Accessibility next would put the text there twice.
+    @Test
+    func textThatCannotBeCheckedIsNotTypedAgain() async {
+        let f = Fixture(E(role: "AXTextField", title: "Name"))
+        var typed: [String] = []
+        f.ladder.verifyOverride = nil
+        f.ladder.captureTypingState = nil
+        f.ladder.takeSnapshot = { AXSnapshot() }
+        f.ladder.postTypedText = { _, text, _ in typed.append(text) }
+        let said = f.text(await f.ladder.run("type", ["text": "Ada"]))
+        #expect(typed == ["Ada"])
+        #expect(said == "OK — typed; not verified (value unreadable; no picture to compare, so look before trying again). Screenshot to check.")
     }
 
     // MARK: fixture

@@ -64,7 +64,7 @@ enum ActionVerifier {
     }
 
     /// A missing picture is never "nothing changed": that would send the ladder on to press a second time (#463).
-    private static let noPicture = "no screen crop to compare"
+    private static let noPicture = "no picture to compare, so look before trying again"
 
     /// Decide from two snapshots. `trustAX` is false for toolkits whose AX echo lags or lies (Electron): there an
     /// AX-only change is reported as `.unverifiable` unless the screen crop moved too. This reports facts only; a key
@@ -172,7 +172,7 @@ enum ActionVerifier {
             let now = await after()
             last = verdict(before: before, after: now, expecting: expecting, trustAX: trustAX)
             if case .noEffect = last { continue }
-            if case .unverifiable = last, screenChanged(before, now) == nil { continue }   // the next picture may come out
+            if case .unverifiable(let why) = last, why.hasSuffix(noPicture) { continue }   // the next picture may come out
             return last
         }
         return last

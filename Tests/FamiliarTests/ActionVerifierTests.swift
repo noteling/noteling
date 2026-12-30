@@ -107,7 +107,7 @@ struct ActionVerifierTests {
             // No picture on one side or both and no AX change → never "nothing changed", which leads to a second press (#463).
             for (a, b) in [(Self.same, nil), (nil, Self.same), (nil, nil)] as [([UInt8]?, [UInt8]?)] {
                 #expect(ActionVerifier.verdict(before: Self.snap(grey: a), after: Self.snap(grey: b), expecting: .anyChange, trustAX: trust)
-                        == .unverifiable("no accessibility change; no screen crop to compare"))
+                        == .unverifiable("no accessibility change; no picture to compare, so look before trying again"))
             }
             #expect(Self.isUnverifiable(ActionVerifier.verdict(before: Self.snap(grey: nil), after: Self.snap(grey: nil), expecting: .anyChange, trustAX: trust)))
             // The screen moved → confirmed regardless of AX trust.
@@ -215,6 +215,10 @@ struct ActionVerifierTests {
         var calls = 0
         let v = await ActionVerifier.verify(before: before, expecting: .anyChange, pollMs: [0, 0]) { calls += 1; return Self.snap(title: "Sent", grey: nil) }
         #expect(Self.isConfirmed(v) && calls == 1)
+        // Also where its answer isn't trusted: no more looks than before.
+        calls = 0
+        let w = await ActionVerifier.verify(before: before, expecting: .anyChange, pollMs: [0, 0], trustAX: false) { calls += 1; return Self.snap(title: "Sent", grey: nil) }
+        #expect(Self.isUnverifiable(w) && calls == 1)
     }
 
     @Test

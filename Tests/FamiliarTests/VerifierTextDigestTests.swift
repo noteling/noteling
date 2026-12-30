@@ -10,7 +10,7 @@ import Testing
         let after = AXSnapshot(textDigest: ActionVerifier.digest(["Count me", "Clicked 2 time(s)"]))
         #expect(ActionVerifier.verdict(before: before, after: after, expecting: .anyChange) == .confirmed("the window's text changed"))
         #expect(ActionVerifier.verdict(before: before, after: before, expecting: .anyChange)
-                == .unverifiable("no accessibility change; no screen crop to compare"))
+                == .unverifiable("no accessibility change; no picture to compare, so look before trying again"))
     }
 
     @Test func anUnreliableToolkitNeedsTheScreenToCorroborateTheText() {

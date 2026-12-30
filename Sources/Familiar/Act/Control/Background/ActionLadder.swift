@@ -116,6 +116,9 @@ final class ActionLadder {
     // one look at the end of a batch.
     var verifyOverride: ((ActionVerifier.Expectation) async -> Verdict)?
     var clearOverride: (() async -> Bool)?
+    /// Tests script what each look before and after an action reads, and stand in for the click at a point (#463).
+    var takeSnapshot: (() -> AXSnapshot)?
+    var postPointClick: ((CGPoint) -> Void)?
     /// Tests plant find_on_screen matches (query, limit) -> element and the result text after its #id; the walk itself
     /// needs a live Accessibility tree. Ids are given by find as for the walk's matches.
     var matchOverride: ((String, Int) -> [(AXUIElement, String)])?
@@ -555,13 +558,17 @@ final class ActionLadder {
     /// by the time a click is wanted the person has usually moved on.
     private func coordinateClick(at cg: CGPoint, count: Int, flags: CGEventFlags) async -> ToolResult? {
         guard preciseClicks, !target.sharedWithHuman else { return nil }
-        if SkyLightClick.shared.state == .untested { _ = await SkyLightClick.shared.prepare(flagOn: true) }
-        guard SkyLightClick.shared.state == .ready else { return nil }
+        if postPointClick == nil {
+            if SkyLightClick.shared.state == .untested { _ = await SkyLightClick.shared.prepare(flagOn: true) }
+            guard SkyLightClick.shared.state == .ready else { return nil }
+        }
         guard await clear() else { return busyResult }
         let before = await snapshot(element: nil, cropAroundCG: cg)
         if sheetClosed { return Self.sheetClosedFirst }
         lastSent = Date()
-        let ok = await SkyLightClick.shared.click(target: target, globalCG: cg, local: space.local(fromCG: cg), button: .left, count: count, flags: flags)
+        let ok: Bool
+        if let postPointClick { postPointClick(cg); ok = true }
+        else { ok = await SkyLightClick.shared.click(target: target, globalCG: cg, local: space.local(fromCG: cg), button: .left, count: count, flags: flags) }
         ghost?.pulse(count: count)
         peek?.pulse += count
         let v = await verify(before: before, element: nil, cropAroundCG: cg, expecting: .anyChange, counts: true)
@@ -1498,7 +1505,8 @@ final class ActionLadder {
     }
 
     private func snapshot(element: AXUIElement?, cropAroundCG: CGPoint?) async -> AXSnapshot {
-        await ActionVerifier.snapshot(target: target, element: element, cropAroundCG: cropAroundCG)
+        if let takeSnapshot { return takeSnapshot() }
+        return await ActionVerifier.snapshot(target: target, element: element, cropAroundCG: cropAroundCG)
     }
 
     /// `counts`: a confirmed change here is a step that got somewhere, which a report after a refusal needs (#428).
@@ -1514,8 +1522,10 @@ final class ActionLadder {
         let t = target
         // Electron echoes AX writes without applying them, and a Chromium window with no web tree has nothing to read: pixels only.
         let trustAX = t.toolkit != .electron && !t.axDegraded
+        let scripted = takeSnapshot
         return await ActionVerifier.verify(before: before, expecting: expecting, pollMs: [80, 200, 400], trustAX: trustAX) {
-            await ActionVerifier.snapshot(target: t, element: element, cropAroundCG: cropAroundCG)
+            if let scripted { return scripted() }
+            return await ActionVerifier.snapshot(target: t, element: element, cropAroundCG: cropAroundCG)
         }
     }
 
