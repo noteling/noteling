@@ -24,6 +24,8 @@ struct EarlyClickTests {
         var typed: [Bool] = []        // and for each look at where typing goes
         var onWait: (() -> Void)?
         var onClear: (() -> Void)?
+        var onSnapshot: (() -> Void)?
+        var scrolls = 0
         var refused: [String] = []
         var pressable = true          // the control under the point; without one the point can't be read as anything
         var label: IrreversibleGuard.ElementInfo?   // what lies on the control, under the pointer
@@ -58,7 +60,8 @@ struct EarlyClickTests {
             ladder.approvalBindingOverride = { _ in true }
             ladder.requestApproval = { [unowned self] in asked.append($0); return answer }
             ladder.capturePressState = { _ in AXSnapshot() }
-            ladder.takeSnapshot = { AXSnapshot() }
+            ladder.takeSnapshot = { [unowned self] in onSnapshot?(); return AXSnapshot() }
+            ladder.postScroll = { [unowned self] _ in scrolls += 1 }
             ladder.captureTypingState = { _ in AXSnapshot() }
             ladder.makeMainForTyping = { _ in true }
             ladder.readTypingFocus = { [unowned self] in
@@ -212,6 +215,24 @@ struct EarlyClickTests {
         page.onClear = { page.ready = true }
         #expect(await page.click() == Self.asked)
         #expect(page.pointClicks.isEmpty)
+    }
+
+    /// The person may press Stop while the click waits for them to pause, or while the picture before it is taken.
+    @Test(arguments: blind.map(\.0) + ["scroll"], [true, false])
+    func aStopJustBeforeItIsSentSendsNothing(name: String, whileWaiting: Bool) async {
+        let page = Page("Next")
+        page.ready = true
+        let stop = { page.control.stop(reason: "you asked") }
+        if whileWaiting { page.onClear = stop } else { page.onSnapshot = stop }
+        let result = await page.perform(name, holding: name == "left_click" ? "cmd" : nil)
+        #expect(page.pointClicks.isEmpty && page.presses == 0 && page.scrolls == 0)
+        #expect(result.content as? String == "Stopped." && result.isError)
+    }
+
+    @Test func withoutAStopItScrolls() async {
+        let page = Page("Next")
+        _ = await page.perform("scroll")
+        #expect(page.scrolls == 1)
     }
 
     /// A web button often has its name only on the text inside it.

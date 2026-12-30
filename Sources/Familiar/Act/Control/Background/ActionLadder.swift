@@ -116,9 +116,10 @@ final class ActionLadder {
     // one look at the end of a batch.
     var verifyOverride: ((ActionVerifier.Expectation) async -> Verdict)?
     var clearOverride: (() async -> Bool)?
-    /// Tests script what each look before and after an action reads, and stand in for the click at a point (#463).
+    /// Tests script what each look before and after an action reads, and stand in for a click (#463) or scroll at a point.
     var takeSnapshot: (() -> AXSnapshot)?
     var postPointClick: ((CGPoint) -> Void)?
+    var postScroll: ((CGPoint) -> Void)?
     /// Tests plant find_on_screen matches (query, limit) -> element and the result text after its #id; the walk itself
     /// needs a live Accessibility tree. Ids are given by find as for the walk's matches.
     var matchOverride: ((String, Int) -> [(AXUIElement, String)])?
@@ -564,6 +565,8 @@ final class ActionLadder {
         }
         guard await clear() else { return busyResult }
         let before = await snapshot(element: nil, cropAroundCG: cg)
+        // Waiting for the person to pause can take half a minute, and they may press Stop in it.
+        if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
         if sheetClosed { return Self.sheetClosedFirst }
         if let refused = pointRefusal(at: cg) { return refused }
         lastSent = Date()
@@ -1228,8 +1231,10 @@ final class ActionLadder {
         if !target.sharedWithHuman {
             guard await clear() else { return busyResult }
             let before = await snapshot(element: nil, cropAroundCG: cg)
+            if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
             if sheetClosed { return Self.sheetClosedFirst }
-            PidEvents.scroll(pid: target.pid, windowID: target.cgWindowID, globalCG: cg, local: space.local(fromCG: cg), vertical: v, horizontal: h, flags: flags)
+            if let postScroll { postScroll(cg) }
+            else { PidEvents.scroll(pid: target.pid, windowID: target.cgWindowID, globalCG: cg, local: space.local(fromCG: cg), vertical: v, horizontal: h, flags: flags) }
             let verdict = await verify(before: before, element: nil, cropAroundCG: cg, expecting: .anyChange)
             Log.info("bg: rung=pid.scroll \(verdict)")
             switch verdict {
