@@ -110,7 +110,8 @@ enum AttachedWindows {
     }
 
     /// The single-window filter draws the whole group, scaled into the picture. That is a picture of `frame` only when
-    /// nothing of the group lies outside it. A sheet's group holds its parent, so a sheet normally fails this.
+    /// nothing of the group lies outside it. While its app is hidden macOS lists a sheet and its parent
+    /// each alone, and draws them so (measured on 26.6); otherwise a sheet's group holds its parent, and the sheet fails this.
     static func stayInside(_ frame: CGRect, group: [CGRect]?) -> Bool {
         guard let group, !group.isEmpty else { return false }
         return group.allSatisfy(frame.contains)
