@@ -50,6 +50,19 @@ struct HeadlessEnsureActLockTests {
         return true
     }
 
+    /// Another descriptor for the open file that holds the act lock, as a process being started has for a moment (#408).
+    /// Nil when this process doesn't have the lock file open.
+    static func copyOfOpenLock(_ file: URL) -> Int32? {
+        var want = stat(), have = stat()
+        guard stat(file.path, &want) == 0 else { return nil }
+        for fd in 0..<min(getdtablesize(), 10_240)
+        where fstat(fd, &have) == 0 && have.st_dev == want.st_dev && have.st_ino == want.st_ino {
+            let copy = fcntl(fd, F_DUPFD_CLOEXEC, 0)
+            return copy >= 0 ? copy : nil
+        }
+        return nil
+    }
+
     static func recoverable() -> T.World {
         let world = T.World()
         _ = R.baseline(world)
@@ -136,5 +149,26 @@ struct HeadlessEnsureActLockTests {
         let file = Self.lockFile(world)
         _ = T.run(world, ["--ensure", "recover", "--profile", "zoom", "--json", "--token", "zz"])
         #expect(Self.free(file))
+    }
+
+    /// #408: the lock ends with the call, even while a copy of its open file is still around. `reacts` false is a call
+    /// that runs into its deadline.
+    @Test(arguments: [true, false])
+    func aCopyOfTheOpenLockFileDoesNotKeepTheLock(reacts: Bool) throws {
+        let (world, b) = T.joined(muted: false)
+        let file = Self.lockFile(world)
+        if reacts { T.mutes(world) }
+        var copy: Int32?
+        world.onAlive = { if copy == nil { copy = Self.copyOfOpenLock(file) } }
+        let first = T.run(world, T.args("muted", baseline: b))
+        world.onAlive = nil
+        let held = try #require(copy, "The call never had the lock file open")
+        defer { close(held) }
+        #expect(first.0 == (reacts ? 0 : HeadlessEnsure.Exit.unknownOutcome.rawValue) && world.pressed == ["Mute audio"])
+        #expect(Self.free(file))
+        T.mutes(world)
+        let next = T.run(world, T.args(reacts ? "unmuted" : "muted", baseline: b, key: String(repeating: "3e", count: 32)))
+        #expect(next.0 == 0 && next.1.reason != "ensure_busy")
+        #expect(world.pressed == ["Mute audio", reacts ? "Unmute audio" : "Mute audio"])
     }
 }

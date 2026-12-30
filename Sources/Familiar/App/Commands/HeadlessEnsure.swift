@@ -75,7 +75,7 @@ enum HeadlessEnsure {
         // Single flight (Quill event-fec43d4c): a call that may act holds the act lock from before its first look until
         // it returns, readback included. A held lock refuses at once: no wait, no look, no press, no binding change.
         var actLock: Int32 = -1
-        defer { if actLock >= 0 { close(actLock) } }
+        defer { if actLock >= 0 { EnsureActLock.release(actLock) } }
         if acts(ask) && !hands.actLockHeld {
             switch EnsureActLock.take(EnsureActLock.file(for: hands.store)) {
             case .held(let fd): actLock = fd
