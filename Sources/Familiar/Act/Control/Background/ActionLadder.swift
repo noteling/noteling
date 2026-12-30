@@ -565,6 +565,7 @@ final class ActionLadder {
         guard await clear() else { return busyResult }
         let before = await snapshot(element: nil, cropAroundCG: cg)
         if sheetClosed { return Self.sheetClosedFirst }
+        if let refused = pointRefusal(at: cg) { return refused }
         lastSent = Date()
         let ok: Bool
         if let postPointClick { postPointClick(cg); ok = true }
@@ -578,6 +579,29 @@ final class ActionLadder {
         case .unverifiable(let why): return .text("OK — clicked; no change seen yet (\(why)). Screenshot to check.")
         case .noEffect: return nil
         }
+    }
+
+    /// Why a click at this point isn't sent, by the mouse loan's rules; nil when it may be. Read right before the click: a
+    /// double click or one with a modifier key never looked for a control, and one can have come up since a single click
+    /// did. A point that can't be read takes the click: a page drawn on a canvas and an app without controls have nothing to read.
+    private func pointRefusal(at cg: CGPoint) -> ToolResult? {
+        let reading = pointReading ?? target.pointReading
+        guard let hit = reading.hit(cg), let el = TargetWindow.controlToPress(from: hit, reading: reading) else { return nil }
+        let info = readPressInfo?(el) ?? axInfo(el)
+        let hitInfo = CFEqual(el, hit) ? nil : readPressInfo?(hit) ?? axInfo(hit)
+        let inner = hitInfo.flatMap { ["AXStaticText", "AXImage"].contains($0.role ?? "") ? $0 : nil }
+        let at = IrreversibleGuard.PointPress.control(info, inSheet: isInSheet(el), inner: inner)
+        func why(asking: Bool) -> String? {
+            IrreversibleGuard.foregroundClickRefusal(at, asksFirst: asking, declared: declaredIrreversible, warningNoteLabels: warningNoteLabels)
+        }
+        if let never = why(asking: false) {
+            logBatch("bg: not clicked at the point check=forbidden")
+            return refuse(TaskHandback.refusal(forbidden: never), "Not done: \(never). Noteling never does that in the background.")
+        }
+        guard asksFirst, let guarded = why(asking: true) else { return nil }
+        logBatch("bg: not clicked at the point check=needs_approval")
+        // Not an error: that would end every later click, and the press it points to can still be asked about.
+        return .text("Not clicked: \(guarded). Call find_on_screen and press it with click_element, so the user can be asked.")
     }
 
     /// Rung A press with the irreversible guard and verification. `then` supplies the fall-through result (nil = try the next rung).
