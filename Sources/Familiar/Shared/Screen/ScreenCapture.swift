@@ -152,7 +152,9 @@ enum ScreenCapture {
 
     /// Where the window server has this window right now, and whether it is on screen (a covered window is). Nil when it is gone.
     static func placement(of id: CGWindowID) -> (frame: CGRect, onScreen: Bool)? {
-        guard let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]])?.first,
+        // Not CGWindowListCopyWindowInfo(.optionIncludingWindow): that one says nothing about a window that isn't on screen.
+        var number = UnsafeRawPointer(bitPattern: UInt(id))
+        guard let ids = CFArrayCreate(nil, &number, 1, nil), let info = (CGWindowListCreateDescriptionFromArray(ids) as? [[String: Any]])?.first,
               let bounds = info[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
         return (frame, info[kCGWindowIsOnscreen as String] as? Bool ?? false)
     }
