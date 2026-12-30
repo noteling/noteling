@@ -71,16 +71,60 @@ struct FocusOnlyPressTests {
         #expect(await Self.verify([early, Self.focused()]).0 != Self.unclear)
     }
 
-    @Test func withoutBothPicturesItStaysAsBefore() async {
-        for drop: (inout AXSnapshot) -> Void in [{ $0.cropGrey = nil }, { $0.windowGrey = nil }] {
+    private static let blind: @Sendable (inout AXSnapshot) -> Void = { $0.cropGrey = nil; $0.windowGrey = nil }
+    private static let drops: [@Sendable (inout AXSnapshot) -> Void] = [{ $0.cropGrey = nil }, { $0.windowGrey = nil }, blind]
+    private static let unseen = Verdict.unverifiable("only the focus moved; there was no picture to check for anything else")
+
+    /// Before or after the press, one picture or both (#468): what is missing can't show that nothing else happened.
+    @Test func focusAloneWithoutAPictureCouldNotBeChecked() async {
+        for drop in Self.drops {
             var before = Self.quiet
             drop(&before)
             for (b, a) in [(before, Self.focused()), (Self.quiet, Self.focused(drop)), (before, Self.focused(drop))] {
                 let (v, looks) = await Self.verify([a], from: b)
-                #expect(looks == 1)
-                guard case .confirmed = v else { Issue.record("\(v)"); return }
+                #expect(v == Self.unseen && looks == 3)
             }
         }
+    }
+
+    @Test func aPictureOrAChangeThatComesLaterStillDecides() async {
+        for drop in Self.drops {
+            let first = Self.focused(drop)
+            // The picture came out at the last look, and shows the same as before the press.
+            let seen = await Self.verify([first, first, Self.focused()])
+            #expect(seen.0 == Self.unclear && seen.1 == 3)
+            // A change the snapshot reads without a picture.
+            let text = await Self.verify([first, Self.focused { drop(&$0); $0.textDigest = 2 }])
+            #expect(text.1 == 2)
+            if case .confirmed = text.0 {} else { Issue.record("\(text.0)") }
+            // A picture that moved.
+            let moved = await Self.verify([first, Self.focused { $0.windowGrey = [UInt8](repeating: 200, count: 2560) }])
+            #expect(moved.1 == 2)
+            if case .confirmed = moved.0 {} else { Issue.record("\(moved.0)") }
+        }
+    }
+
+    /// The one picture there is moved: that is something the page did, as before.
+    @Test func theOtherPictureCanStillShowAChange() async {
+        for change: (inout AXSnapshot) -> Void in [{ $0.cropGrey = nil; $0.windowGrey![7] -= 5 }, { $0.windowGrey = nil; $0.cropGrey![7] += 5 }] {
+            let (v, looks) = await Self.verify([Self.focused(change)])
+            #expect(looks == 1)
+            if case .confirmed = v {} else { Issue.record("\(v)") }
+        }
+    }
+
+    @Test func focusThatWentAwayAgainWithoutAPictureCouldNotBeChecked() async {
+        for drop in Self.drops {
+            var gone = Self.quiet
+            drop(&gone)
+            #expect(await Self.verify([Self.focused(drop), gone]).0 == Self.unseen)
+        }
+    }
+
+    @Test func nobodyElseGetsThatEither() async {
+        let (v, looks) = await Self.verify([Self.focused(Self.blind)], unclear: false)
+        #expect(looks == 1)
+        if case .confirmed = v {} else { Issue.record("\(v)") }
     }
 
     @Test func focusThatWentAwayAgainStaysAsBefore() async {
@@ -163,6 +207,37 @@ struct FocusOnlyPressTests {
         let f = Fixture(after: blind)
         #expect(f.text(await f.click()) == "OK — pressed “Next”; no change seen yet (no accessibility change; no picture to compare, so look before trying again). Screenshot to check.")
         #expect(f.presses == 1 && f.pointClicks == 0 && f.confirmed == 0)
+    }
+
+    /// The focus came but no picture did (#468): it says so, a batch stops, and nothing is clicked a second time.
+    @Test(arguments: ["AXButton", "AXRow"])
+    func focusWithoutAPictureIsNotCalledDone(_ role: String) async {
+        let says = "Pressed “Next” and the focus moved to it, but there was no picture to check for anything else. Take a screenshot before pressing it again."
+        let f = Fixture(after: Self.focused(Self.blind))
+        f.info = .init(role: role, title: "Next")
+        let r = await f.click()
+        #expect(f.text(r) == says && !r.isError)
+        #expect(f.text(await f.ladder.clickElement(id: 1)) == says)
+        #expect(f.presses == 2 && f.pointClicks == 0 && f.confirmed == 0)
+        let batch = f.text(await f.ladder.doSteps([["press": 1], ["press": 1]]))
+        #expect(f.presses == 3)
+        #expect(batch.hasPrefix("1. stopped: not verified (only the focus moved; there was no picture to check for anything else); look before going on\n2. not run"))
+    }
+
+    @Test func aTextFieldOrAnotherAppWithoutAPictureStaysAsBefore() async {
+        let field = Fixture(after: Self.focused(Self.blind))
+        field.info = .init(role: "AXTextField", title: "Name")
+        #expect(field.text(await field.ladder.doSteps([["press": 1], ["press": 1]])).hasPrefix("1. done (press #1)\n2. done (press #1)"))
+        let safari = Fixture(after: Self.focused(Self.blind), .webKit)
+        #expect(safari.text(await safari.ladder.clickElement(id: 1)) == "OK — pressed “Next”")
+    }
+
+    @Test func aGuardedPressWithoutAPictureKeepsItsOwnText() async {
+        let f = Fixture(after: Self.focused(Self.blind))
+        f.info.title = "Place order"
+        let text = f.text(await f.ladder.clickElement(id: 1))
+        #expect(f.presses == 1 && f.confirmed == 0)
+        #expect(text.contains("not fully verified (only the focus moved; there was no picture") && text.contains("do not press again"))
     }
 
     @Test func clickElementSaysTheSame() async {

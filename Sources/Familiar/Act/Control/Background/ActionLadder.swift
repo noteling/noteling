@@ -640,6 +640,8 @@ final class ActionLadder {
         case .confirmed: return .text("OK — pressed “\(info.label)”")
         case .unverifiable(ActionVerifier.onlyFocusMoved):
             return .text("Only the focus moved to \(Self.quoted(info.label)); I saw nothing else change. Take a screenshot before pressing it again.")
+        case .unverifiable(ActionVerifier.onlyFocusNoPicture):
+            return .text("Pressed \(Self.quoted(info.label)) and the focus moved to it, but there was no picture to check for anything else. Take a screenshot before pressing it again.")
         case .unverifiable(let why): return .text("OK — pressed “\(info.label)”; no change seen yet (\(why)). Screenshot to check.")
         case .noEffect:
             // The press already reaches such a page as a full click, so a second click at the point could submit twice.
