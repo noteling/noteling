@@ -10,16 +10,27 @@ import Testing
 struct NumberFieldTests {
     // MARK: which control it is
 
+    /// The control is 1, an editable area around it 2.
+    private func isField(_ role: String? = "AXIncrementor", page: Bool = true, editable: Int?) -> Bool {
+        NumberField.isWebField(1, role: role, editable: { _ in editable }, inPage: { page })
+    }
+
     @Test
-    func onlyAnIncrementorOnAPageWithATextSelectionIsAWebNumberField() {
-        func isField(_ role: String?, page: Bool, selection: Bool) -> Bool {
-            NumberField.isWebField(role: role, inPage: { page }, hasTextSelection: { selection })
-        }
-        #expect(isField("AXIncrementor", page: true, selection: true))
-        #expect(!isField("AXIncrementor", page: false, selection: true))    // a Mac stepper
-        #expect(!isField("AXIncrementor", page: true, selection: false))    // a page's own control
-        #expect(!isField("AXSlider", page: true, selection: true))
-        #expect(!isField(nil, page: true, selection: true))
+    func onlyAnIncrementorOnAPageThatIsItselfEditableIsAWebNumberField() {
+        #expect(isField(editable: 1))
+        #expect(!isField(page: false, editable: 1))
+        #expect(!isField("AXSlider", editable: 1))
+        #expect(!isField(nil, editable: 1))
+    }
+
+    @Test
+    func aDatePartOrAPagesOwnControlIsNotAField() {
+        #expect(!isField(editable: nil))
+    }
+
+    @Test
+    func aPagesOwnControlInsideAnEditableAreaIsNotAField() {
+        #expect(!isField(editable: 2))
     }
 
     @Test

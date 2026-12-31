@@ -7,16 +7,16 @@ enum NumberField {
     static let role = "AXIncrementor"
     private static let parentLimit = 128
 
-    /// What tells a web number field from the others: it is on a web page and it has a text selection, as only something
-    /// that takes typed text does.
-    static func isWebField(role: String?, inPage: () -> Bool, hasTextSelection: () -> Bool) -> Bool {
-        role == Self.role && hasTextSelection() && inPage()
+    /// What tells a web number field from the others: it is on a web page, and what is editable there is the field itself.
+    /// On a page in Chrome, date parts and a page's own number control gave no `AXEditableAncestor`, though they do have a
+    /// text selection. Inside an editable area such a control could give the area. Missing or unreadable means no.
+    static func isWebField<N: Equatable>(_ item: N, role: String?, editable: (N) -> N?, inPage: () -> Bool) -> Bool {
+        role == Self.role && editable(item) == item && inPage()
     }
 
     static func isWebField(_ el: AXUIElement, role: String?) -> Bool {
-        isWebField(role: role,
-                   inPage: { isInPage(el, role: { AX.string($0, kAXRoleAttribute) }, parent: { AX.element($0, kAXParentAttribute) }) },
-                   hasTextSelection: { ActionVerifier.range(el, kAXSelectedTextRangeAttribute) != nil })
+        isWebField(el, role: role, editable: { AX.element($0, "AXEditableAncestor") },
+                   inPage: { isInPage(el, role: { AX.string($0, kAXRoleAttribute) }, parent: { AX.element($0, kAXParentAttribute) }) })
     }
 
     /// Whether a web page is around `item`. No, when a parent can't be read.
