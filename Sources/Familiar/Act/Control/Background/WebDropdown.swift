@@ -82,6 +82,23 @@ struct WebDropdown<Element> {
         return nil
     }
 
+    /// The dropdown that was used, on the page as it is now: itself, or the only one like it, which the page may have
+    /// drawn in its place. Walks from the top like find_on_screen. On a page too long to be read to its end "the only
+    /// one" proves nothing, so there only the used one itself counts. Nil when it can't be told.
+    static func current(of used: Element, under root: Element, children: (Element) -> [Element], isDropdown: (Element) -> Bool,
+                        fits: (Element) -> Bool, same: (Element, Element) -> Bool) -> Element? {
+        var fitting: [Element] = [], stack = [root], seen = 0
+        while seen < 3000, let node = stack.popLast() {   // the limit first: a node taken off at the limit would be missed
+            seen += 1
+            if isDropdown(node) {
+                if fits(node) { fitting.append(node) }
+                continue
+            }
+            stack += children(node).reversed()
+        }
+        return fitting.first { same($0, used) } ?? (stack.isEmpty && fitting.count == 1 ? fitting.first : nil)
+    }
+
     private func wait(_ limit: TimeInterval, until done: () -> Bool) async -> Bool {
         let end = now().addingTimeInterval(limit)
         while !done() {
@@ -106,7 +123,7 @@ extension WebDropdown where Element == AXUIElement {
     /// The dropdown's own options, wherever they are below it (a group of options has its own level).
     private static func items(_ dropdown: AXUIElement) -> [AXUIElement] {
         var out: [AXUIElement] = [], stack = AX.children(dropdown), seen = 0
-        while let el = stack.popLast(), seen < 3000 {
+        while seen < 3000, let el = stack.popLast() {
             seen += 1
             if AX.string(el, kAXRoleAttribute) == "AXMenuItem" { out.append(el) }
             stack += AX.children(el)

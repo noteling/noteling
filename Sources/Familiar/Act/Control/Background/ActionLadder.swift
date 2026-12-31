@@ -622,21 +622,11 @@ final class ActionLadder {
         return info.value == name ? .carriedOn("#\(id) already shows “\(name)”; nothing was done") : nil
     }
 
-    /// What the dropdown shows now, from the page as it is now: the page may have redrawn it. Nil when several fit and
-    /// none is the one that was used.
+    /// What the dropdown shows now, from the page as it is now: the page may have redrawn it.
     private func shownNow(_ el: AXUIElement, _ info: IrreversibleGuard.ElementInfo) -> String? {
-        var fits: [AXUIElement] = [], stack = [target.axWindow], seen = 0
-        while let node = stack.popLast(), seen < 3000 {
-            seen += 1
-            if AX.string(node, kAXRoleAttribute) == info.role {
-                let now = axInfo(node)
-                if now.label == info.label, now.domID == info.domID { fits.append(node) }
-                continue
-            }
-            stack += AX.children(node)
-        }
-        let one = fits.count == 1 ? fits.first : fits.first { CFEqual($0, el) }
-        return one.flatMap { AX.string($0, kAXValueAttribute) }
+        WebDropdown<AXUIElement>.current(of: el, under: target.axWindow, children: AX.children, isDropdown: { AX.string($0, kAXRoleAttribute) == info.role },
+                                         fits: { let now = axInfo($0); return now.label == info.label && now.domID == info.domID }, same: { CFEqual($0, $1) })
+            .flatMap { AX.string($0, kAXValueAttribute) }
     }
 
     static let unknownIDAdvice = "Call find_on_screen again; ids last until the window moves or another window is chosen."

@@ -342,6 +342,48 @@ struct WebDropdownTests {
         #expect(f.confirmed == 0)
     }
 
+    // MARK: reading it again afterwards
+
+    /// A made-up page: its parts from top to bottom, "x" for text, "Name" for a dropdown of that name.
+    private final class Part {
+        let name: String, parts: [Part]
+        init(_ name: String, _ parts: [Part] = []) { self.name = name; self.parts = parts }
+    }
+
+    private static func texts(_ n: Int) -> [Part] { (0..<n).map { _ in Part("x") } }
+
+    private func current(of used: Part, on page: [Part]) -> Part? {
+        let root = Part("page", page)
+        return WebDropdown<Part>.current(of: used, under: root, children: { $0.parts }, isDropdown: { $0.name.first?.isUppercase == true },
+                                         fits: { $0.name == used.name }, same: { $0 === $1 })
+    }
+
+    @Test
+    func onALongPageTheDropdownNearTheTopIsReadNotItsNamesakeFurtherDown() {
+        let used = Part("Quantity"), other = Part("Quantity")
+        #expect(current(of: used, on: [used] + Self.texts(4000) + [other]) === used)
+        #expect(current(of: used, on: [Part("row", [used])] + Self.texts(4000)) === used)
+    }
+
+    @Test
+    func onAPageThatWasNotReadToItsEndOnlyTheUsedDropdownCounts() {
+        let used = Part("Quantity"), other = Part("Quantity")
+        #expect(current(of: used, on: [other] + Self.texts(4000) + [used]) == nil)
+        #expect(current(of: used, on: [other] + Self.texts(4000)) == nil)
+        #expect(current(of: used, on: [other, used] + Self.texts(4000)) === used)
+    }
+
+    @Test
+    func onAPageReadToItsEndARedrawnDropdownCountsIfItIsTheOnlyOne() {
+        let used = Part("Quantity"), redrawn = Part("Quantity"), other = Part("Quantity")
+        #expect(current(of: used, on: [redrawn, Part("Size")] + Self.texts(20)) === redrawn)
+        #expect(current(of: used, on: [redrawn] + Self.texts(2998)) === redrawn)   // the page itself is the 3000th
+        #expect(current(of: used, on: [redrawn] + Self.texts(2999)) == nil)
+        #expect(current(of: used, on: [redrawn, other]) == nil)
+        #expect(current(of: used, on: [other, used]) === used)
+        #expect(current(of: used, on: Self.texts(20)) == nil)
+    }
+
     /// A page with one dropdown, a person, and a clock that only moves when something waits.
     @MainActor
     private final class Fixture {
