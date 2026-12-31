@@ -43,6 +43,16 @@ struct LateListTests {
         #expect(p.escapes == 0)
     }
 
+    /// A busy page may not answer for a while; that doesn't end the watching.
+    @Test
+    func aLateListIsClosedThoughItCouldntBeReadBefore() async {
+        let p = Page(opensAt: 3)
+        p.unreadable = true
+        p.onPause = { if p.time >= 2 { p.unreadable = false } }
+        await p.list.run()
+        #expect(p.escapes == 1 && !p.isOpen)
+    }
+
     /// 3.07: reported just after the list was seen open.
     @Test(arguments: [1, 3.07])
     func aListIsLeftToAPersonWhoClickedThere(at click: TimeInterval) async {
@@ -123,6 +133,7 @@ struct LateListTests {
         #expect(await f.ladder.clickElement(id: 1).isError)
         #expect(await f.ladder.run("key", ["text": "a"]).isError)
         #expect(f.pressed == 0 && f.keys == 0 && !f.page.list.over)
+        #expect(f.ladder.step == 0)   // neither was begun
     }
 
     @Test
