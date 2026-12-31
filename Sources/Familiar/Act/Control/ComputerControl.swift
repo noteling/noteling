@@ -18,12 +18,14 @@ final class ComputerController {
     ]
     static let doStepsDefinition: [String: Any] = [
         "name": "do_steps",
-        "description": "Background lane: run 1 to 12 steps in a row on controls by #id from find_on_screen, then get one screenshot. Each step is {\"press\": id}, {\"type\": text, \"into\": id} (focus that field, then type) or {\"key\": combo}. Every step is verified like click_element and typing; the batch stops at the first step that isn't verified and says which steps did not run. A control that needs the user's approval is handled as in click_element, and the batch stops if the user declines. A key that changes nothing is noted and the batch goes on.",
+        "description": "Background lane: run 1 to 12 steps in a row on controls by #id from find_on_screen, then get one screenshot. Each step is {\"press\": id}, {\"type\": text, \"into\": id} (focus that field, then type), {\"choose\": option, \"in\": id} (a web page's dropdown, by the option's exact name; it waits for a pause of the user's) or {\"key\": combo}. Every step is verified like click_element and typing; the batch stops at the first step that isn't verified and says which steps did not run. A control that needs the user's approval is handled as in click_element, and the batch stops if the user declines. A key that changes nothing is noted and the batch goes on.",
         "input_schema": ["type": "object", "properties": [
             "steps": ["type": "array", "minItems": 1, "maxItems": ActionLadder.maxSteps, "items": ["type": "object", "properties": [
                 "press": ["type": "integer", "description": "#id to press"],
                 "type": ["type": "string", "description": "Text to type into the field named by into"],
                 "into": ["type": "integer", "description": "#id of the text field for type"],
+                "choose": ["type": "string", "description": "Exact name of the option to choose in the dropdown named by in"],
+                "in": ["type": "integer", "description": "#id of the web page's dropdown (PopUpButton) for choose"],
                 "key": ["type": "string", "description": "One key or combo, as for the computer key action"],
             ]]],
         ], "required": ["steps"]],
@@ -1460,6 +1462,7 @@ final class ComputerController {
         guard let e else { return }
         e.setIntegerValueField(.eventSourceUserData, value: Self.tag)
         ladder?.lastSent = Date()
+        PersonInput.willSend(e)
         dispatchEvent(e)
     }
 

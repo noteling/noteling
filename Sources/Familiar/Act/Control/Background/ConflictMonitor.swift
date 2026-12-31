@@ -76,6 +76,10 @@ import AppKit
     var frontmostPID: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
     private let onAbortRecord: () -> Void
     private var monitor: Any?
+    private var ownWindows: Any?
+    /// When the watching began, and the person's last key or mouse button since, Noteling's own windows included (#483).
+    private(set) var watchedSince: Date?
+    private(set) var lastPersonInput: Date?
     private var activation: NSObjectProtocol?
     private var stopped = false
     /// The time source for pauses and yields; tests pass a clock they move by hand so a busy main thread can't
@@ -117,6 +121,13 @@ import AppKit
             let ours = e.cgEvent?.getIntegerValueField(.eventSourceUserData) == ComputerController.tag
             self.handle(Input(kind: kind, locationCG: CaptureSpace.cg(NSEvent.mouseLocation), isOurs: ours))
         }
+        // The global monitor never sees what goes to Noteling itself. This only notes the time; it pauses nothing.
+        ownWindows = NSEvent.addLocalMonitorForEvents(matching: mask.subtracting([.scrollWheel, .mouseMoved])) { [weak self] e in
+            if e.cgEvent?.getIntegerValueField(.eventSourceUserData) != ComputerController.tag { self?.notePerson() }
+            return e
+        }
+        watchedSince = now()
+        lastPersonInput = nil
         activation = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] n in
@@ -133,6 +144,9 @@ import AppKit
     func remove() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        if let ownWindows { NSEvent.removeMonitor(ownWindows) }
+        ownWindows = nil
+        watchedSince = nil
         if let activation { NSWorkspace.shared.notificationCenter.removeObserver(activation) }
         activation = nil
     }
@@ -147,7 +161,9 @@ import AppKit
         return true
     }
 
-    private var paused: Bool {
+    func notePerson() { lastPersonInput = now() }
+
+    var paused: Bool {
         // A missed mouseUp (the drag ended over Noteling's own window) must not pause forever: trust the hardware state.
         if mouseButtonHeld, NSEvent.pressedMouseButtons == 0 { mouseButtonHeld = false }
         if let until = pausedUntil, until > now() { return true }
@@ -159,6 +175,10 @@ import AppKit
         if !e.isOurs {
             if e.kind == .mouseDown { mouseButtonHeld = true }
             if e.kind == .mouseUp { mouseButtonHeld = false }
+            switch e.kind {
+            case .mouseDown, .mouseUp, .keyDown: notePerson()
+            case .scroll, .mouseMoved, .appActivated: break
+            }
         }
         let verdict = Self.classify(e, targetPID: targetPID, targetWindowID: targetWindowID, targetFrameCG: targetFrameCG, appName: appName,
                                     topWindowAt: topWindowAt,
