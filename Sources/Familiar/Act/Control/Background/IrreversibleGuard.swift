@@ -188,19 +188,32 @@ enum IrreversibleGuard {
     /// box reason never names the address bar's way out, and the other way round.
     static let composerReturnReason = "Return in a message box with text"
     static let addressBarReturnReason = "Return in the address bar"
+    static let numberFieldReturnReason = "Return in a number field with a value"
 
-    /// What the model reads after a refused Return: only Shift+Return (a new line), send_message (send) and open_url
-    /// (the address bar) are named.
-    static func composerReturnMessage(_ reason: String) -> String {
-        reason == addressBarReturnReason
-            ? "Not done: \(reason) was not pressed. To go to an address, use open_url."
-            : "Not done: \(reason) was not pressed, because it can send what is typed. To send, use send_message (it shows the person the message first). For a new line, use Shift+Return."
+    /// Whether `why` is one of the reasons above, so the model reads `composerReturnMessage`.
+    static func isReturnReason(_ why: String) -> Bool {
+        [composerReturnReason, addressBarReturnReason, numberFieldReturnReason].contains(why)
     }
 
-    /// Pure. A focused, non-secure AXTextField or AXTextArea outside a sheet or dialog, where Return can send or
-    /// submit. AXSearchField is exempt (Return searches); AXComboBox isn't covered.
+    /// What the model reads after a refused Return: only Shift+Return (a new line), send_message (send), open_url
+    /// (the address bar) and the page's own button (a number field) are named.
+    static func composerReturnMessage(_ reason: String) -> String {
+        switch reason {
+        case addressBarReturnReason: "Not done: \(reason) was not pressed. To go to an address, use open_url."
+        case numberFieldReturnReason: "Not done: \(reason) was not pressed, because it can send the form. To send the form, press the page's own button instead."
+        default: "Not done: \(reason) was not pressed, because it can send what is typed. To send, use send_message (it shows the person the message first). For a new line, use Shift+Return."
+        }
+    }
+
+    private static func returnReason(_ el: ElementInfo) -> String {
+        if el.isWebNumberField { return numberFieldReturnReason }
+        return isAddressBar(el) ? addressBarReturnReason : composerReturnReason
+    }
+
+    /// Pure. A focused, non-secure AXTextField or AXTextArea, or a web page's number field (#484), outside a sheet or
+    /// dialog, where Return can send or submit. AXSearchField is exempt (Return searches); AXComboBox isn't covered.
     static func isComposer(_ el: ElementInfo, inSheetOrDialog: Bool) -> Bool {
-        guard let role = el.role, role == "AXTextField" || role == "AXTextArea" else { return false }
+        guard el.role == "AXTextField" || el.role == "AXTextArea" || el.isWebNumberField else { return false }
         return !el.isSecure && !inSheetOrDialog
     }
 
@@ -226,12 +239,13 @@ enum IrreversibleGuard {
     }
 
     /// Pure. classifyKey's forbidden combos first; then a Return that can send in a filled composer is forbidden with
-    /// `composerReturnReason` (or `addressBarReturnReason`). `focused` is nil when no text field of the target has focus.
+    /// `composerReturnReason` (or the address bar's or number field's reason). `focused` is nil when no text
+    /// field of the target has focus.
     static func classifyKey(_ combo: String, focused: ElementInfo?, inSheetOrDialog: Bool) -> Classification {
         let plain = classifyKey(combo)
         if case .forbidden = plain { return plain }
         guard let f = focused, isComposer(f, inSheetOrDialog: inSheetOrDialog), isSendingReturn(combo), hasText(f.value) else { return plain }
-        return .forbidden(isAddressBar(f) ? addressBarReturnReason : composerReturnReason)
+        return .forbidden(returnReason(f))
     }
 
     /// Pure. Text typed with posted key events: each "\n" / "\r" becomes a Return (`PidEvents.type`). Forbidden in a
@@ -245,7 +259,7 @@ enum IrreversibleGuard {
         guard isComposer(el, inSheetOrDialog: inSheetOrDialog), let last = text.lastIndex(where: isReturn) else { return plain }
         // Any Return with something typed before it (in the field or in this text) can send.
         guard hasText(el.value) || text[..<last].contains(where: { !isReturn($0) }) else { return plain }
-        return .forbidden(isAddressBar(el) ? addressBarReturnReason : composerReturnReason)
+        return .forbidden(returnReason(el))
     }
 
     // MARK: Menu items in web pages (#431)
@@ -452,7 +466,7 @@ enum IrreversibleGuard {
 
     /// What the model reads after a refusal on the mouse loan.
     static func foregroundRefusalMessage(_ why: String) -> String {
-        why == composerReturnReason || why == addressBarReturnReason
+        isReturnReason(why)
             ? composerReturnMessage(why)
             : "Not done: \(why). Noteling never does that on its own, even with the mouse."
     }

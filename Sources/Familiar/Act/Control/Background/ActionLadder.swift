@@ -928,13 +928,13 @@ final class ActionLadder {
         return refuse(TaskHandback.refusal(forbidden: why), "Not done: \(why). Noteling never types there or presses Return in it; filling it in and signing in are the person's own steps.")
     }
 
-    /// `passwordKeyRefusal`, or (#333) the refusal for a Return that can send in the focused, filled message box; nil
-    /// when the key may go.
+    /// `passwordKeyRefusal`, or (#333) the refusal for a Return that can send in the focused, filled message box or web
+    /// number field; nil when the key may go.
     private func focusedFieldRefusal(_ combo: String) -> ToolResult? {
         if let refused = passwordKeyRefusal(combo) { return refused }
         let focus = typingFocus()
         guard case .forbidden(let why) = IrreversibleGuard.classifyKey(combo, focused: focus?.info, inSheetOrDialog: focus.map { returnAnswersDialog(combo, $0) } ?? false),
-              why == IrreversibleGuard.composerReturnReason || why == IrreversibleGuard.addressBarReturnReason else { return nil }
+              IrreversibleGuard.isReturnReason(why) else { return nil }
         return refuse(TaskHandback.refusal(forbidden: why), IrreversibleGuard.composerReturnMessage(why))
     }
 
