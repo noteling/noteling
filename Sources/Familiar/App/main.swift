@@ -44,6 +44,9 @@ if CommandLine.arguments.contains("--probe-main-thread-diagnostics") {
 if CommandLine.arguments.contains("--probe-keychain-prompts") {
     KeychainPromptsProbe.run()
 }
+if CommandLine.arguments.contains("--probe-cli-turn") {
+    CLITurnProbe.run()
+}
 if CommandLine.arguments.contains("--probe-log-exit") {
     LogExitProbe.run()
 }
