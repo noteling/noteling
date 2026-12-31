@@ -15,7 +15,7 @@ struct WebDropdown<Element> {
     enum Outcome: Equatable {
         case chosen(personCame: Bool)
         /// Nothing was chosen.
-        case notOpened, unreadable, notThere, twice, greyedOut, closed, personCame, stopped
+        case notOpened, unreadable, notThere, twice, greyedOut, closed, personCame, personClicked, stopped
         /// The option was pressed; what the dropdown shows now, nil when it can't be told.
         case unclear(shows: String?, personCame: Bool)
         /// The list didn't close, whether or not the option was pressed.
@@ -34,10 +34,14 @@ struct WebDropdown<Element> {
     /// Whether the person used the keyboard or a mouse button since that time.
     var personCameSince: (Date) -> Bool
     var isStopped: () -> Bool
+    /// Whether the person has clicked in the dropdown's window since the list was asked for.
+    var personClicked: () -> Bool = { false }
+    /// The list was asked for and hasn't opened: it still can, on a page that was busy (`LateList`).
+    var mayOpenLate: () -> Void = {}
     var now: () -> Date = { Date() }
     var pause: (TimeInterval) async -> Void = { try? await Task.sleep(nanoseconds: UInt64($0 * 1_000_000_000)) }
 
-    static var openLimit: TimeInterval { 1 }
+    static var openLimit: TimeInterval { 5 }
     static var readLimit: TimeInterval { 1 }
     static var closeLimit: TimeInterval { 2 }
     static var resultLimit: TimeInterval { 2 }
@@ -47,7 +51,14 @@ struct WebDropdown<Element> {
         if isStopped() { return .stopped }
         let began = now()
         open(dropdown)
-        guard await wait(Self.openLimit, until: { isOpen(dropdown) == true }) else { return .notOpened }
+        _ = await wait(Self.openLimit, until: { isOpen(dropdown) == true || isStopped() })
+        guard isOpen(dropdown) == true else {
+            mayOpenLate()
+            return isStopped() ? .stopped : .notOpened
+        }
+        // They may have clicked the dropdown themselves meanwhile; that click can be reported a moment after the list opens.
+        if personCameSince(began) { await pause(0.05) }
+        if personClicked() { return .personClicked }
         let failure = await pressOption(name, in: dropdown, since: began)
         if failure == nil { _ = await wait(0.15, until: { isOpen(dropdown) == false }) }
         // Only to a list that is still open: elsewhere on a page Escape could close something of the page's.
@@ -62,6 +73,7 @@ struct WebDropdown<Element> {
 
     /// Nil once the option was pressed; otherwise why nothing was.
     private func pressOption(_ name: String, in dropdown: Element, since began: Date) async -> Outcome? {
+        if personCameSince(began) { return .personCame }
         var read: [Option] = []
         // A long list can still be filling: the same number of options twice in a row.
         let settled = await wait(Self.readLimit, until: {

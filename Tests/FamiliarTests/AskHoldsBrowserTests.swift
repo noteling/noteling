@@ -185,6 +185,18 @@ struct ControlHoldsBrowserTests {
         #expect(log.events == ["holdpid -23464", "release 5151"])
     }
 
+    /// A dropdown's list that may open late is watched past the task's end (#483).
+    @Test func aLateListsHoldOutlastsTheTask() {
+        let log = Log()
+        let c = controller(log, target(bundle: "com.google.Chrome", toolkit: .chromium))
+        c.begin()
+        let letGo = c.ladder?.holdPageTrees?(-23464)
+        c.end()
+        #expect(log.events == ["holdpid -23464", "holdpid -23464", "release 5151"])
+        letGo?()
+        #expect(log.events.last == "release 5151" && log.events.count == 4)
+    }
+
     @Test func aBrowserAlreadyOnIsNotLetGoAtTheEnd() {
         let log = Log()
         let c = controller(log, target(bundle: "com.google.Chrome", toolkit: .chromium), gives: nil)

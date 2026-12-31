@@ -475,6 +475,7 @@ final class ComputerController {
         l.pressRefusal = pressRefusal
         l.onRefused = { [weak self] line in self?.noteRefusal(line) }
         l.asksFirst = asksFirst
+        l.holdPageTrees = { [browserHold] pid in browserHold.holdPID(pid).map { held in { browserHold.release(held) } } }
         wireApproval(l)
         wireProgress(l)
         if ghostEnabled {
@@ -1079,6 +1080,9 @@ final class ComputerController {
             let r = await ladder.run(name, input)
             return stopped ? .text("Stopped.", isError: true) : r
         }
+        if lane == .background, !Self.onlyLooks.contains(name) { await ladder?.settleLateList() }   // with the mouse on loan
+        if let notice = takeGrantNotice() { return notice }
+        if interrupted { return .text("Stopped.", isError: true) }
         let r = await performForeground(name, input)
         if stopped || Task.isCancelled { return .text("Stopped.", isError: true) }
         if let notice = takeGrantNotice() { return notice }
@@ -1305,6 +1309,7 @@ final class ComputerController {
                   let current = self.readMessageDraft(ladder.target) else { return false }
             return draft.matches(current)
         }
+        await ladder.settleLateList()
         guard valid() else {
             return .text(asked ? "Not sent: the draft, composer or conversation changed while waiting. Inspect it before requesting fresh approval."
                                : "Not sent: the draft, composer or conversation changed before it could be sent. Inspect it before sending it.")
