@@ -514,7 +514,10 @@ struct WebDropdownTests {
         /// Each its own app: a late list is watched per app. Kept, because the watching outlasts the step.
         private static var kept: [Fixture] = []
         var isWatched: Bool { LateList.watched[ladder.target.pid] != nil }
-        func watchingEnds() async { while isWatched { await Task.yield() } }
+        func watchingEnds() async {
+            for _ in 0..<100_000 where isWatched { await Task.yield() }   // a minute's watching takes about 1200 turns
+            #expect(!isWatched)
+        }
 
         init() {
             let window = AXUIElementCreateApplication(-23456)
