@@ -420,7 +420,7 @@ The API connection remains the default, including for existing configurations. T
 
 Noteling runs the unmodified Claude Code executable using its own login; no additional API key is needed for this mode. Requests share your Claude Code usage allowance, including your existing subscription allowance when signed in through a Claude plan. Switching connections preserves your API credentials and gateway settings.
 
-For a single headless run, append `--claude-cli` to `--ask` or `--summarize-recording`; this override does not change your saved connection. Tool packs, screen access and optional mouse/keyboard control run through Noteling's tools. Claude Code's own filesystem and shell tools are disabled. Private temporary bridge data is removed after each turn, and CLI sessions are not persisted.
+For a single headless run, append `--claude-cli` to `--ask` or `--summarize-recording`; this override does not change your saved connection. Tool packs, screen access and optional mouse/keyboard control run through Noteling's tools. Claude Code's own filesystem and shell tools are disabled. Private temporary bridge data is removed after each turn, and CLI sessions are not persisted. If Noteling quits, crashes or is killed in the middle of a request, a small shell process started with that request ends Claude Code and deletes the request's temporary folder within seconds. If the Mac itself goes down, the folder is deleted the next time Noteling opens.
 
 ## Permissions
 The menu bar menu shows permission status and opens the relevant System Settings pane.

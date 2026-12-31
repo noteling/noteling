@@ -21,6 +21,8 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
     package var startLogger: (String) -> Void = { _ in }
     /// Whether a question's page read is running right now, asked once at spawn for the start line; tests replace it.
     package var pageReadRunning: () -> Bool = { PageReads.shared.running }
+    /// The shell that runs a request's clean-up process (#481); tests replace it.
+    package var cleanupShell = "/bin/sh"
     /// Claude Code executables too old for `--include-partial-messages`: their answers arrive whole.
     private static let withoutPartials = LockedPaths()
     private let options: ClaudeCodeOptions
@@ -102,8 +104,9 @@ package final class ClaudeCodeClient: ConversationClient, ModelSwitchable, Strea
         guard let executable = Self.executable(path: options.executablePath) else {
             throw ClaudeError(message: "Claude Code was not found. Install it, sign in with claude auth login, then set its path in Noteling Settings if needed.")
         }
-        let workspace = try CLIWorkspace()
+        let workspace = try CLIWorkspace(shell: cleanupShell)
         defer { workspace.close() }
+        if let why = workspace.unguarded { startLogger("cli: no clean-up process for this request (\(why)); a crash would leave it running") }
         let bindings = Self.toolBindings(tools)
         let byName = Dictionary(uniqueKeysWithValues: bindings.map { ($0.name, $0) })
         try workspace.writeJSON(bindings.map(\.definition), to: "tools.json")
@@ -578,8 +581,11 @@ private final class CLIWorkspace {
     var output: URL { root.appendingPathComponent("output.jsonl") }
     var errorOutput: URL { root.appendingPathComponent("error.txt") }
     private var handles: [FileHandle] = []
+    private var cleanup: CLIRequestGuard?
+    /// Why this folder has no clean-up process of its own (#481); the turn runs all the same.
+    private(set) var unguarded: String?
 
-    init() throws {
+    init(shell: String = "/bin/sh") throws {
         root = FileManager.default.temporaryDirectory.appendingPathComponent(CLIWorkspaceSweep.prefix + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {
@@ -587,6 +593,8 @@ private final class CLIWorkspace {
                 try FileManager.default.createDirectory(at: root.appendingPathComponent(name), withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             }
             try CLIWorkspaceSweep.recordOwner(in: root)   // #320: a later launch removes the folder only once we are over
+            // #481: before anything of the request is written here.
+            do { cleanup = try CLIRequestGuard(folder: root, shell: shell) } catch { unguarded = "code \((error as NSError).code)" }
         } catch { try? FileManager.default.removeItem(at: root); throw error }
     }
 
@@ -618,6 +626,7 @@ private final class CLIWorkspace {
         for handle in handles { try? handle.close() }
         handles.removeAll()
         try? FileManager.default.removeItem(at: root)
+        cleanup?.close()   // after the folder: two deletions at once could make ours fail halfway
     }
     deinit { close() }
 }
