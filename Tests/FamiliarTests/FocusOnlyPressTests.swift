@@ -165,6 +165,16 @@ struct FocusOnlyPressTests {
         #expect(f.text(r).hasPrefix("1. done (press #1)\n2. done (press #1)"))
     }
 
+    /// #484: a web page's number field is done when it has the focus; a stepper with the same role isn't.
+    @Test(arguments: [true, false])
+    func aNumberFieldThatTookTheFocusIsDone(webField: Bool) async {
+        let f = Fixture(after: Self.focused())
+        f.info = .init(role: "AXIncrementor", title: "Minimum", isWebNumberField: webField)
+        let result = await f.ladder.clickElement(id: 1)
+        #expect(f.text(result).hasPrefix("OK — pressed") == webField)
+        #expect(f.presses == 1)
+    }
+
     @Test(arguments: [true, false])
     func aGuardedPressKeepsItsOwnText(asked: Bool) async {
         for after in [Self.focused(), Self.quiet] {
