@@ -239,15 +239,125 @@ struct WebDropdownTests {
     }
 
     @Test
-    func aListThatDoesntOpenIsGivenUpAfterASecondWithoutAKey() async {
+    func aListThatDoesntOpenIsGivenUpAfterFiveSecondsWithoutAKey() async {
         let f = Fixture()
         f.opens = false
 
         let result = await f.choose("French")
 
         #expect(f.did == ["open"])
-        #expect(f.time >= 1 && f.time < 1.1)
-        #expect(f.said(result).contains("may be covered"))
+        #expect(f.gaveUp.map { $0 > 4.99 && $0 < 5.1 } == true)
+        #expect(f.said(result).contains("nothing was chosen") && f.said(result).contains("may be busy or covered"))
+        await f.watchingEnds()
+        #expect(f.did == ["open"])
+    }
+
+    @Test
+    func aSlowPagesListIsStillUsed() async {
+        let f = Fixture()
+        f.opensAfter = 4.5
+
+        let result = await f.choose("French")
+
+        #expect(f.did == ["open", "press French"])
+        #expect(f.said(result).contains("done"))
+        #expect(!f.isWatched)
+    }
+
+    @Test
+    func aKeyWhileAPageIsSlowClosesTheListUnread() async {
+        let f = Fixture()
+        f.opensAfter = 3
+        f.keyAt = 2
+
+        let result = await f.choose("French")
+
+        #expect(f.did == ["open", "escape"] && f.reads == 0)
+        #expect(f.said(result).contains("A key may be lost"))
+    }
+
+    /// The click may be reported only after the list was seen open.
+    @Test(arguments: [2, 3.02])
+    func aListIsLeftToAPersonWhoClickedThereMeanwhile(at click: TimeInterval) async {
+        let f = Fixture()
+        f.opensAfter = 3
+        f.keyAt = 2
+        f.clickAt = click
+
+        let result = await f.choose("French")
+
+        #expect(f.did == ["open"] && f.isOpen)
+        #expect(f.said(result).contains("nothing was chosen") && f.said(result).contains("left to them"))
+        #expect(f.logged == ["bg: do_steps n=1 ran=1 end=stop:person at=choose"])
+        #expect(!f.isWatched)
+    }
+
+    @Test
+    func aStopWhileAPageIsSlowEndsTheStepAtOnceAndTheLateListIsStillClosed() async {
+        let f = Fixture()
+        f.opensAfter = 8
+        f.stopAt = 2
+
+        let result = await f.choose("French")
+
+        #expect(f.gaveUp.map { $0 < 2.1 } == true)
+        #expect(f.said(result).contains("Stopped.") && f.did == ["open"])
+        await f.watchingEnds()
+        #expect(f.did == ["open", "escape"] && !f.isOpen)
+    }
+
+    // MARK: a list that opens after it was given up
+
+    @Test
+    func aListThatOpensLateGetsOneEscapeAndThePageTreesStayOnUntilThen() async {
+        let f = Fixture()
+        f.opensAfter = 8
+
+        _ = await f.choose("French")
+        #expect(f.did == ["open"] && f.held == 1)
+        await f.watchingEnds()
+
+        #expect(f.did == ["open", "escape"] && !f.isOpen)
+        #expect(f.held == 0 && f.holds == 1)
+        #expect(f.logged.contains("bg: late list: closed 3 s after it was given up"))
+    }
+
+    @Test
+    func aLateListIsLeftToAPersonWhoClickedThere() async {
+        let f = Fixture()
+        f.opensAfter = 8
+        f.clickAt = 7
+
+        _ = await f.choose("French")
+        await f.watchingEnds()
+
+        #expect(f.did == ["open"])
+        #expect(f.held == 0)
+    }
+
+    @Test
+    func theNextBatchWaitsUntilTheLateListIsClosed() async {
+        let f = Fixture()
+        f.opensAfter = 8
+
+        _ = await f.choose("French")
+        _ = await f.ladder.doSteps([["press": 1]])
+
+        #expect(f.did == ["open", "escape", "plain press"])
+    }
+
+    @Test
+    func aNewChooseStepIsNotDisturbedByTheOldOne() async {
+        let f = Fixture()
+        f.opens = false
+        _ = await f.choose("French")
+        f.opens = true
+
+        let result = await f.choose("French")
+
+        #expect(f.said(result).contains("done"))
+        await f.watchingEnds()
+        #expect(f.did == ["open", "open", "press French"])
     }
 
     @Test
@@ -394,13 +504,25 @@ struct WebDropdownTests {
         var becomes: (String) -> String? = { $0 }
         var extraCounts: [Int] = [], reads = 0, clears = 0, confirmed = 0, refused = 0
         var onCaption: (String) -> Void = { _ in }, duringWait: () -> Void = {}, onRead: () -> Void = {}, onPress: () -> Void = {}
+        /// How long the page takes to open the list; when a key comes; when a click in that window is reported.
+        var opensAfter: TimeInterval = 0, opensAt: TimeInterval?, keyAt: TimeInterval?, clickAt: TimeInterval?
+        var gaveUp: TimeInterval?, held = 0, holds = 0
         var did: [String] = [], captions: [String] = [], logged: [String] = []
         private let dropdown = AXUIElementCreateApplication(-30001)
         private let names: [(String, Bool?)] = [("English", true), ("French", true), ("German", true), ("Twin", true), ("Twin", true), ("Grey", false), ("Unread", nil)]
 
+        /// Each its own app: a late list is watched per app. Kept, because the watching outlasts the step.
+        private static var kept: [Fixture] = []
+        var isWatched: Bool { LateList.watched[ladder.target.pid] != nil }
+        func watchingEnds() async { while isWatched { await Task.yield() } }
+
         init() {
             let window = AXUIElementCreateApplication(-23456)
-            ladder = ActionLadder(target: Self.target(window, .chromium), maxLongEdge: 640)
+            ladder = ActionLadder(target: Self.target(window, .chromium, pid: pid_t(-40000 - Self.kept.count)), maxLongEdge: 640)
+            Self.kept.append(self)
+            ladder.holdPageTrees = { [unowned self] _ in held += 1; holds += 1; return { self.held -= 1 } }
+            ladder.verifyOverride = { _ in .confirmed("test") }
+            ladder.takeSnapshot = { AXSnapshot(value: nil, focused: false, appFocusedElementID: nil, windowTitle: "", windowCount: 1) }
             ladder.refreshWindow = { _ in true }
             ladder.setHitsForTesting([1: dropdown])
             ladder.readPressInfo = { [unowned self] _ in info }
@@ -416,16 +538,22 @@ struct WebDropdownTests {
             ladder.onRefused = { [unowned self] _ in refused += 1 }
             ladder.performPress = { [unowned self] _ in did.append("plain press") }
             ladder.finalLook = { .text("look") }
-            ladder.logBatch = { [unowned self] in logged.append($0) }
+            ladder.logBatch = { [unowned self] in
+                logged.append($0)
+                if $0.contains("do_steps") { gaveUp = time }
+            }
             let items = names.indices.map { AXUIElementCreateApplication(pid_t(-31000 - $0)) }
             ladder.webDropdown = WebDropdown(
-                isOpen: { [unowned self] _ in isOpen },
+                isOpen: { [unowned self] _ in
+                    if let at = opensAt, time >= at { isOpen = true; opensAt = nil }
+                    return isOpen
+                },
                 options: { [unowned self] _ in
                     reads += 1; onRead()
                     return zip(items, names).map { .init(element: $0, name: $1.0, usable: $1.1) }
                 },
                 optionCount: { [unowned self] _ in names.count + (extraCounts.isEmpty ? 0 : extraCounts.removeFirst()) },
-                open: { [unowned self] _ in did.append("open"); opened = time; isOpen = opens },
+                open: { [unowned self] _ in did.append("open"); opened = time; if opens { opensAt = time + opensAfter } },
                 press: { [unowned self] el in
                     let name = names[items.firstIndex { CFEqual($0, el) }!].0
                     did.append("press \(name)"); info.value = becomes(name); onPress()
@@ -433,20 +561,26 @@ struct WebDropdownTests {
                 },
                 escape: { [unowned self] in did.append("escape"); if closesOnEscape { isOpen = false } },
                 shows: { [unowned self] in info.value },
-                personCameSince: { [unowned self] in lastInput >= $0.timeIntervalSince(WebDropdownTests.at(0)) },
+                personCameSince: { [unowned self] in
+                    if let at = keyAt, time >= at { lastInput = max(lastInput, at) }
+                    return lastInput >= $0.timeIntervalSince(WebDropdownTests.at(0))
+                },
                 isStopped: { [unowned self] in stopAt.map { time >= $0 } ?? false },
+                personClicked: { [unowned self] in clickAt.map { time >= $0 } ?? false },
                 now: { [unowned self] in WebDropdownTests.at(time) },
-                pause: { [unowned self] in time += $0 })
+                pause: { [unowned self] in time += $0; await Task.yield() })
         }
 
-        private static func target(_ window: AXUIElement, _ toolkit: TargetWindow.Toolkit) -> TargetWindow {
-            TargetWindow(pid: -23456, bundleID: "test.dropdown", appName: "Fixture", cgWindowID: 0, axApp: window, axWindow: window, toolkit: toolkit,
+        private static func target(_ window: AXUIElement, _ toolkit: TargetWindow.Toolkit, pid: pid_t) -> TargetWindow {
+            TargetWindow(pid: pid, bundleID: "test.dropdown", appName: "Fixture", cgWindowID: 0, axApp: window, axWindow: window, toolkit: toolkit,
                          backingScale: 1, scWindow: nil, frameCG: CGRect(x: 0, y: 0, width: 640, height: 480), title: "Fixture")
         }
 
-        func setTarget(_ toolkit: TargetWindow.Toolkit) { ladder.target = Self.target(ladder.target.axWindow, toolkit) }
+        func setTarget(_ toolkit: TargetWindow.Toolkit) { ladder.target = Self.target(ladder.target.axWindow, toolkit, pid: ladder.target.pid) }
 
-        func choose(_ name: String) async -> ToolResult { await ladder.doSteps([["choose": name, "in": 1]]) }
+        func choose(_ name: String) async -> ToolResult {
+            await ladder.doSteps([["choose": name, "in": 1]])
+        }
 
         func said(_ result: ToolResult) -> String { result.content as? String ?? "" }
     }

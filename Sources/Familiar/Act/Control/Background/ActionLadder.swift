@@ -137,6 +137,8 @@ final class ActionLadder {
     var personIdle: (() -> TimeInterval)?
     var isOnPage: ((AXUIElement) -> Bool)?
     var webDropdown: WebDropdown<AXUIElement>?
+    /// Keeps the browser's page trees on while a late list is watched, also after the task; returns how to let go.
+    var holdPageTrees: ((pid_t) -> (() -> Void)?)?
     var idleNow: () -> Date = { Date() }
     var idlePause: () async -> Void = { try? await Task.sleep(nanoseconds: 50_000_000) }
     /// Tests stand in for the live checks that bind an approval to the exact control (frame, window, press action);
@@ -163,6 +165,10 @@ final class ActionLadder {
     // MARK: dispatch
 
     func run(_ name: String, _ input: [String: Any]) async -> ToolResult {
+        if !Self.sendsNothing.contains(name) {
+            await settleLateList()
+            if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
+        }
         step += 1
         peek?.step = step
         if let gone = refreshTarget() { return gone }
@@ -426,6 +432,7 @@ final class ActionLadder {
             rejected()
             return .text("Not done: no element #\(stale). \(Self.unknownIDAdvice) Nothing was done.", isError: true)
         }
+        await settleLateList()
         if let gone = refreshTarget() { logBatch("bg: do_steps n=\(parsed.count) ran=0 end=no_target"); return gone }
         let started = target      // which process and window the ids belong to; its title and frame may change
         var lines: [String] = []
@@ -569,13 +576,18 @@ final class ActionLadder {
         let el = hit.element, info = readPressInfo?(el) ?? axInfo(el)
         caption("Choosing “\(name.prefix(40))”")
         if let frame = axFrame(el) { updateGhost(at: CGPoint(x: frame.midX, y: frame.midY)) }
-        let list = webDropdown ?? .live(pid: target.pid, shows: { [unowned self] in shownNow(el, info) },
+        let clicks = webDropdown == nil ? WindowClicks(in: target.cgWindowID) : nil
+        var list = webDropdown ?? .live(pid: target.pid, shows: { [unowned self] in shownNow(el, info) },
                                         personCameSince: { [unowned self] in idleSeconds < Date().timeIntervalSince($0) },
                                         isStopped: { [unowned self] in isStopped() || Task.isCancelled || sheetClosed })
         // Reading the page takes a moment: nothing is opened if the person came back during it.
-        guard idleSeconds >= Self.chooseIdle else { return .waiting }
+        guard idleSeconds >= Self.chooseIdle else { clicks?.end(); return .waiting }
+        if let clicks { list.personClicked = { clicks.clicked } }
+        var late = false
+        list.mayOpenLate = { late = true }
         lastSent = Date()
         let outcome = await list.choose(name, in: el)
+        if late { watchLateList(list, el, clicks) } else { clicks?.end() }
         let what = "“\(name)”", old = info.value.map { " (it showed “\($0)” before)" } ?? ""
         let lost = " The user pressed a key or a mouse button meanwhile; a key may be lost. Tell them."
         func nothing(_ why: String, _ kind: String) -> StepEnd { .stop("nothing was chosen in #\(id): \(why)", kind: kind) }
@@ -583,7 +595,8 @@ final class ActionLadder {
         case .chosen(let came):
             onConfirmed?()
             return .carriedOn("done: #\(id) now shows \(what)\(old).\(came ? lost : "")")
-        case .notOpened: return nothing("the list didn't open; the page may be covered by another window. Leave this dropdown to the user", "not_opened")
+        case .notOpened: return nothing("the list didn't open within \(Int(WebDropdown<AXUIElement>.openLimit)) seconds; the page may be busy or covered by another window. Leave this dropdown to the user", "not_opened")
+        case .personClicked: return nothing("the user clicked in that window while the list was opening, so the list was left to them", "person")
         case .unreadable: return nothing("the list couldn't be read", "unreadable")
         case .notThere: return nothing("the list has no option named exactly \(what)", "no_option")
         case .twice: return nothing("the list has more than one option named \(what)", "twice")
@@ -597,6 +610,21 @@ final class ActionLadder {
             return .stop("\(what) was pressed, but \(now)\(old). Look at the page; don't choose it again.\(came ? lost : "")", kind: "not_verified")
         }
     }
+
+    private func watchLateList(_ list: WebDropdown<AXUIElement>, _ el: AXUIElement, _ clicks: WindowClicks?) {
+        let letGo = holdPageTrees?(target.pid)
+        LateList.watch(LateList(isOpen: { list.isOpen(el) }, escape: list.escape, personClicked: list.personClicked, now: list.now, pause: list.pause,
+                                log: { [logBatch] in logBatch("bg: \($0)") }), app: target.pid) {
+            clicks?.end()
+            letGo?()
+        }
+    }
+
+    /// Tools that send the app nothing, so a list that may still open doesn't hold them up.
+    private static let sendsNothing: Set<String> = ["screenshot", "zoom", "mouse_move", "cursor_position", "wait"]
+
+    /// Whatever goes to this app next would land in a list that opens late.
+    func settleLateList() async { await LateList.settle(app: target.pid, isStopped: { isStopped() || Task.isCancelled }) }
 
     /// Why nothing is opened, or that the option is chosen already; nil when the list may be opened.
     private func chooseRefusal(_ name: String, in hit: Hit, id: Int, started: TargetWindow) -> StepEnd? {
@@ -633,6 +661,8 @@ final class ActionLadder {
 
     func clickElement(id: Int) async -> ToolResult {
         guard let hit = hits[id] else { return .text("No element #\(id). \(Self.unknownIDAdvice)", isError: true) }
+        await settleLateList()
+        if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
         if let gone = refreshTarget() { return gone }
         return await pressElement(hit.element, found: hit.found)
     }
