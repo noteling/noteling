@@ -133,6 +133,12 @@ final class ActionLadder {
     /// needs a live Accessibility tree. Ids are given by find as for the walk's matches.
     var matchOverride: ((String, Int) -> [(AXUIElement, String)])?
     var finalLook: (() async -> ToolResult)?
+    // Choosing in a web page's dropdown (#483). Tests script the person, the page and the list; nil reads the Mac.
+    var personIdle: (() -> TimeInterval)?
+    var isOnPage: ((AXUIElement) -> Bool)?
+    var webDropdown: WebDropdown<AXUIElement>?
+    var idleNow: () -> Date = { Date() }
+    var idlePause: () async -> Void = { try? await Task.sleep(nanoseconds: 50_000_000) }
     /// Tests stand in for the live checks that bind an approval to the exact control (frame, window, press action);
     /// planted elements have no Accessibility tree. The target window's own checks still run, through refreshWindow.
     /// Nil in the app.
@@ -379,21 +385,21 @@ final class ActionLadder {
     static let maxSteps = 12
 
     private enum BatchStep {
-        case press(Int), type(String, into: Int), key(String)
+        case press(Int), type(String, into: Int), choose(String, in: Int), key(String)
         var ids: [Int] {
-            switch self { case .press(let id), .type(_, let id): return [id]; case .key: return [] }
+            switch self { case .press(let id), .type(_, let id), .choose(_, let id): return [id]; case .key: return [] }
         }
         /// The step's kind for the batch log line: never its label, text or id.
         var kind: String {
-            switch self { case .press: return "press"; case .type: return "type"; case .key: return "key" }
+            switch self { case .press: return "press"; case .type: return "type"; case .choose: return "choose"; case .key: return "key" }
         }
     }
 
     /// One step's end inside a batch: go on only after a verified step, or a key that changed nothing (carriedOn,
     /// noted in the step's line). A stop carries its kind for the log line.
-    private enum StepEnd { case verified, carriedOn(String), stop(String, kind: String), refused(String), stopped }
+    private enum StepEnd { case verified, carriedOn(String), stop(String, kind: String), refused(String), waiting, stopped }
 
-    /// do_steps: 1-12 press / type-into / key steps by #id from this task's finds. Every id is checked before step 1.
+    /// do_steps: 1-12 press / type-into / choose-in / key steps by #id from this task's finds. Every id is checked before step 1.
     /// Steps run in order with the single-step rungs and verifier; the batch stops at the first step that isn't
     /// verified, except that a key with no visible effect is noted and the batch goes on (#381). The guard runs per
     /// step like click_element: forbidden stops with the usual refusal, and a confirm-class press goes through the
@@ -409,10 +415,11 @@ final class ActionLadder {
         for (i, s) in steps.enumerated() {
             if s.count == 1, let id = (s["press"] as? NSNumber)?.intValue { parsed.append(.press(id)) }
             else if s.count == 2, let text = s["type"] as? String, let id = (s["into"] as? NSNumber)?.intValue { parsed.append(.type(text, into: id)) }
+            else if s.count == 2, let name = s["choose"] as? String, let id = (s["in"] as? NSNumber)?.intValue { parsed.append(.choose(name, in: id)) }
             else if s.count == 1, let combo = s["key"] as? String { parsed.append(.key(combo)) }
             else {
                 rejected()
-                return .text("Not done: step \(i + 1) must be {\"press\": id}, {\"type\": text, \"into\": id} or {\"key\": combo}. Nothing was done.", isError: true)
+                return .text("Not done: step \(i + 1) must be {\"press\": id}, {\"type\": text, \"into\": id}, {\"choose\": option, \"in\": id} or {\"key\": combo}. Nothing was done.", isError: true)
             }
         }
         if let stale = parsed.flatMap(\.ids).first(where: { hits[$0] == nil }) {
@@ -428,7 +435,8 @@ final class ActionLadder {
         for (i, step) in parsed.enumerated() {
             let n = i + 1
             if isStopped() || Task.isCancelled { lines.append("\(n). Stopped."); isError = true; ran = n; endKind = "stopped at=\(step.kind)"; break }
-            guard await clear() else { lines.append("\(n). waiting for you: the user is typing or holding the mouse, so it was not done"); ran = n; endKind = "waiting at=\(step.kind)"; break }
+            // A choose step has its own, longer wait: the two must not add up.
+            if case .choose = step {} else if await !clear() { lines.append("\(n). \(Self.waitingLine)"); ran = n; endKind = "waiting at=\(step.kind)"; break }
             ran = n
             // The ids and keys of these steps were meant for the sheet.
             if sheetClosed { lines.append("\(n). not done: the sheet closed"); endKind = "sheet_closed at=\(step.kind)"; break }
@@ -438,6 +446,7 @@ final class ActionLadder {
             case .carriedOn(let note): lines.append("\(n). \(note)"); continue
             case .stop(let why, let kind): lines.append("\(n). stopped: \(why)"); endKind = "stop:\(kind) at=\(step.kind)"
             case .refused(let why): lines.append("\(n). not done: \(why)"); isError = true; endKind = "refused at=\(step.kind)"
+            case .waiting: lines.append("\(n). \(Self.waitingLine)"); endKind = "waiting at=\(step.kind)"
             case .stopped: lines.append("\(n). Stopped."); isError = true; endKind = "stopped at=\(step.kind)"
             }
             break
@@ -461,9 +470,12 @@ final class ActionLadder {
         switch step {
         case .press(let id): return "press #\(id)"
         case .type(let text, let id): return "type \(text.count) characters into #\(id)"
+        case .choose(_, let id): return "choose in #\(id)"
         case .key(let combo): return "key \(combo)"
         }
     }
+
+    private static let waitingLine = "waiting for you: the user is typing or holding the mouse, so it was not done"
 
     private func runBatchStep(_ item: BatchStep, started: TargetWindow) async -> StepEnd {
         var verdict: Verdict?
@@ -497,6 +509,9 @@ final class ActionLadder {
             guard let el = hits[id]?.element else { return .stop("no element #\(id)", kind: "other") }
             let info = readPressInfo?(el) ?? axInfo(el)
             guard Self.takesTypedText(info) else {
+                if info.role == WebDropdown<AXUIElement>.role {
+                    return .stop("#\(id) is a dropdown, not a text field. On a web page use a choose step with the option's exact name", kind: "not_text")
+                }
                 return .stop(info.role == NumberField.role ? "#\(id) \(Self.stepperAdvice)" : "#\(id) is not a text field", kind: "not_text")
             }
             let f = await focus(el, info: info, verdict: record)
@@ -506,12 +521,122 @@ final class ActionLadder {
             // What was in a number field before goes into the step's line: the batch shows no other text of a done step.
             if info.isWebNumberField, case .confirmed? = verdict, !isStopped(), !Task.isCancelled, let said = r.content as? String { return .carriedOn(said) }
             return end(r)
+        case .choose(let name, let id):
+            guard let hit = hits[id] else { return .stop("no element #\(id)", kind: "other") }
+            return await choose(name, in: hit, id: id, started: started)
         case .key(let combo):
             let r = await key(combo, times: 1, hold: nil, batch: BatchPress(started: started, found: nil), verdict: record)
             // A key often has nothing to change (End with the caret already at the end): say so and go on.
             if case .noEffect? = verdict, !isStopped(), !Task.isCancelled { return .carriedOn("key \(combo) changed nothing, carried on") }
             return end(r)
         }
+    }
+
+    // MARK: a web page's dropdown (#483)
+
+    /// How long the person must have left keyboard and mouse buttons alone, and how long Noteling waits for that.
+    static let chooseIdle: TimeInterval = 5
+    static let chooseWait: TimeInterval = 30
+
+    private var idleSeconds: TimeInterval {
+        if let personIdle { return personIdle() }
+        guard let monitor, !monitor.paused else { return 0 }
+        return PersonInput.live.idle(watchedSince: monitor.watchedSince, seen: monitor.lastPersonInput)
+    }
+
+    private func waitForIdle() async -> Bool {
+        let end = idleNow().addingTimeInterval(Self.chooseWait)
+        var said = false
+        while idleSeconds < Self.chooseIdle {
+            if isStopped() || Task.isCancelled || sheetClosed || idleNow() >= end { return false }
+            if !said { said = true; caption("Waiting for you to pause…") }
+            await idlePause()
+        }
+        return true
+    }
+
+    private func choose(_ name: String, in hit: Hit, id: Int, started: TargetWindow) async -> StepEnd {
+        step += 1
+        peek?.step = step
+        if let end = chooseRefusal(name, in: hit, id: id, started: started) { return end }
+        let free = await waitForIdle()
+        if isStopped() || Task.isCancelled { return .stopped }
+        if sheetClosed { return .stop("the sheet closed", kind: "sheet_closed") }
+        guard free else { return .waiting }
+        // The page may have changed during the wait.
+        if let gone = refreshTarget() { return .refused(gone.content as? String ?? "The target window closed.") }
+        if let end = chooseRefusal(name, in: hit, id: id, started: started) { return end }
+        let el = hit.element, info = readPressInfo?(el) ?? axInfo(el)
+        caption("Choosing “\(name.prefix(40))”")
+        if let frame = axFrame(el) { updateGhost(at: CGPoint(x: frame.midX, y: frame.midY)) }
+        let list = webDropdown ?? .live(pid: target.pid, shows: { [unowned self] in shownNow(el, info) },
+                                        personCameSince: { [unowned self] in idleSeconds < Date().timeIntervalSince($0) },
+                                        isStopped: { [unowned self] in isStopped() || Task.isCancelled || sheetClosed })
+        // Reading the page takes a moment: nothing is opened if the person came back during it.
+        guard idleSeconds >= Self.chooseIdle else { return .waiting }
+        lastSent = Date()
+        let outcome = await list.choose(name, in: el)
+        let what = "“\(name)”", old = info.value.map { " (it showed “\($0)” before)" } ?? ""
+        let lost = " The user pressed a key or a mouse button meanwhile; a key may be lost. Tell them."
+        func nothing(_ why: String, _ kind: String) -> StepEnd { .stop("nothing was chosen in #\(id): \(why)", kind: kind) }
+        switch outcome {
+        case .chosen(let came):
+            onConfirmed?()
+            return .carriedOn("done: #\(id) now shows \(what)\(old).\(came ? lost : "")")
+        case .notOpened: return nothing("the list didn't open; the page may be covered by another window. Leave this dropdown to the user", "not_opened")
+        case .unreadable: return nothing("the list couldn't be read", "unreadable")
+        case .notThere: return nothing("the list has no option named exactly \(what)", "no_option")
+        case .twice: return nothing("the list has more than one option named \(what)", "twice")
+        case .greyedOut: return nothing("\(what) is greyed out", "greyed_out")
+        case .closed: return nothing("the list closed before the option could be pressed", "closed")
+        case .personCame: return nothing("the user pressed a key or a mouse button while the list was open, so it was closed. A key may be lost; tell them", "person")
+        case .stopped: return .stopped
+        case .stillOpen(let pressed): return .stop("the list of #\(id) may still be open\(pressed ? ", and \(what) was pressed" : "; nothing was chosen"). Look at the window", kind: "still_open")
+        case .unclear(let shows, let came):
+            let now = shows.map { "#\(id) now shows “\($0)”, not \(what)" } ?? "it isn't clear what #\(id) shows now"
+            return .stop("\(what) was pressed, but \(now)\(old). Look at the page; don't choose it again.\(came ? lost : "")", kind: "not_verified")
+        }
+    }
+
+    /// Why nothing is opened, or that the option is chosen already; nil when the list may be opened.
+    private func chooseRefusal(_ name: String, in hit: Hit, id: Int, started: TargetWindow) -> StepEnd? {
+        let el = hit.element, info = readPressInfo?(el) ?? axInfo(el)
+        guard windowMismatch(started) == nil else { return .stop("the window changed; look before going on", kind: "window") }
+        if let found = hit.found, Self.changedSinceFound(info, found) != nil {
+            return .stop("#\(id) is no longer the control that was found. Look again and call find_on_screen", kind: "changed")
+        }
+        // Measured in Chrome only. Elsewhere a list could open and stay open.
+        guard info.role == WebDropdown<AXUIElement>.role, readsAsMeasuredChrome,
+              isOnPage?(el) ?? NumberField.isInPage(el, role: { AX.string($0, kAXRoleAttribute) }, parent: { AX.element($0, kAXParentAttribute) }) else {
+            return .stop("#\(id) isn't a dropdown on a web page in Chrome that I can choose in", kind: "not_dropdown")
+        }
+        if let reason = pressRefusal?(info) { return .refused(reason) }
+        var named = info
+        named.value = nil   // what it shows now is neither its name nor the wanted option
+        for asked in [named, IrreversibleGuard.ElementInfo(title: name)] where classify(asked, el) != .safe {
+            let why = "choosing “\(name)” in \(Self.quoted(info.label)), which may not be undone"
+            _ = refuse(TaskHandback.refusal(forbidden: why), why)
+            return .refused("\(why). That is the user's to do")
+        }
+        if let no = notPressable(el, info, name: info.label) { return .stop(no.content as? String ?? "it can't be pressed", kind: "not_pressable") }
+        return info.value == name ? .carriedOn("#\(id) already shows “\(name)”; nothing was done") : nil
+    }
+
+    /// What the dropdown shows now, from the page as it is now: the page may have redrawn it. Nil when several fit and
+    /// none is the one that was used.
+    private func shownNow(_ el: AXUIElement, _ info: IrreversibleGuard.ElementInfo) -> String? {
+        var fits: [AXUIElement] = [], stack = [target.axWindow], seen = 0
+        while let node = stack.popLast(), seen < 3000 {
+            seen += 1
+            if AX.string(node, kAXRoleAttribute) == info.role {
+                let now = axInfo(node)
+                if now.label == info.label, now.domID == info.domID { fits.append(node) }
+                continue
+            }
+            stack += AX.children(node)
+        }
+        let one = fits.count == 1 ? fits.first : fits.first { CFEqual($0, el) }
+        return one.flatMap { AX.string($0, kAXValueAttribute) }
     }
 
     static let unknownIDAdvice = "Call find_on_screen again; ids last until the window moves or another window is chosen."

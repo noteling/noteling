@@ -17,6 +17,7 @@ enum PidEvents {
         #if DEBUG
         RealInputCheck.beforeSending("PidEvents.post")
         #endif
+        PersonInput.willSend(e)
         e.postToPid(pid)
     }
 
