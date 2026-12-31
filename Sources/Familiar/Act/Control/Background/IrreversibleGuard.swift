@@ -18,6 +18,8 @@ enum IrreversibleGuard {
         var inWebMenu = false
         /// Whether that item can be used, not greyed out. Read only for web menu items; nil when unreadable.
         var menuItemEnabled: Bool?
+        /// A number field on a web page, which takes typed text (`NumberField`, #484). False for a stepper.
+        var isWebNumberField = false
         /// The name the human would use for the control. AX often reports an empty title on web buttons, so empty
         /// strings fall through to the next source rather than hiding a description that says "Submit".
         var label: String { [title, description, domID].compactMap { $0 }.first { !$0.isEmpty } ?? "" }

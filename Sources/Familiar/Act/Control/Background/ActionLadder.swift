@@ -68,6 +68,12 @@ final class ActionLadder {
 
     static let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSecureTextField"]
 
+    /// Whether text can be typed into this control: a text field, or a web page's number field (#484).
+    static func takesTypedText(_ info: IrreversibleGuard.ElementInfo) -> Bool {
+        textRoles.contains(info.role ?? "") || info.isWebNumberField
+    }
+    private static let stepperAdvice = "is a stepper, not a field that takes typed text. Give it the focus and press the up or down arrow key to change it, then check its value."
+
     struct TypingFocus {
         let element: AXUIElement
         let info: IrreversibleGuard.ElementInfo
@@ -96,6 +102,9 @@ final class ActionLadder {
         await PidEvents.type(pid: pid, text: text, cancelled: stopped)
     }
     var captureTypingState: ((AXUIElement?) async -> AXSnapshot)?
+    /// Number fields (#484): select the whole value, true when the field says it is selected; and write the whole value.
+    var selectWholeValue: ((AXUIElement, String) async -> Bool)?
+    var writeWholeValue: ((AXUIElement, String) -> Void)?
     // The press boundary is injectable so policy revalidation can be checked without
     // granting tests permission to press a real application's controls.
     var readPressInfo: ((AXUIElement) -> IrreversibleGuard.ElementInfo)?
@@ -487,11 +496,15 @@ final class ActionLadder {
         case .type(let text, let id):
             guard let el = hits[id]?.element else { return .stop("no element #\(id)", kind: "other") }
             let info = readPressInfo?(el) ?? axInfo(el)
-            guard let role = info.role, Self.textRoles.contains(role) else { return .stop("#\(id) is not a text field", kind: "not_text") }
+            guard Self.takesTypedText(info) else {
+                return .stop(info.role == NumberField.role ? "#\(id) \(Self.stepperAdvice)" : "#\(id) is not a text field", kind: "not_text")
+            }
             let f = await focus(el, info: info, verdict: record)
             if case .confirmed? = verdict {} else { return end(f) }
             verdict = nil
             let r = await type(text, verdict: record)
+            // What was in a number field before goes into the step's line: the batch shows no other text of a done step.
+            if info.isWebNumberField, case .confirmed? = verdict, !isStopped(), !Task.isCancelled, let said = r.content as? String { return .carriedOn(said) }
             return end(r)
         case .key(let combo):
             let r = await key(combo, times: 1, hold: nil, batch: BatchPress(started: started, found: nil), verdict: record)
@@ -537,7 +550,7 @@ final class ActionLadder {
             let point = pointReading ?? target.pointReading
             if let el = point.hit(cg) {
                 let info = readPressInfo?(el) ?? axInfo(el)
-                if let role = info.role, Self.textRoles.contains(role) {
+                if Self.takesTypedText(info) {
                     caption("Clicking into the \(plainName(info))")
                     if let r = await focus(el, info: info) { return r }
                 }
@@ -659,7 +672,7 @@ final class ActionLadder {
         ghost?.pulse(count: 1)
         peek?.pulse += 1
         let v = await verify(before: before, element: el, cropAroundCG: point, expecting: .anyChange, counts: true,
-                             focusAloneIsUnclear: readsAsMeasuredChrome && !Self.textRoles.contains(late.role ?? ""))
+                             focusAloneIsUnclear: readsAsMeasuredChrome && !Self.takesTypedText(late))
         Log.info("bg: rung=ax.press “\(info.label.prefix(40))” \(v)")
         report?(v)
         if let approval = permission.approval { return Self.guardedPressResult(info.label, asked: approval.asked, v) }
@@ -739,13 +752,16 @@ final class ActionLadder {
 
     private func type(_ text: String, verdict report: ((Verdict) -> Void)? = nil) async -> ToolResult {
         caption("Typing “\(text.prefix(40))\(text.count > 40 ? "…" : "")”")
-        guard let focus = typingFocus(), focus.belongsToTarget,
-              let role = focus.info.role, Self.textRoles.contains(role) else { return typingNeedsFocus }
+        guard let focus = typingFocus(), focus.belongsToTarget, let role = focus.info.role else { return typingNeedsFocus }
+        guard Self.takesTypedText(focus.info) else {
+            return role == NumberField.role ? .text("Not done: “\(plainName(focus.info))” \(Self.stepperAdvice) No text was entered.") : typingNeedsFocus
+        }
         let field = focus.element
         let info = focus.info
         if case .forbidden(let why) = IrreversibleGuard.classifyType(into: info) {
             return refuse(TaskHandback.refusal(forbidden: why), "Not done: \(why). Noteling never types there.")
         }
+        if info.isWebNumberField { return await typeNumber(text, focus, verdict: report) }
         // #333: posted keys turn "\n" into Return, which can send a filled composer. A text area takes the newlines
         // through the Accessibility insert below instead (no key is posted); any other field refuses before typing.
         var keysMaySend = false
@@ -771,25 +787,11 @@ final class ActionLadder {
             guard !isStopped(), !Task.isCancelled else { return .text("Stopped.", isError: true) }
             guard typingFocusStillMatches(focus) else { return typingNeedsFocus }
             if let refused = typedDefaultPressRefusal(text) { return refused }
-            let progress = TypedIntoSheet()
-            lastSent = Date()
-            if inSheet {
-                let keys = readsKeyWindow, sheet = target.axWindow, stopped = isStopped
-                await postTypedText(target.pid, text) {
-                    if stopped() || progress.lost { return true }
-                    guard !self.sheetClosed, keys.takesKeys(sheet) else { progress.lost = true; return true }
-                    progress.characters += 1
-                    return false
-                }
-            } else {
-                await postTypedText(target.pid, text, isStopped)
+            switch await postText(text, inSheet: inSheet) {
+            case .ended(let result): return result
+            case .posted: inputWasPosted = true
+            case .nothingPosted: break
             }
-            if isStopped() { return .text("Stopped.", isError: true) }
-            if progress.lost, progress.characters > 0 {
-                logBatch("bg: typing in a sheet stopped after=\(progress.characters) of=\(text.count)")
-                return .text("Typing stopped partway: the sheet stopped taking keys. Some of the text may already be there. Inspect the window before typing again.", isError: true)
-            }
-            inputWasPosted = !progress.lost
             if inputWasPosted {
                 let v = await verify(before: before, element: field, cropAroundCG: nil, expecting: expecting, counts: true)
                 Log.info("bg: rung=pid.keys \(v)")
@@ -827,6 +829,99 @@ final class ActionLadder {
         }
     }
 
+    private enum Posted { case posted, nothingPosted, ended(ToolResult) }
+
+    /// Sends the text as keys. In a sheet it stops as soon as the sheet no longer takes keys.
+    private func postText(_ text: String, inSheet: Bool) async -> Posted {
+        let progress = TypedIntoSheet()
+        lastSent = Date()
+        if inSheet {
+            let keys = readsKeyWindow, sheet = target.axWindow, stopped = isStopped
+            await postTypedText(target.pid, text) {
+                if stopped() || progress.lost { return true }
+                guard !self.sheetClosed, keys.takesKeys(sheet) else { progress.lost = true; return true }
+                progress.characters += 1
+                return false
+            }
+        } else {
+            await postTypedText(target.pid, text, isStopped)
+        }
+        if isStopped() { return .ended(.text("Stopped.", isError: true)) }
+        if progress.lost, progress.characters > 0 {
+            logBatch("bg: typing in a sheet stopped after=\(progress.characters) of=\(text.count)")
+            return .ended(.text("Typing stopped partway: the sheet stopped taking keys. Some of the text may already be there. Inspect the window before typing again.", isError: true))
+        }
+        return progress.lost ? .nothingPosted : .posted
+    }
+
+    /// A web page's number field (#484). Unlike text, a number replaces what is there: added to it, it would be another
+    /// number. It goes in once, by keys, or as a whole value when keys can't be sent; the field is then read back.
+    private func typeNumber(_ text: String, _ focus: TypingFocus, verdict report: ((Verdict) -> Void)?) async -> ToolResult {
+        let field = focus.element, name = plainName(focus.info)
+        guard NumberField.number(text) != nil else {
+            return .text("Not done: “\(name)” takes only a number, so nothing was typed. Send digits, with “.” for decimals, and no spaces, units, thousands separators or new line.")
+        }
+        ghost?.underline(rectCG: axFrame(field))
+        let inSheet = targetIsSheet
+        var byKeys = !target.sharedWithHuman && !target.isMinimized
+        if byKeys { byKeys = await keysRefusal(sheet: inSheet ? target.axWindow : nil) == nil }
+        guard await clear() else { return busyResult }
+        axSet(field, kAXFocusedAttribute, kCFBooleanTrue)
+        let before = await typingSnapshot(field)
+        guard !isStopped(), !Task.isCancelled else { return .text("Stopped.", isError: true) }
+        guard typingFocusStillMatches(focus) else { return typingNeedsFocus }
+        guard let held = before.value else {
+            return .text("Not done: I couldn't read what is in “\(name)”, so nothing was typed. Take a screenshot; if it is empty, press the digits one at a time as keys.")
+        }
+        if NumberField.same(held, text) {
+            report?(.confirmed("the number was already there"))
+            return .text("OK — “\(name)” already holds “\(held)”; nothing was typed.")
+        }
+        if byKeys {
+            if !held.isEmpty {
+                guard await selectWhole(field, held) else {
+                    return .text("Not done: “\(name)” already holds “\(held)” and I couldn't select it, so nothing was typed. Press End, then BackSpace until it is empty, and type again.")
+                }
+                guard !isStopped(), !Task.isCancelled else { return .text("Stopped.", isError: true) }
+                guard typingFocusStillMatches(focus) else { return typingNeedsFocus }
+            }
+            switch await postText(text, inSheet: inSheet) {
+            case .ended(let result): return result
+            case .posted: break
+            case .nothingPosted: byKeys = false
+            }
+        }
+        if !byKeys {
+            if sheetClosed { return Self.sheetClosedFirst }
+            lastSent = Date()
+            if let writeWholeValue { writeWholeValue(field, text) } else { axSet(field, kAXValueAttribute, text as CFString) }
+        }
+        let v = await verify(before: before, element: field, cropAroundCG: nil, expecting: .numberIs(text), counts: true)
+        Log.info("bg: rung=\(byKeys ? "pid.keys" : "ax.value") number \(v)")
+        switch v {
+        case .confirmed:
+            report?(v)
+            return .text("OK — “\(name)” now holds “\(text)”" + (held.isEmpty ? "." : "; “\(held)” was there before and was replaced."))
+        case .unverifiable(let why), .noEffect(let why):
+            report?(.unverifiable(why))
+            return .text("Not confirmed: “\(text)” was sent to “\(name)” once, but \(why). Take a screenshot before typing there again.")
+        }
+    }
+
+    /// Selects everything in the field without a key. True only when the field then says that all of it is selected.
+    private func selectWhole(_ field: AXUIElement, _ held: String) async -> Bool {
+        if let selectWholeValue { return await selectWholeValue(field, held) }
+        let length = axNumber(field, kAXNumberOfCharactersAttribute).map { Int($0) } ?? held.utf16.count
+        var range = CFRange(location: 0, length: length)
+        guard length > 0, let value = AXValueCreate(.cfRange, &range) else { return false }
+        axSet(field, kAXSelectedTextRangeAttribute, value)
+        for wait in [0, 0.05, 0.1, 0.2] {
+            await sleep(wait)
+            if ActionVerifier.range(field, kAXSelectedTextRangeAttribute) == [0, length] { return true }
+        }
+        return false
+    }
+
     /// The refusal for a key that would type into the focused password field or sign in from it; nil when the key may go.
     private func passwordKeyRefusal(_ combo: String) -> ToolResult? {
         guard let info = typingFocus()?.info, case .forbidden(let why) = IrreversibleGuard.classifyPasswordKey(combo, into: info) else { return nil }
@@ -862,7 +957,8 @@ final class ActionLadder {
 
     private func typingFocusStillMatches(_ expected: TypingFocus) -> Bool {
         guard let current = typingFocus(), current.belongsToTarget,
-              CFEqual(current.element, expected.element), current.info.role == expected.info.role else { return false }
+              CFEqual(current.element, expected.element), current.info.role == expected.info.role,
+              current.info.isWebNumberField == expected.info.isWebNumberField else { return false }
         if case .forbidden = IrreversibleGuard.classifyType(into: current.info) { return false }
         return true
     }
@@ -1667,6 +1763,7 @@ final class ActionLadder {
         var info = elementInfo(reading: { AX.string(el, $0) })
         info.isDefaultButton = SheetReading.live.isDefaultButton(el)
         readMenuPlace(el, into: &info)
+        info.isWebNumberField = NumberField.isWebField(el, role: info.role)
         return info
     }
 

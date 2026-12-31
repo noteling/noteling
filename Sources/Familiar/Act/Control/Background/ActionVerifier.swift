@@ -26,7 +26,7 @@ struct AXSnapshot: Equatable {
 }
 
 enum ActionVerifier {
-    enum Expectation: Equatable { case anyChange, focusOn, valueContains(String), valueChanged, scrolled }
+    enum Expectation: Equatable { case anyChange, focusOn, valueContains(String), numberIs(String), valueChanged, scrolled }
 
     /// The crop taken around the action point, in capture pixels, and the grid it is reduced to.
     static let cropSize = CGSize(width: 160, height: 120)
@@ -118,6 +118,11 @@ enum ActionVerifier {
             guard let v = after.value else { return fromScreen("value unreadable") }
             if contains(v, s) { return fromAX("value now contains “\(clip(s))”") }
             return .noEffect(before.value == v ? "value unchanged: \(quote(v))" : "value changed to \(quote(v)) but does not contain “\(clip(s))”")
+
+        case .numberIs(let s):   // the whole value, as a number: "2.56" isn't 6, "6.0" is
+            guard let v = after.value else { return fromScreen("value unreadable") }
+            if NumberField.same(v, s) { return fromAX("the number is now \(quote(v))") }
+            return .noEffect(before.value == v ? "value unchanged: \(quote(v))" : "value changed to \(quote(v)), which isn't \(clip(s))")
 
         case .valueChanged:
             guard let v = after.value else { return fromScreen("value unreadable") }
@@ -294,7 +299,7 @@ enum ActionVerifier {
         return (v as? NSNumber)?.boolValue
     }
 
-    private static func range(_ el: AXUIElement, _ attr: String) -> [Int]? {
+    static func range(_ el: AXUIElement, _ attr: String) -> [Int]? {
         var v: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success, let v,
               CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
