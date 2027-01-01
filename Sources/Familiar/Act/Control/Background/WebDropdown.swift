@@ -20,6 +20,25 @@ struct WebDropdown<Element> {
         case unclear(shows: String?, personCame: Bool)
         /// The list didn't close, whether or not the option was pressed.
         case stillOpen(pressed: Bool)
+
+        /// For the log: never an option's name or other text of the page.
+        var logged: String {
+            func and(_ came: Bool) -> String { came ? " person_came" : "" }
+            return switch self {
+            case .chosen(let came): "chosen" + and(came)
+            case .notOpened: "not_opened"
+            case .unreadable: "unreadable"
+            case .notThere: "no_option"
+            case .twice: "twice"
+            case .greyedOut: "greyed_out"
+            case .closed: "closed"
+            case .personCame: "person_came"
+            case .personClicked: "person_clicked"
+            case .stopped: "stopped"
+            case .unclear(let shows, let came): (shows == nil ? "unclear" : "shows_other") + and(came)
+            case .stillOpen(let pressed): pressed ? "still_open pressed" : "still_open"
+            }
+        }
     }
 
     /// Whether the list is open; nil when that can't be read.

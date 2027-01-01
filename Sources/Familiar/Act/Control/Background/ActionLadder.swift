@@ -585,8 +585,11 @@ final class ActionLadder {
         if let clicks { list.personClicked = { clicks.clicked } }
         var late = false
         list.mayOpenLate = { late = true }
+        var escaped = false
+        list.escape = { [escape = list.escape] in escaped = true; escape() }
         lastSent = Date()
         let outcome = await list.choose(name, in: el)
+        logBatch("bg: rung=ax.choose \(outcome.logged) escape=\(escaped ? "yes" : "no")")
         if late { watchLateList(list, el, clicks) } else { clicks?.end() }
         let what = "“\(name)”", old = info.value.map { " (it showed “\($0)” before)" } ?? ""
         let lost = " The user pressed a key or a mouse button meanwhile; a key may be lost. Tell them."
