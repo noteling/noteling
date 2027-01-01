@@ -85,7 +85,7 @@ struct WebDropdownTests {
         #expect(f.captions.contains { $0.contains("Waiting") } == false)
         #expect(f.said(result).contains("done: #1 now shows “French” (it showed “English” before)"))
         #expect(f.confirmed == 1)
-        #expect(f.logged == ["bg: do_steps n=1 ran=1 end=done"])
+        #expect(f.logged == ["bg: rung=ax.choose chosen escape=no", "bg: do_steps n=1 ran=1 end=done"])
     }
 
     @Test
@@ -288,7 +288,7 @@ struct WebDropdownTests {
 
         #expect(f.did == ["open"] && f.isOpen)
         #expect(f.said(result).contains("nothing was chosen") && f.said(result).contains("left to them"))
-        #expect(f.logged == ["bg: do_steps n=1 ran=1 end=stop:person at=choose"])
+        #expect(f.logged == ["bg: rung=ax.choose person_clicked escape=no", "bg: do_steps n=1 ran=1 end=stop:person at=choose"])
         #expect(!f.isWatched)
     }
 
@@ -380,7 +380,7 @@ struct WebDropdownTests {
 
         #expect(f.did == ["open", "escape"])
         #expect(f.said(result).contains("A key may be lost"))
-        #expect(f.logged == ["bg: do_steps n=1 ran=1 end=stop:person at=choose"])
+        #expect(f.logged == ["bg: rung=ax.choose person_came escape=yes", "bg: do_steps n=1 ran=1 end=stop:person at=choose"])
     }
 
     @Test
@@ -452,6 +452,62 @@ struct WebDropdownTests {
         #expect(f.confirmed == 0)
     }
 
+    // MARK: the log (#491)
+
+    /// One way a choice can end: the option asked for, the page and the person, and the log line wanted.
+    struct Ending: CustomTestStringConvertible, Sendable {
+        let line: String, option: String
+        let set: @MainActor @Sendable (WebDropdownTests.Fixture) -> Void
+        var testDescription: String { "\(option): \(line)" }
+        init(_ line: String, _ option: String = "French", _ set: @escaping @MainActor @Sendable (WebDropdownTests.Fixture) -> Void = { _ in }) {
+            self.line = line; self.option = option; self.set = set
+        }
+    }
+
+    nonisolated private static let endings: [Ending] = [
+        Ending("chosen escape=no"),
+        Ending("chosen escape=yes") { $0.closesOnPress = false },
+        Ending("chosen person_came escape=no") { f in f.onPress = { f.lastInput = f.time } },
+        Ending("not_opened escape=no") { $0.opens = false },
+        Ending("unreadable escape=yes", "Unread"),
+        Ending("no_option escape=yes", "Klingon"),
+        Ending("twice escape=yes", "Twin"),
+        Ending("greyed_out escape=yes", "Grey"),
+        Ending("closed escape=no") { f in f.onRead = { f.isOpen = false } },
+        Ending("person_came escape=yes") { f in f.onRead = { f.lastInput = f.time } },
+        Ending("person_clicked escape=no") { $0.opensAfter = 3; $0.clickAt = 2 },
+        Ending("stopped escape=no") { $0.opensAfter = 8; $0.stopAt = 2 },
+        Ending("stopped escape=yes") { f in f.onRead = { f.stopAt = 0 } },
+        Ending("shows_other escape=no") { $0.becomes = { _ in "German" } },
+        Ending("shows_other person_came escape=yes") { f in f.becomes = { _ in "German" }; f.closesOnPress = false; f.onPress = { f.lastInput = f.time } },
+        Ending("unclear escape=no") { $0.becomes = { _ in nil } },
+        Ending("still_open escape=yes", "Grey") { $0.closesOnEscape = false },
+        Ending("still_open pressed escape=yes") { $0.closesOnPress = false; $0.closesOnEscape = false },
+    ]
+
+    @Test(arguments: endings)
+    func everyEndingIsLoggedOnceWithItsEscapeAndNoTextOfThePage(_ ending: Ending) async {
+        let f = Fixture()
+        ending.set(f)
+
+        _ = await f.choose(ending.option)
+        let sent = f.did.contains("escape")
+        await f.watchingEnds()
+
+        #expect(f.logged.filter { $0.contains("rung=") } == ["bg: rung=ax.choose \(ending.line)"])
+        #expect(ending.line.hasSuffix(sent ? "escape=yes" : "escape=no"))
+        for text in [ending.option, "Language", "English", "German"] { #expect(!f.logged.contains { $0.contains(text) }) }
+    }
+
+    @Test
+    func aChoiceThatOpensNoListHasNoLineOfItsOwn() async {
+        let f = Fixture()
+        _ = await f.choose("English")
+        f.busy = true
+        _ = await f.choose("French")
+        #expect(f.did.isEmpty && !f.logged.contains { $0.contains("rung=") })
+    }
+
     // MARK: reading it again afterwards
 
     /// A made-up page: its parts from top to bottom, "x" for text, "Name" for a dropdown of that name.
@@ -496,7 +552,7 @@ struct WebDropdownTests {
 
     /// A page with one dropdown, a person, and a clock that only moves when something waits.
     @MainActor
-    private final class Fixture {
+    final class Fixture {
         let ladder: ActionLadder
         var info = IrreversibleGuard.ElementInfo(role: "AXPopUpButton", title: "Language", value: "English")
         var onPage = true, opens = true, closesOnPress = true, closesOnEscape = true, isOpen = false, busy = false
