@@ -308,6 +308,58 @@ struct UnseenPressTests {
         #expect(p.text(await p.ladder.clickElement(id: 1)).hasPrefix("Pressed “Brazil” once. The result can't be seen"))
     }
 
+    // MARK: a button or a dropdown
+
+    /// Chrome's buttons have a value too, and pressing one normally leaves it as it was: that says nothing about the press.
+    private static let answers: [(name: String, change: @Sendable (inout AXSnapshot, Int) -> Void)] = [
+        ("title", { $0.windowTitle = "Latest Earthquakes \($1)" }), ("text", { $0.textDigest = 1 + $1 }), ("window", { $0.windowCount = 1 + $1 })]
+
+    @Test(arguments: ["AXButton", "AXLink"], [0, 1, 2])
+    func aButtonWhosePageAnsweredIsDone(_ role: String, _ n: Int) async {
+        let p = Page(degraded: false)
+        p.control = (role, ""); p.pageDoes = Self.answers[n].change
+        _ = await p.find()
+        let batch = p.text(await p.ladder.doSteps([["press": 1], ["press": 1]]))
+        #expect(batch.hasPrefix("1. done (press #1)\n2. done (press #1)"), "\(Self.answers[n].name): \(batch)")
+        #expect(p.text(await p.ladder.clickElement(id: 1)) == "OK — pressed “Brazil”")
+        #expect(p.presses == 3 && p.looks == 6, "one look before and one after each press")
+    }
+
+    /// The changes are those the run logged for “Fruit”.
+    @Test func aDropdownThatOpensItsListIsDone() async {
+        let p = Page(degraded: false)
+        p.control = ("AXPopUpButton", "Apple")
+        p.pageDoes = { s, n in
+            s.focused = n == 0
+            if n > 0 { s.appFocusedElementID = "AXMenuItem @88,721 53x5"; s.textDigest = 2 }
+        }
+        _ = await p.find()
+        #expect(p.text(await p.ladder.clickElement(id: 1)) == "OK — pressed “Brazil”")
+        #expect(p.presses == 1 && p.looks == 2)
+    }
+
+    @Test(arguments: [("AXButton", ""), ("AXPopUpButton", "Apple")])
+    func focusAloneIsNoAnswerForThemEither(_ role: String, _ value: String) async {
+        let p = Page(degraded: false)
+        p.control = (role, value)
+        p.pageDoes = { s, n in if n > 0 { s.focused = true; s.appFocusedElementID = "\(role) “Brazil”" } }
+        _ = await p.find()
+        #expect(p.text(await p.ladder.clickElement(id: 1)).hasPrefix("Pressed “Brazil” once. The result can't be seen"))
+        #expect(p.text(await p.ladder.clickElement(id: 1)).hasPrefix("Not pressed yet"))
+        #expect(p.presses == 1)
+    }
+
+    /// A box is different: its value is the answer, so text that changed somewhere else isn't.
+    @Test(arguments: ["AXCheckBox", "AXRadioButton", "AXSwitch"])
+    func aBoxThatReadsTheSameIsUnseenThoughTextChanged(_ role: String) async {
+        let p = Page(degraded: false)
+        p.control = (role, "0"); p.pageDoes = { s, n in s.textDigest = 1 + n }
+        _ = await p.find()
+        #expect(p.text(await p.ladder.clickElement(id: 1)).hasPrefix("Pressed “Brazil” once. The result can't be seen"))
+        #expect(p.text(await p.ladder.doSteps([["press": 1]])).hasPrefix("1. stopped: Not pressed yet"))
+        #expect(p.presses == 1)
+    }
+
     // MARK: the mouse on loan
 
     @Test(arguments: ["left_click", "double_click", "left_mouse_down"])
@@ -434,6 +486,11 @@ struct UnseenPressTests {
         /// “Accept terms”, a second box far from the first.
         var otherIsTicked = false
         var boxRole = "AXCheckBox"
+        /// Another control in the place of the box; its value never changes.
+        var control: (role: String, value: String)? { didSet { pageIsReadable = true } }
+        /// What the page shows after that many presses.
+        var pageDoes: (inout AXSnapshot, Int) -> Void = { _, _ in }
+        var looks = 0
         /// How often a control's state was read.
         var stateReads = 0
         var fieldRole = "AXTextField"
@@ -458,13 +515,14 @@ struct UnseenPressTests {
             ladder.readFrame = { [unowned self] in !pageIsReadable ? nil : CFEqual($0, other) ? CGRect(x: 140, y: 700, width: 14, height: 14) : box }
             ladder.pointReading = .init(hit: { [unowned self] at in pageIsReadable && box.contains(at) ? element : nil }, pressable: { _ in true },
                                         role: { [unowned self] _ in boxRole }, enabled: { _ in true }, parent: { _ in nil })
-            ladder.readPressInfo = { _ in .init(role: "AXCheckBox", title: "Brazil") }
+            ladder.readPressInfo = { [unowned self] _ in .init(role: control?.role ?? "AXCheckBox", title: "Brazil") }
             ladder.matchOverride = { [unowned self] query, _ in
                 !pageIsReadable ? [] : query == "Brazil" ? [(element, "CheckBox “Brazil” pressable")]
                     : query == "Accept terms" ? [(other, "CheckBox “Accept terms” pressable")] : []
             }
             ladder.readShown = { [unowned self] in
                 stateReads += 1
+                if let control { return Shown.read(role: control.role, subrole: { nil }, names: { ["Brazil"] }, value: { control.value }) }
                 return !pageIsReadable ? nil : (CFEqual($0, other) ? otherIsTicked : reads()) ? .ticked : .notTicked
             }
             ladder.takeSnapshot = { [unowned self] in look() }
@@ -503,6 +561,12 @@ struct UnseenPressTests {
         }
         private func look() -> AXSnapshot {
             var s = UnseenPressTests.snap(hidden: cover())
+            looks += 1
+            if let control {
+                s.value = control.value
+                pageDoes(&s, presses)
+                return s
+            }
             if typing {
                 typedLooks += 1
                 s.value = fieldReads[min(typedLooks, fieldReads.count - 1)]

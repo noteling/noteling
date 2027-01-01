@@ -224,10 +224,11 @@ enum ActionVerifier {
     /// Polls `after` at the given delays and returns the first verdict that is neither `noEffect` nor owed to a missing picture, else the last one.
     /// `focusAloneIsUnclear`: focus alone doesn't end the looking, and when the last look shows nothing more, or
     /// has no picture to show it, the verdict is `unverifiable`.
-    /// `press`: a control other than a text field was pressed. In a hidden window its focus alone, or any change while
-    /// its own value stays the same, isn't the answer yet. While the window is hidden, `hiddenMs` follow for a late answer.
+    /// `press`: a control other than a text field was pressed. In a hidden window its focus alone isn't the answer yet.
+    /// `ticks`: its value is its tick, so there no change is the answer while that value stays the same. A button's value
+    /// normally stays as it was. While the window is hidden, `hiddenMs` follow for a late answer.
     static func verify(before: AXSnapshot, expecting: Expectation, pollMs: [Int] = [80, 200, 400], hiddenMs: [Int] = hiddenPollMs,
-                       trustAX: Bool = true, focusAloneIsUnclear: Bool = false, press: Bool = false,
+                       trustAX: Bool = true, focusAloneIsUnclear: Bool = false, press: Bool = false, ticks: Bool = false,
                        after: () async -> AXSnapshot) async -> Verdict {
         var last = Verdict.noEffect("not checked")
         var focusAlone: Verdict?      // what the first look at it would have returned
@@ -242,7 +243,7 @@ enum ActionVerifier {
             hidden = now.hidden
             last = verdict(before: before, after: now, expecting: expecting, trustAX: trustAX)
             if press, hidden, screenChanged(before, now) != true,
-               onlyGainedFocus(before, now) || before.value != nil && now.value == before.value {
+               onlyGainedFocus(before, now) || ticks && before.value != nil && now.value == before.value {
                 let read = changes(before, now)
                 last = .unverifiable("\(read.isEmpty ? "no accessibility change" : read.joined(separator: ", ")); \(hiddenOld)")
             }

@@ -966,7 +966,8 @@ final class ActionLadder {
         ghost?.pulse(count: 1)
         peek?.pulse += 1
         let v = await verify(before: before, element: el, cropAroundCG: point, expecting: .anyChange, counts: true,
-                             focusAloneIsUnclear: readsAsMeasuredChrome && !Self.takesTypedText(late), press: !Self.takesTypedText(late))
+                             focusAloneIsUnclear: readsAsMeasuredChrome && !Self.takesTypedText(late), press: !Self.takesTypedText(late),
+                             ticks: Shown.tickRoles.contains(late.role ?? ""))
         Log.info("bg: rung=ax.press “\(info.label.prefix(40))” \(v)")
         report?(v)
         if ActionVerifier.isUnseen(v) { noteUnseen(at: point, frame: axFrame(el), element: el, was: was) }
@@ -1971,20 +1972,20 @@ final class ActionLadder {
 
     /// `counts`: a confirmed change here is a step that got somewhere, which a report after a refusal needs (#428).
     private func verify(before: AXSnapshot, element: AXUIElement?, cropAroundCG: CGPoint?, expecting: ActionVerifier.Expectation,
-                        counts: Bool = false, focusAloneIsUnclear: Bool = false, press: Bool = false) async -> Verdict {
-        let verdict = await readVerdict(before: before, element: element, cropAroundCG: cropAroundCG, expecting: expecting, focusAloneIsUnclear, press)
+                        counts: Bool = false, focusAloneIsUnclear: Bool = false, press: Bool = false, ticks: Bool = false) async -> Verdict {
+        let verdict = await readVerdict(before: before, element: element, cropAroundCG: cropAroundCG, expecting: expecting, focusAloneIsUnclear, press, ticks)
         if counts, case .confirmed = verdict { onConfirmed?() }
         return verdict
     }
 
-    private func readVerdict(before: AXSnapshot, element: AXUIElement?, cropAroundCG: CGPoint?, expecting: ActionVerifier.Expectation, _ focusAloneIsUnclear: Bool, _ press: Bool) async -> Verdict {
+    private func readVerdict(before: AXSnapshot, element: AXUIElement?, cropAroundCG: CGPoint?, expecting: ActionVerifier.Expectation, _ focusAloneIsUnclear: Bool, _ press: Bool, _ ticks: Bool) async -> Verdict {
         if let verifyOverride { return await verifyOverride(expecting) }
         let t = target
         // Electron echoes AX writes without applying them, and a Chromium window with no web tree has nothing to read: pixels only.
         let trustAX = t.toolkit != .electron && !t.axDegraded
         let scripted = takeSnapshot
         return await ActionVerifier.verify(before: before, expecting: expecting, pollMs: [80, 200, 400], hiddenMs: hiddenPollMs, trustAX: trustAX,
-                                           focusAloneIsUnclear: focusAloneIsUnclear, press: press) {
+                                           focusAloneIsUnclear: focusAloneIsUnclear, press: press, ticks: ticks) {
             if let scripted { return scripted() }
             return await ActionVerifier.snapshot(target: t, element: element, cropAroundCG: cropAroundCG)
         }

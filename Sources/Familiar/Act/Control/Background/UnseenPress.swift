@@ -13,10 +13,13 @@ enum Shown: Equatable {
         }
     }
 
+    /// Controls whose value is their tick.
+    static let tickRoles: Set<String> = ["AXCheckBox", "AXRadioButton", "AXSwitch"]
+
     /// Nil for any other control. `value` is asked for only when the role has a state to tell.
     static func read(role: String?, subrole: () -> String?, names: () -> [String], value: () -> String?) -> Shown? {
         switch role {
-        case "AXCheckBox", "AXRadioButton", "AXSwitch":
+        case let role? where tickRoles.contains(role):
             guard subrole() != "AXTabButton" else { return nil }
             switch value() {
             case "1": return .ticked
