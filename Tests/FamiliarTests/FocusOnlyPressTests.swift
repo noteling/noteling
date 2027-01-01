@@ -17,7 +17,7 @@ struct FocusOnlyPressTests {
         return s
     }
     private static let onlyFocus = "Only the focus moved to “Next”; I saw nothing else change. Take a screenshot before pressing it again."
-    private static let nothing = "Pressed “Next”; I saw nothing change. Take a screenshot before pressing it again."
+    private static let nothing = "Pressed “Next”; I saw nothing change. Take a screenshot before pressing it again. If that shows no change either, call ask_for_the_mouse with a one-line reason."
 
     // MARK: the looks
 
@@ -194,8 +194,11 @@ struct FocusOnlyPressTests {
             #expect(!f.text(r).contains("Only the focus"), "\(toolkit)")
             #expect(f.text(r).hasPrefix("OK — pressed “Next”"), "\(toolkit)")
             let still = Fixture(after: Self.quiet, toolkit, degraded: degraded)
-            #expect(still.text(await still.ladder.clickElement(id: 1)).hasPrefix("needs_foreground: “Next” did not react"), "\(toolkit)")
-            #expect(still.text(await still.click()).hasPrefix("needs_foreground: nothing pressable at"), "\(toolkit)")
+            // Chrome keeps to one press also when its page couldn't be read at the start (#487).
+            let pressed = still.text(await still.ladder.clickElement(id: 1))
+            #expect(toolkit == .chromium ? pressed == Self.nothing : pressed.hasPrefix("needs_foreground: “Next” did not react"), "\(toolkit)")
+            let clicked = still.text(await still.click())
+            #expect(toolkit == .chromium ? clicked == Self.nothing : clicked.hasPrefix("needs_foreground: nothing pressable at"), "\(toolkit)")
         }
     }
 

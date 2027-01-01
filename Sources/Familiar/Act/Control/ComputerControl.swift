@@ -9,7 +9,7 @@ final class ComputerController {
     static let toolsetDefinition: [String: Any] = ["type": "computer_toolset_20260801"]
     static let findDefinition: [String: Any] = [
         "name": "find_on_screen",
-        "description": "Find UI elements in the task window by their visible text (button labels, field names, menu items, link text) via Accessibility. Offscreen input permission still searches the task window. Only a full desktop-control grant searches the frontmost window. Returns each match's #id, role and center in screenshot pixel coordinates; in the background lane press it with click_element by id. Finds nothing in canvas-like content.",
+        "description": "Find UI elements in the task window by their visible text (button labels, field names, menu items, link text) via Accessibility. Offscreen input permission still searches the task window. Only a full desktop-control grant searches the frontmost window. Returns each match's #id, role and center in screenshot pixel coordinates, whether a box is ticked and what a dropdown shows; in the background lane press it with click_element by id. Finds nothing in canvas-like content.",
         "input_schema": ["type": "object", "properties": [
             "query": ["type": "string", "description": "Text to look for, case-insensitive substring"],
             "queries": ["type": "array", "items": ["type": "string"], "minItems": 1, "maxItems": ActionLadder.maxQueries,
@@ -18,7 +18,7 @@ final class ComputerController {
     ]
     static let doStepsDefinition: [String: Any] = [
         "name": "do_steps",
-        "description": "Background lane: run 1 to 12 steps in a row on controls by #id from find_on_screen, then get one screenshot. Each step is {\"press\": id}, {\"type\": text, \"into\": id} (focus that field, then type), {\"choose\": option, \"in\": id} (a web page's dropdown, by the option's exact name; it waits for a pause of the user's) or {\"key\": combo}. Every step is verified like click_element and typing; the batch stops at the first step that isn't verified and says which steps did not run. A control that needs the user's approval is handled as in click_element, and the batch stops if the user declines. A key that changes nothing is noted and the batch goes on.",
+        "description": "Background lane: run 1 to 12 steps in a row on controls by #id from find_on_screen, then get one screenshot. Each step is {\"press\": id}, {\"type\": text, \"into\": id} (focus that field, then type), {\"choose\": option, \"in\": id} (a web page's dropdown, by the option's exact name; it waits for a pause of the user's) or {\"key\": combo}. Every step is verified like click_element and typing; the batch stops at the first step that isn't verified and says which steps did not run. A control that needs the user's approval is handled as in click_element, and the batch stops if the user declines. A key that changes nothing is noted and the batch goes on; it stops when the window is covered, so that the result can't be seen.",
         "input_schema": ["type": "object", "properties": [
             "steps": ["type": "array", "minItems": 1, "maxItems": ActionLadder.maxSteps, "items": ["type": "object", "properties": [
                 "press": ["type": "integer", "description": "#id to press"],
@@ -202,6 +202,8 @@ final class ComputerController {
         return s
     }()
 
+    /// Where the cursor is; tests say it.
+    var cursorNow: (() -> CGPoint?)?
     // Native event dispatch is replaceable for isolated controller transition tests.
     var dispatchEvent: (CGEvent) -> Void = { e in
         #if DEBUG
@@ -1103,6 +1105,8 @@ final class ComputerController {
             caption("\(name.replacingOccurrences(of: "_", with: " ").capitalized) at \(x), \(y)")
             await glide(to: p)
             if interrupted { return .text("Stopped.", isError: true) }
+            if name != "right_click", name != "middle_click", grantActive, let held = await ladder?.holdOnce(at: p) { return held }
+            if interrupted { return .text("Stopped.", isError: true) }
             if let refused = clickRefusal(at: p) { return refused }   // read where it lands, just before the button
             let flags = Self.flags(input["text"] as? String)
             switch name {
@@ -1132,7 +1136,9 @@ final class ComputerController {
             post(mouse(.leftMouseUp, interrupted ? (currentCG() ?? a) : b, .left))
             return interrupted ? .text("Stopped.", isError: true) : .text("OK")
         case "left_mouse_down":
-            guard let p = currentCG() else { return .text("No cursor.", isError: true) }
+            guard let p = cursorNow?() ?? currentCG() else { return .text("No cursor.", isError: true) }
+            if grantActive, let held = await ladder?.holdOnce(at: p) { return held }
+            if interrupted { return .text("Stopped.", isError: true) }
             if let refused = clickRefusal(at: p) { return refused }
             post(mouse(.leftMouseDown, p, .left)); return .text("OK")
         case "left_mouse_up":
@@ -1146,6 +1152,7 @@ final class ComputerController {
             let amount = Int((input["scroll_amount"] as? NSNumber)?.intValue ?? 3)
             if let p = cgPoint(input["coordinate"]) { await glide(to: p) }
             if interrupted { return .text("Stopped.", isError: true) }
+            ladder?.forgetUnseen()
             caption("Scrolling \(dir)")
             let lines = Int32(max(1, amount) * 3)
             let (v, h): (Int32, Int32) = dir == "up" ? (lines, 0) : dir == "down" ? (-lines, 0) : dir == "left" ? (0, lines) : (0, -lines)
@@ -1376,7 +1383,7 @@ final class ComputerController {
             guard let ladder else { return .text("No target window.", isError: true) }
             beginBackgroundTaskIfNeeded(for: "find_on_screen")
             await awaitWarmUp()
-            return stopped ? .text("Stopped.", isError: true) : ladder.find(queries: queries)
+            return stopped ? .text("Stopped.", isError: true) : await ladder.findSettled(queries: queries)
         }
         return await find(input["query"] as? String ?? "")
     }
@@ -1389,7 +1396,7 @@ final class ComputerController {
             guard let ladder else { return .text("No target window.", isError: true) }
             beginBackgroundTaskIfNeeded(for: "find_on_screen")
             await awaitWarmUp()
-            return stopped ? .text("Stopped.", isError: true) : ladder.find(query)
+            return stopped ? .text("Stopped.", isError: true) : await ladder.findSettled(queries: [query])
         }
         if !active { begin() }
         let q = query.lowercased()

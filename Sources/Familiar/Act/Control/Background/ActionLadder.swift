@@ -148,6 +148,12 @@ final class ActionLadder {
     /// Tests stand in for the second reading of an approved control, compared even with `approvalBindingOverride` set.
     /// Nil in the app.
     var readApprovedInfo: ((AXUIElement) -> IrreversibleGuard.ElementInfo)?
+    // A hidden window (#487). Tests say whether it is hidden, what a control shows and where it is; nil reads the Mac.
+    var windowIsHidden: (() -> Bool)?
+    var readShown: ((AXUIElement) -> Shown?)?
+    var readFrame: ((AXUIElement) -> CGRect?)?
+    var hiddenPollMs = ActionVerifier.hiddenPollMs
+    private var unseen: [UnseenPress] = []
     /// Where do_steps writes its one line per batch (kinds and counts only); tests capture it.
     var logBatch: (String) -> Void = { Log.info($0) }
 
@@ -295,7 +301,7 @@ final class ActionLadder {
         if let gone = refreshTarget() { return gone }
         let lines = collectHits(query, limit: Self.maxHitsPerQuery)
         logFind(queries: 1, hits: lines.count, empty: lines.isEmpty ? 1 : 0)
-        return .text(lines.isEmpty ? "No element with text matching “\(query)”. Try a screenshot or zoom." : lines.joined(separator: "\n"))
+        return .text(lines.isEmpty ? "No element with text matching “\(query)”. Try a screenshot or zoom." : Self.withOldNote(lines))
     }
 
     /// Slice 2 (#318) set 6 queries / 6 steps / 24 ids with no measured reason; every a-run then split an 11-field
@@ -328,7 +334,104 @@ final class ActionLadder {
             out += lines.isEmpty ? ["  no element with matching text"] : lines
         }
         logFind(queries: queries.count, hits: found, empty: empty)
-        return .text(out.joined(separator: "\n"))
+        return .text(Self.withOldNote(out))
+    }
+
+    /// What the tool calls. After a press whose result couldn't be seen, a hidden window gets a moment first: what its
+    /// boxes read as can be behind the page, and "not ticked" read too early would get the box pressed again (#487).
+    func findSettled(queries: [String]) async -> ToolResult {
+        if waitsForNews, queries.count <= Self.maxQueries {
+            let limit = Self.hitsPerQuery(queries.count)
+            let found = queries.filter { !$0.isEmpty }.flatMap { matches($0, limit: limit).map(\.0) }
+            await settle { found.contains { el in self.shown(el).map { self.mayBeOld($0, el) } ?? false } }
+            if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
+        }
+        return find(queries: queries)
+    }
+
+    // MARK: a hidden window (#487)
+
+    private var isHidden: Bool { windowIsHidden?() ?? WindowCover.hides(target) }
+
+    /// A press, click or key of this task may still have changed something that nobody could see.
+    private var waitsForNews: Bool {
+        unseen.removeAll { !$0.isIn(target) }
+        return !unseen.isEmpty && isHidden
+    }
+
+    private func mayBeOld(_ shown: Shown, _ el: AXUIElement) -> Bool {
+        guard waitsForNews else { return false }
+        let frame = axFrame(el)
+        return shown.mayBeOld(since: unseen.last { $0.isAt(nil, frame: frame, element: el) }?.was)
+    }
+
+    /// Reads on for about two seconds while `old` holds.
+    private func settle(while old: () -> Bool) async {
+        var elapsed = 0
+        for at in hiddenPollMs {
+            guard old(), !isStopped(), !Task.isCancelled else { return }
+            try? await Task.sleep(nanoseconds: UInt64(max(0, at - elapsed)) * 1_000_000)
+            elapsed = at
+        }
+    }
+
+    private func shown(_ el: AXUIElement, role: String? = nil) -> Shown? {
+        if let readShown { return readShown(el) }
+        return Shown.read(role: role ?? AX.string(el, kAXRoleAttribute), subrole: { AX.string(el, kAXSubroleAttribute) },
+                          names: { [kAXTitleAttribute, kAXDescriptionAttribute].compactMap { AX.string(el, $0) } },
+                          value: { ActionVerifier.valueString(el) })
+    }
+
+    private static let maybeOld = ", but that may be old"
+    private func reading(_ shown: Shown, _ el: AXUIElement) -> String {
+        mayBeOld(shown, el) ? "reads \(shown.words)\(Self.maybeOld)" : shown.words
+    }
+
+    private static func withOldNote(_ lines: [String]) -> String {
+        let note = lines.contains { $0.hasSuffix(maybeOld) }
+            ? ["“May be old”: the window is covered or off screen, and the last click or key may have changed it already. Don't press it again to make sure. \(leaveIt)"] : []
+        return (lines + note).joined(separator: "\n")
+    }
+
+    private static let leaveIt = "Go on with what doesn't depend on it, and tell the user what to check."
+    /// Follows "Clicked once at …", "Pressed … once" and the like.
+    static let unseenAdvice = "The result can't be seen: the window is covered or off screen, so a screenshot may show an old page. Don't do it again yet. Call find_on_screen with the control's name; it says whether a box is ticked and what a dropdown shows. If that doesn't tell you, leave it. \(leaveIt) The real mouse doesn't help here."
+    /// On a page that can be seen: it may be slow, or it may really ignore the background.
+    private static let lookThenMouse = "If that shows no change either, call ask_for_the_mouse with a one-line reason."
+
+    /// After a scroll the remembered spots are somewhere else.
+    func forgetUnseen() { unseen.removeAll() }
+
+    private func noteUnseen(at point: CGPoint?, frame: CGRect? = nil, element: AXUIElement? = nil, was: Shown? = nil) {
+        unseen.removeAll { !$0.isIn(target) || point != nil && $0.isAt(point, frame: frame, element: element) }
+        unseen.append(UnseenPress(point: point, frame: frame, element: element, was: was,
+                                  window: target.cgWindowID, windowFrame: target.frameCG, title: target.title))
+    }
+
+    /// The next press at the spot of one whose result wasn't seen is held back once, with what the control shows now.
+    /// Asking again goes through. Also for clicks with the mouse on loan, which don't know the control.
+    func holdOnce(at p: CGPoint?, element: AXUIElement? = nil) async -> ToolResult? {
+        let frame = element.flatMap { axFrame($0) }
+        unseen.removeAll { !$0.isIn(target) }
+        guard let i = unseen.lastIndex(where: { $0.isAt(p, frame: frame, element: element) }) else { return nil }
+        let was = unseen[i].was
+        var el = element
+        if el == nil, let p { el = TargetWindow.controlToPress(at: p, reading: pointReading ?? target.pointReading) }
+        func old() -> Bool { isHidden && (el.flatMap { shown($0) }?.mayBeOld(since: was) ?? false) }
+        await settle(while: old)
+        if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
+        let now = el.flatMap { shown($0) }, maybeOld = old()
+        unseen.removeAll { $0.isAt(p, frame: frame, element: element) }
+        logBatch("bg: press held state=\(now == nil ? "unread" : maybeOld ? "old" : "read")")
+        let again = "If you do want a second press, ask for it again and it will be made."
+        let start = "Not pressed yet: this was pressed before and the result couldn't be seen."
+        guard let now else {
+            return .text("\(start) I can't read what it shows either, so a second press may undo the first. \(Self.leaveIt) \(again)")
+        }
+        if maybeOld {
+            return .text("\(start) It reads \(now.words)\(Self.maybeOld): the first press may have worked, and a second would undo it. Don't press it to make sure. \(Self.leaveIt) \(again)")
+        }
+        return .text("\(start) It is \(now.words) now. \(again)")
     }
 
     /// One debug line per search that ran: counts only, never query text, labels or ids (#324).
@@ -343,7 +446,7 @@ final class ActionLadder {
             let id = nextHitID
             nextHitID += 1
             hits[id] = Hit(element: el, found: info)
-            lines.append("#\(id) \(text)")
+            lines.append("#\(id) \(text)" + (shown(el, role: info.role).map { ", " + reading($0, el) } ?? ""))
         }
         return lines
     }
@@ -491,7 +594,9 @@ final class ActionLadder {
             if isStopped() || Task.isCancelled { return .stopped }
             switch verdict {
             case .confirmed?: return .verified
-            case .unverifiable(let why)?: return .stop("not verified (\(why)); look before going on", kind: "not_verified")
+            case .unverifiable(let why)?:
+                let hidden = verdict.map(ActionVerifier.isHidden) ?? false
+                return .stop("not verified (\(why)); \(hidden ? "check with find_on_screen, which says whether a box is ticked and what a dropdown shows. The picture may be old. Don't do this step again to make sure" : "look before going on")", kind: "not_verified")
             case .noEffect(let why)?: return .stop("no effect (\(why))", kind: "no_effect")
             case nil:
                 let text = (result?.content as? String) ?? "not done"
@@ -508,9 +613,12 @@ final class ActionLadder {
             if let reason = pressRefusal?(info) { return .refused(reason) }
             // press() runs the guard: forbidden is refused, a confirm-class press goes through requestApproval exactly
             // as click_element's does, and a decline, cancel or timeout comes back as a refusal that ends the batch.
+            if let held = await holdOnce(at: nil, element: el) { return .stop(held.content as? String ?? "held", kind: "held") }
             caption("Pressing “\(plainName(info))”")
             if let frame = axFrame(el) { updateGhost(at: CGPoint(x: frame.midX, y: frame.midY)) }
-            let r = await press(el, info: info, found: hit.found, batch: BatchPress(started: started, found: hit.found), then: { nil }, verdict: record)
+            var state: Shown?
+            let r = await press(el, info: info, found: hit.found, batch: BatchPress(started: started, found: hit.found), then: { nil }, verdict: record, became: { state = $0 })
+            if case .confirmed? = verdict, let state, !isStopped(), !Task.isCancelled { return .carriedOn("done (\(describe(item))), now \(state.words)") }
             return end(r)
         case .type(let text, let id):
             guard let el = hits[id]?.element else { return .stop("no element #\(id)", kind: "other") }
@@ -675,6 +783,7 @@ final class ActionLadder {
         step += 1
         peek?.step = step
         let info = readPressInfo?(el) ?? axInfo(el)
+        if let held = await holdOnce(at: nil, element: el) { return held }
         caption("Pressing “\(plainName(info))”")
         if let frame = axFrame(el) { updateGhost(at: CGPoint(x: frame.midX, y: frame.midY)) }
         let noReaction = Self.needsForeground("“\(info.label)” did not react to being pressed")
@@ -690,6 +799,7 @@ final class ActionLadder {
         if let stale = await staleViewport(at: cg) { return stale }
         if sheetClosed { return Self.sheetClosedFirst }
         guard space.contains(cg: cg) else { return .text("That point is outside the window I'm working in. Take a screenshot; coordinates are pixels of the window capture.", isError: true) }
+        if let held = await holdOnce(at: cg) { return held }
         updateGhost(at: cg)
         let (mx, my) = space.model(fromCG: cg)
         let flags = ComputerController.flags(input["text"] as? String)
@@ -730,6 +840,7 @@ final class ActionLadder {
         if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
         if sheetClosed { return Self.sheetClosedFirst }
         if let refused = pointRefusal(at: cg) { return refused }
+        let control = TargetWindow.controlToPress(at: cg, reading: pointReading ?? target.pointReading), was = control.flatMap { shown($0) }
         lastSent = Date()
         let ok: Bool
         if let postPointClick { postPointClick(cg); ok = true }
@@ -738,10 +849,18 @@ final class ActionLadder {
         peek?.pulse += count
         let v = await verify(before: before, element: nil, cropAroundCG: cg, expecting: .anyChange, counts: true)
         Log.info("bg: rung=skylight ok=\(ok) \(v)")
+        let (mx, my) = space.model(fromCG: cg), clicked = "Clicked \(count == 1 ? "once" : count == 2 ? "twice" : "three times") at [\(mx), \(my)]"
+        if ActionVerifier.isUnseen(v) {
+            noteUnseen(at: cg, was: was)
+            return .text("\(clicked). \(Self.unseenAdvice)")
+        }
         switch v {
         case .confirmed: return .text("OK")
+        case .unverifiable(let why) where ActionVerifier.isHidden(v): return .text("OK — clicked; \(why).")
         case .unverifiable(let why): return .text("OK — clicked; no change seen yet (\(why)). Screenshot to check.")
-        case .noEffect: return nil
+        case .noEffect:
+            guard ok, target.toolkit == .chromium || target.toolkit == .electron else { return nil }
+            return .text("\(clicked); nothing changed within 0.4 s. Take a screenshot before clicking again. \(Self.lookThenMouse)")
         }
     }
 
@@ -771,7 +890,7 @@ final class ActionLadder {
     /// Rung A press with the irreversible guard and verification. `then` supplies the fall-through result (nil = try the next rung).
     private func press(_ el: AXUIElement, info first: IrreversibleGuard.ElementInfo, found: IrreversibleGuard.ElementInfo? = nil,
                        batch: BatchPress? = nil, then fallback: () -> ToolResult?,
-                       verdict report: ((Verdict) -> Void)? = nil) async -> ToolResult? {
+                       verdict report: ((Verdict) -> Void)? = nil, became: ((Shown) -> Void)? = nil) async -> ToolResult? {
         var info = first
         if let reason = pressRefusal?(info) { return .text(reason, isError: true) }
         var renamed: ToolResult?
@@ -815,26 +934,34 @@ final class ActionLadder {
             return Self.changedBeforePress(from: name, to: late.label)
         }
         if sheetClosed { return Self.sheetClosedFirst }
+        let was = shown(el, role: late.role)
         lastSent = Date()
         performPress(el)
         ghost?.pulse(count: 1)
         peek?.pulse += 1
         let v = await verify(before: before, element: el, cropAroundCG: point, expecting: .anyChange, counts: true,
-                             focusAloneIsUnclear: readsAsMeasuredChrome && !Self.takesTypedText(late))
+                             focusAloneIsUnclear: readsAsMeasuredChrome && !Self.takesTypedText(late), press: !Self.takesTypedText(late))
         Log.info("bg: rung=ax.press “\(info.label.prefix(40))” \(v)")
         report?(v)
+        if ActionVerifier.isUnseen(v) { noteUnseen(at: point, frame: axFrame(el), element: el, was: was) }
+        let now = was == nil ? nil : shown(el, role: late.role), changed = now == was ? nil : now
+        if let changed { became?(changed) }
+        let state = changed.map { "; it is now \($0.words)" } ?? ""
         if let approval = permission.approval { return Self.guardedPressResult(info.label, asked: approval.asked, v) }
         switch v {
-        case .confirmed: return .text("OK — pressed “\(info.label)”")
+        case .confirmed: return .text("OK — pressed “\(info.label)”\(state)")
+        case .unverifiable where ActionVerifier.isUnseen(v): return .text("Pressed \(Self.quoted(info.label)) once. \(Self.unseenAdvice)")
+        case .unverifiable(let why) where ActionVerifier.isHidden(v): return .text("OK — pressed “\(info.label)”\(state) (\(why)).")
         case .unverifiable(ActionVerifier.onlyFocusMoved):
             return .text("Only the focus moved to \(Self.quoted(info.label)); I saw nothing else change. Take a screenshot before pressing it again.")
         case .unverifiable(ActionVerifier.onlyFocusNoPicture):
             return .text("Pressed \(Self.quoted(info.label)) and the focus moved to it, but there was no picture to check for anything else. Take a screenshot before pressing it again.")
+        case .unverifiable(let why) where changed != nil: return .text("OK — pressed “\(info.label)”\(state) (\(why)). Screenshot to check.")
         case .unverifiable(let why): return .text("OK — pressed “\(info.label)”; no change seen yet (\(why)). Screenshot to check.")
         case .noEffect:
             // The press already reaches such a page as a full click, so a second click at the point could submit twice.
-            if readsAsMeasuredChrome, TargetWindow.pressRoles.contains(late.role ?? "") {
-                return .text("Pressed \(Self.quoted(info.label)); I saw nothing change. Take a screenshot before pressing it again.")
+            if target.toolkit == .chromium, TargetWindow.pressRoles.contains(late.role ?? "") {
+                return .text("Pressed \(Self.quoted(info.label)); I saw nothing change. Take a screenshot before pressing it again. \(Self.lookThenMouse)")
             }
             return fallback()
         }
@@ -946,12 +1073,16 @@ final class ActionLadder {
                 report?(v)
                 switch v {
                 case .confirmed: return .text("OK")
+                // A second write here could wipe out text that only reads as missing.
+                case .unverifiable(let why) where ActionVerifier.isUnseen(v): return .text(Self.typedUnseen(why))
                 case .unverifiable(let why): return .text("OK — typed; not verified (\(why)). Screenshot to check.")
                 case .noEffect: break
                 }
             }
         }
         // Rung A: write the field through Accessibility. AppKit inserts at the caret; Chromium only accepts a whole value.
+        // In a hidden window that value may be older than what Noteling sent last.
+        if !inputWasPosted, isHidden { await settle { Date().timeIntervalSince(lastSent ?? .distantPast) < 2 } }
         let before = await typingSnapshot(field)
         guard !isStopped(), !Task.isCancelled else { return .text("Stopped.", isError: true) }
         guard typingFocusStillMatches(focus) else {
@@ -965,16 +1096,22 @@ final class ActionLadder {
             axSet(field, kAXSelectedTextAttribute, text as CFString)
         } else {
             axSet(field, kAXFocusedAttribute, kCFBooleanTrue)
-            axSet(field, kAXValueAttribute, ((info.value ?? "") + text) as CFString)
+            let held = before.hidden && !inputWasPosted ? before.value ?? info.value : info.value
+            if let writeWholeValue { writeWholeValue(field, (held ?? "") + text) } else { axSet(field, kAXValueAttribute, ((held ?? "") + text) as CFString) }
         }
         let v = await verify(before: before, element: field, cropAroundCG: nil, expecting: expecting, counts: true)
         Log.info("bg: rung=ax.value \(v)")
         report?(v)
         switch v {
         case .confirmed: return .text("OK")
+        case .unverifiable(let why) where ActionVerifier.isUnseen(v): return .text(Self.typedUnseen(why))
         case .unverifiable(let why): return .text("OK — set the field; not verified (\(why)). Screenshot to check.")
         case .noEffect: return .text("Not done: typing did not take in the \(plainName(info)). Click into the field again, or ask_for_the_mouse.")
         }
+    }
+
+    private static func typedUnseen(_ why: String) -> String {
+        "Typed once; \(why). Don't type it again yet. Call find_on_screen with the text you typed: if it is found, it is there. If not, \(leaveIt.prefix(1).lowercased() + leaveIt.dropFirst())"
     }
 
     private enum Posted { case posted, nothingPosted, ended(ToolResult) }
@@ -1052,7 +1189,7 @@ final class ActionLadder {
             return .text("OK — “\(name)” now holds “\(text)”" + (held.isEmpty ? "." : "; “\(held)” was there before and was replaced."))
         case .unverifiable(let why), .noEffect(let why):
             report?(.unverifiable(why))
-            return .text("Not confirmed: “\(text)” was sent to “\(name)” once, but \(why). Take a screenshot before typing there again.")
+            return .text("Not confirmed: “\(text)” was sent to “\(name)” once, but \(why). \(ActionVerifier.isHidden(v) ? "Don't type it again yet; call find_on_screen with the number" : "Take a screenshot before typing there again").")
         }
     }
 
@@ -1378,6 +1515,11 @@ final class ActionLadder {
         }
         report?(v)
         if case .confirmed = v { return .text("OK") }
+        if ActionVerifier.isUnseen(v) {
+            noteUnseen(at: nil)
+            return .text("Pressed \(combo)\(times == 1 ? " once" : " \(times) times"). \(Self.unseenAdvice)")
+        }
+        if case .unverifiable(let why) = v, ActionVerifier.isHidden(v) { return .text("OK — pressed \(combo); \(why).") }
         return .text("OK — pressed \(combo); no visible change (that can be normal for this key). Screenshot to check.")
     }
 
@@ -1468,6 +1610,7 @@ final class ActionLadder {
         guard space.contains(cg: cg) else { return .text("That point is outside the window I'm working in.", isError: true) }
         updateGhost(at: cg)
         caption("Scrolling \(dir)")
+        forgetUnseen()
         let lines = Int32(amount * 3)
         let (v, h): (Int32, Int32) = dir == "up" ? (lines, 0) : dir == "down" ? (-lines, 0) : dir == "left" ? (0, lines) : (0, -lines)
         let flags = ComputerController.flags(input["text"] as? String)
@@ -1483,7 +1626,7 @@ final class ActionLadder {
             Log.info("bg: rung=pid.scroll \(verdict)")
             switch verdict {
             case .confirmed: return .text("OK")
-            case .unverifiable(let why): return .text("OK — scrolled; not verified (\(why)). Screenshot to check.")
+            case .unverifiable(let why): return .text(Self.scrolled(why, hidden: ActionVerifier.isHidden(verdict)))
             case .noEffect: break
             }
         }
@@ -1498,11 +1641,16 @@ final class ActionLadder {
             Log.info("bg: rung=ax.scrollbar \(verdict)")
             switch verdict {
             case .confirmed: return .text("OK")
-            case .unverifiable(let why): return .text("OK — scrolled; not verified (\(why)). Screenshot to check.")
+            case .unverifiable(let why): return .text(Self.scrolled(why, hidden: ActionVerifier.isHidden(verdict)))
             case .noEffect: break
             }
         }
         return Self.needsForeground("this view does not scroll from the background")
+    }
+
+    private static func scrolled(_ why: String, hidden: Bool) -> String {
+        hidden ? "Scrolled once; \(why). A screenshot may show the old page. Don't scroll again to make sure; find_on_screen says where a control is now."
+               : "OK — scrolled; not verified (\(why)). Screenshot to check."
     }
 
     // MARK: guards and verification
@@ -1797,19 +1945,20 @@ final class ActionLadder {
 
     /// `counts`: a confirmed change here is a step that got somewhere, which a report after a refusal needs (#428).
     private func verify(before: AXSnapshot, element: AXUIElement?, cropAroundCG: CGPoint?, expecting: ActionVerifier.Expectation,
-                        counts: Bool = false, focusAloneIsUnclear: Bool = false) async -> Verdict {
-        let verdict = await readVerdict(before: before, element: element, cropAroundCG: cropAroundCG, expecting: expecting, focusAloneIsUnclear)
+                        counts: Bool = false, focusAloneIsUnclear: Bool = false, press: Bool = false) async -> Verdict {
+        let verdict = await readVerdict(before: before, element: element, cropAroundCG: cropAroundCG, expecting: expecting, focusAloneIsUnclear, press)
         if counts, case .confirmed = verdict { onConfirmed?() }
         return verdict
     }
 
-    private func readVerdict(before: AXSnapshot, element: AXUIElement?, cropAroundCG: CGPoint?, expecting: ActionVerifier.Expectation, _ focusAloneIsUnclear: Bool) async -> Verdict {
+    private func readVerdict(before: AXSnapshot, element: AXUIElement?, cropAroundCG: CGPoint?, expecting: ActionVerifier.Expectation, _ focusAloneIsUnclear: Bool, _ press: Bool) async -> Verdict {
         if let verifyOverride { return await verifyOverride(expecting) }
         let t = target
         // Electron echoes AX writes without applying them, and a Chromium window with no web tree has nothing to read: pixels only.
         let trustAX = t.toolkit != .electron && !t.axDegraded
         let scripted = takeSnapshot
-        return await ActionVerifier.verify(before: before, expecting: expecting, pollMs: [80, 200, 400], trustAX: trustAX, focusAloneIsUnclear: focusAloneIsUnclear) {
+        return await ActionVerifier.verify(before: before, expecting: expecting, pollMs: [80, 200, 400], hiddenMs: hiddenPollMs, trustAX: trustAX,
+                                           focusAloneIsUnclear: focusAloneIsUnclear, press: press) {
             if let scripted { return scripted() }
             return await ActionVerifier.snapshot(target: t, element: element, cropAroundCG: cropAroundCG)
         }
@@ -1943,6 +2092,7 @@ final class ActionLadder {
 
     /// Frame in CG global coordinates (kAXPosition is already top-left CG).
     private func axFrame(_ el: AXUIElement) -> CGRect? {
+        if let readFrame { return readFrame(el) }
         var posRef: CFTypeRef?, sizeRef: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &posRef) == .success,
               AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &sizeRef) == .success,
