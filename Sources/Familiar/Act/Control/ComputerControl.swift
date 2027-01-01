@@ -1152,7 +1152,7 @@ final class ComputerController {
             let amount = Int((input["scroll_amount"] as? NSNumber)?.intValue ?? 3)
             if let p = cgPoint(input["coordinate"]) { await glide(to: p) }
             if interrupted { return .text("Stopped.", isError: true) }
-            ladder?.forgetUnseen()
+            ladder?.forgetSpots()
             caption("Scrolling \(dir)")
             let lines = Int32(max(1, amount) * 3)
             let (v, h): (Int32, Int32) = dir == "up" ? (lines, 0) : dir == "down" ? (-lines, 0) : dir == "left" ? (0, lines) : (0, -lines)

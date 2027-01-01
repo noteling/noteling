@@ -343,7 +343,7 @@ final class ActionLadder {
         if waitsForNews, queries.count <= Self.maxQueries {
             let limit = Self.hitsPerQuery(queries.count)
             let found = queries.filter { !$0.isEmpty }.flatMap { matches($0, limit: limit).map(\.0) }
-            await settle { found.contains { el in self.shown(el).map { self.mayBeOld($0, el) } ?? false } }
+            await settle(since: unseen.map(\.noted).max()) { found.contains { el in self.shown(el).map { self.doubt($0, el) != .none } ?? false } }
             if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
         }
         return find(queries: queries)
@@ -359,18 +359,25 @@ final class ActionLadder {
         return !unseen.isEmpty && isHidden
     }
 
-    private func mayBeOld(_ shown: Shown, _ el: AXUIElement) -> Bool {
-        guard waitsForNews else { return false }
+    /// Why a reading may be old: the control itself was pressed, or something else was that may have changed it, as a
+    /// click on its label does.
+    private enum Doubt { case none, pressed, elsewhere }
+
+    private func doubt(_ shown: Shown, _ el: AXUIElement) -> Doubt {
+        guard waitsForNews else { return .none }
         let frame = axFrame(el)
-        return shown.mayBeOld(since: unseen.last { $0.isAt(nil, frame: frame, element: el) }?.was)
+        guard let own = unseen.last(where: { $0.isAt(nil, frame: frame, element: el) }) else {
+            return shown.mayBeOld(since: nil) ? .elsewhere : .none
+        }
+        return shown.mayBeOld(since: own.was) ? .pressed : .none
     }
 
-    /// Reads on for about two seconds while `old` holds.
-    private func settle(while old: () -> Bool) async {
-        var elapsed = 0
-        for at in hiddenPollMs {
+    /// Reads on while `old` holds, until about two seconds after `start` (nil: after now).
+    private func settle(since start: Date? = nil, while old: () -> Bool) async {
+        var elapsed = start.map { Int(Date().timeIntervalSince($0) * 1000) } ?? 0
+        for at in hiddenPollMs where at > elapsed {
             guard old(), !isStopped(), !Task.isCancelled else { return }
-            try? await Task.sleep(nanoseconds: UInt64(max(0, at - elapsed)) * 1_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(at - elapsed) * 1_000_000)
             elapsed = at
         }
     }
@@ -383,14 +390,24 @@ final class ActionLadder {
     }
 
     private static let maybeOld = ", but that may be old"
+    private static let unlessChanged = ", unless an earlier click or key changed it"
     private func reading(_ shown: Shown, _ el: AXUIElement) -> String {
-        mayBeOld(shown, el) ? "reads \(shown.words)\(Self.maybeOld)" : shown.words
+        switch doubt(shown, el) {
+        case .none: return shown.words
+        case .pressed: return "reads \(shown.words)\(Self.maybeOld)"
+        case .elsewhere: return shown.words + Self.unlessChanged
+        }
     }
 
     private static func withOldNote(_ lines: [String]) -> String {
-        let note = lines.contains { $0.hasSuffix(maybeOld) }
-            ? ["“May be old”: the window is covered or off screen, and the last click or key may have changed it already. Don't press it again to make sure. \(leaveIt)"] : []
-        return (lines + note).joined(separator: "\n")
+        var notes: [String] = []
+        if lines.contains(where: { $0.hasSuffix(maybeOld) }) {
+            notes.append("“May be old”: the window is covered or off screen, and the press you made there may have changed it already. Don't press it again to make sure. \(leaveIt)")
+        }
+        if lines.contains(where: { $0.hasSuffix(unlessChanged) }) {
+            notes.append("“Unless …”: the window is covered or off screen, so a change may not show yet. If you clicked this control or its label, or sent it a key, don't press it. Otherwise you can.")
+        }
+        return (lines + notes).joined(separator: "\n")
     }
 
     private static let leaveIt = "Go on with what doesn't depend on it, and tell the user what to check."
@@ -399,11 +416,13 @@ final class ActionLadder {
     /// On a page that can be seen: it may be slow, or it may really ignore the background.
     private static let lookThenMouse = "If that shows no change either, call ask_for_the_mouse with a one-line reason."
 
-    /// After a scroll the remembered spots are somewhere else.
-    func forgetUnseen() { unseen.removeAll() }
+    /// After a scroll the remembered spots are somewhere else. What was pressed, and that something was, still counts.
+    func forgetSpots() {
+        for i in unseen.indices { unseen[i].point = nil; unseen[i].frame = nil }
+    }
 
     private func noteUnseen(at point: CGPoint?, frame: CGRect? = nil, element: AXUIElement? = nil, was: Shown? = nil) {
-        unseen.removeAll { !$0.isIn(target) || point != nil && $0.isAt(point, frame: frame, element: element) }
+        unseen.removeAll { !$0.isIn(target) || $0.point == nil && $0.element == nil || $0.isAt(point, frame: frame, element: element) }
         unseen.append(UnseenPress(point: point, frame: frame, element: element, was: was,
                                   window: target.cgWindowID, windowFrame: target.frameCG, title: target.title))
     }
@@ -413,15 +432,20 @@ final class ActionLadder {
     func holdOnce(at p: CGPoint?, element: AXUIElement? = nil) async -> ToolResult? {
         let frame = element.flatMap { axFrame($0) }
         unseen.removeAll { !$0.isIn(target) }
-        guard let i = unseen.lastIndex(where: { $0.isAt(p, frame: frame, element: element) }) else { return nil }
-        let was = unseen[i].was
+        guard !unseen.isEmpty else { return nil }
         var el = element
         if el == nil, let p { el = TargetWindow.controlToPress(at: p, reading: pointReading ?? target.pointReading) }
+        guard let last = unseen.last(where: { $0.isAt(p, frame: frame, element: el) }) else { return nil }
+        if last.wasHeld {
+            unseen.removeAll { $0.isAt(p, frame: frame, element: el) }
+            return nil
+        }
+        let was = last.was
         func old() -> Bool { isHidden && (el.flatMap { shown($0) }?.mayBeOld(since: was) ?? false) }
         await settle(while: old)
         if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
         let now = el.flatMap { shown($0) }, maybeOld = old()
-        unseen.removeAll { $0.isAt(p, frame: frame, element: element) }
+        for i in unseen.indices where unseen[i].isAt(p, frame: frame, element: el) { unseen[i].wasHeld = true }
         logBatch("bg: press held state=\(now == nil ? "unread" : maybeOld ? "old" : "read")")
         let again = "If you do want a second press, ask for it again and it will be made."
         let start = "Not pressed yet: this was pressed before and the result couldn't be seen."
@@ -851,7 +875,9 @@ final class ActionLadder {
         Log.info("bg: rung=skylight ok=\(ok) \(v)")
         let (mx, my) = space.model(fromCG: cg), clicked = "Clicked \(count == 1 ? "once" : count == 2 ? "twice" : "three times") at [\(mx), \(my)]"
         if ActionVerifier.isUnseen(v) {
-            noteUnseen(at: cg, was: was)
+            // Only a real control is remembered: a group that can be pressed holds many.
+            let isControl = control.flatMap { (pointReading ?? target.pointReading).role($0) }.map(TargetWindow.pressRoles.contains) ?? false
+            noteUnseen(at: cg, element: isControl ? control : nil, was: was)
             return .text("\(clicked). \(Self.unseenAdvice)")
         }
         switch v {
@@ -1610,7 +1636,7 @@ final class ActionLadder {
         guard space.contains(cg: cg) else { return .text("That point is outside the window I'm working in.", isError: true) }
         updateGhost(at: cg)
         caption("Scrolling \(dir)")
-        forgetUnseen()
+        forgetSpots()
         let lines = Int32(amount * 3)
         let (v, h): (Int32, Int32) = dir == "up" ? (lines, 0) : dir == "down" ? (-lines, 0) : dir == "left" ? (0, lines) : (0, -lines)
         let flags = ComputerController.flags(input["text"] as? String)

@@ -41,7 +41,7 @@ enum Shown: Equatable {
 
 /// A press, click or key whose result couldn't be seen (#487).
 struct UnseenPress {
-    /// Nil for a key: nobody knows what it changed.
+    /// Nil for a key (nobody knows what it changed) and after a scroll.
     var point: CGPoint?
     var frame: CGRect?
     var element: AXUIElement?
@@ -49,6 +49,10 @@ struct UnseenPress {
     let window: CGWindowID
     let windowFrame: CGRect
     let title: String
+    /// When Noteling stopped looking for the result.
+    let noted = Date()
+    /// The next press there was held back; the one after it goes through.
+    var wasHeld = false
 
     /// The page it was sent to is still there, as far as its window tells.
     func isIn(_ target: TargetWindow) -> Bool {

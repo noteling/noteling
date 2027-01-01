@@ -177,6 +177,82 @@ struct UnseenPressTests {
         #expect(p.presses == 0)
     }
 
+    /// A click on a label can tick a box somewhere else, so there is a warning, but not the one for a box that was pressed.
+    @Test func aBoxThatWasntPressedMayBePressed() async {
+        let p = Page()
+        _ = await p.click()
+        p.pageIsReadable = true; p.oldReads = .max
+        let said = await p.find("Accept terms")
+        #expect(said.contains("pressable, not ticked, unless an earlier click or key changed it") && said.contains("Otherwise you can."))
+        #expect(!said.contains("may be old") && !said.contains("Don't press it again"))
+        let both = p.text(await p.ladder.findSettled(queries: ["Brazil", "Accept terms"]))
+        #expect(both.contains("reads not ticked, but that may be old") && both.contains("Don't press it again to make sure") && both.contains("Otherwise you can."))
+        #expect(!p.text(await p.ladder.clickElement(id: 1)).hasPrefix("Not pressed yet"))
+        #expect(p.otherIsTicked && p.presses == 1)
+    }
+
+    @Test func aKeyNobodySawWarnsTheSameWay() async {
+        let p = Page()
+        _ = await p.ladder.run("key", ["text": "Tab"])
+        p.pageIsReadable = true
+        #expect(await p.find().contains("not ticked, unless an earlier click or key changed it"))
+    }
+
+    @Test func aLaterFindDoesntWaitAgain() async throws {
+        let p = Page()
+        _ = await p.click()
+        p.pageIsReadable = true; p.oldReads = .max
+        p.stateReads = 0
+        _ = await p.find()
+        #expect(p.stateReads > 1, "the first one waits")
+        try await Task.sleep(nanoseconds: 450_000_000)
+        for name in ["Brazil", "Accept terms"] {
+            p.stateReads = 0
+            _ = await p.find(name)
+            #expect(p.stateReads == 1, "\(name)")
+        }
+    }
+
+    /// Without a readable page at the click, nobody knows after the scroll which box it was.
+    @Test(arguments: [false, true])
+    func afterAScrollAnOldReadingIsStillNoFact(readable: Bool) async {
+        let p = Page()
+        p.pageIsReadable = readable; p.oldReads = .max
+        _ = await p.click()
+        #expect(p.boxIsTicked)
+        p.pageIsReadable = true
+        await p.scroll()
+        #expect(await p.find().contains(readable ? "reads not ticked, but that may be old" : "not ticked, unless an earlier click or key changed it"))
+    }
+
+    @Test(arguments: [false, true])
+    func afterAScrollTheSameBoxIsHeldOnce(atThePoint: Bool) async {
+        let p = Page(degraded: false)
+        p.pageIsReadable = true; p.oldReads = .max
+        _ = await p.find()
+        _ = await p.ladder.clickElement(id: 1)
+        #expect(p.presses == 1)
+        await p.scroll()
+        func again() async -> String { atThePoint ? await p.click([152, 632]) : p.text(await p.ladder.clickElement(id: 1)) }
+        #expect(await again().hasPrefix("Not pressed yet"))
+        #expect(p.presses == 1 && p.pointClicks == 0)
+        #expect(await p.find().contains("reads not ticked, but that may be old"), "being held doesn't make it a fact")
+        let second = await again()
+        #expect(!second.hasPrefix("Not pressed yet") && p.presses == 2)
+    }
+
+    /// With a modifier key the click goes to the point, not to the control. A real control is remembered, a group isn't.
+    @Test(arguments: ["AXCheckBox", "AXGroup"])
+    func aClickAtAPointRemembersTheControl(_ role: String) async {
+        let p = Page()
+        p.pageIsReadable = true; p.oldReads = .max; p.boxRole = role
+        _ = await p.find()
+        _ = await p.ladder.run("left_click", ["coordinate": [152, 347], "text": "cmd"])
+        #expect(p.pointClicks == 1 && p.presses == 0)
+        await p.scroll()
+        #expect(p.text(await p.ladder.clickElement(id: 1)).hasPrefix("Not pressed yet") == (role == "AXCheckBox"))
+    }
+
     @Test func aBoxNobodyTouchedIsSimplyNotTicked() async {
         for hidden in [true, false] {
             let p = Page(hidden: hidden)
@@ -338,16 +414,21 @@ struct UnseenPressTests {
         /// How many more reads still show what the box was before the last press.
         var oldReads = 0
         var focusComes = false
+        /// “Accept terms”, a second box far from the first.
+        var otherIsTicked = false
+        var boxRole = "AXCheckBox"
+        /// How often a control's state was read.
+        var stateReads = 0
         var fieldRole = "AXTextField"
         var fieldReads = [""]
         var presses = 0, pointClicks = 0, keys = 0, scrolls = 0
         var typed: [String] = [], written: [String] = []
         private var boxWas: Bool?, focused = false
-        private static let box = CGRect(x: 140, y: 296, width: 14, height: 14)
+        private var box = CGRect(x: 140, y: 296, width: 14, height: 14)
 
         init(hidden: Bool = true, toolkit: TargetWindow.Toolkit = .chromium, degraded: Bool = true, shared: Bool = false) {
             cover = { hidden }
-            let element = AXUIElementCreateApplication(-48701), window = AXUIElementCreateApplication(-48700)
+            let element = AXUIElementCreateApplication(-48701), window = AXUIElementCreateApplication(-48700), other = AXUIElementCreateApplication(-48702)
             var target = TargetWindow(pid: -48700, bundleID: "test.unseen", appName: "Fixture", cgWindowID: 77408, axApp: window, axWindow: window,
                                       toolkit: toolkit, backingScale: 2, scWindow: nil, frameCG: CGRect(x: 40, y: 60, width: 1100, height: 860), title: "Trial")
             target.axDegraded = degraded
@@ -358,15 +439,21 @@ struct UnseenPressTests {
             ladder.refreshWindow = { _ in true }
             ladder.preciseClicks = true
             ladder.readControlState = { _ in .active }
-            ladder.readFrame = { [unowned self] _ in pageIsReadable ? Self.box : nil }
-            ladder.pointReading = .init(hit: { [unowned self] at in pageIsReadable && Self.box.contains(at) ? element : nil }, pressable: { _ in true },
-                                        role: { _ in "AXCheckBox" }, enabled: { _ in true }, parent: { _ in nil })
+            ladder.readFrame = { [unowned self] in !pageIsReadable ? nil : CFEqual($0, other) ? CGRect(x: 140, y: 700, width: 14, height: 14) : box }
+            ladder.pointReading = .init(hit: { [unowned self] at in pageIsReadable && box.contains(at) ? element : nil }, pressable: { _ in true },
+                                        role: { [unowned self] _ in boxRole }, enabled: { _ in true }, parent: { _ in nil })
             ladder.readPressInfo = { _ in .init(role: "AXCheckBox", title: "Brazil") }
-            ladder.matchOverride = { [unowned self] query, _ in pageIsReadable && query == "Brazil" ? [(element, "CheckBox “Brazil” pressable")] : [] }
-            ladder.readShown = { [unowned self] _ in pageIsReadable ? (reads() ? .ticked : .notTicked) : nil }
+            ladder.matchOverride = { [unowned self] query, _ in
+                !pageIsReadable ? [] : query == "Brazil" ? [(element, "CheckBox “Brazil” pressable")]
+                    : query == "Accept terms" ? [(other, "CheckBox “Accept terms” pressable")] : []
+            }
+            ladder.readShown = { [unowned self] in
+                stateReads += 1
+                return !pageIsReadable ? nil : (CFEqual($0, other) ? otherIsTicked : reads()) ? .ticked : .notTicked
+            }
             ladder.takeSnapshot = { [unowned self] in look() }
-            ladder.performPress = { [unowned self] _ in presses += 1; toggle() }
-            ladder.postPointClick = { [unowned self] at in pointClicks += 1; if Self.box.contains(at) { toggle() } }
+            ladder.performPress = { [unowned self] in presses += 1; if CFEqual($0, other) { otherIsTicked.toggle() } else { toggle() } }
+            ladder.postPointClick = { [unowned self] at in pointClicks += 1; if box.contains(at) { toggle() } }
             ladder.postKey = { [unowned self] _, _, _ in keys += 1 }
             ladder.postScroll = { [unowned self] _ in scrolls += 1 }
             ladder.clearOverride = { true }
@@ -407,7 +494,8 @@ struct UnseenPressTests {
         }
 
         func click(_ at: [Int] = [152, 347]) async -> String { text(await ladder.run("left_click", ["coordinate": at])) }
-        func find() async -> String { text(await ladder.findSettled(queries: ["Brazil"])) }
+        func find(_ name: String = "Brazil") async -> String { text(await ladder.findSettled(queries: [name])) }
+        func scroll() async { _ = await ladder.run("scroll", ["coordinate": [152, 347]]); box.origin.y += 200 }
         func type(_ s: String) async -> String { text(await ladder.run("type", ["text": s])) }
         func text(_ r: ToolResult?) -> String {
             if let s = r?.content as? String { return s }
