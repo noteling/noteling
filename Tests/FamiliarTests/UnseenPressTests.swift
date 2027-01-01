@@ -52,6 +52,7 @@ struct UnseenPressTests {
         let list = [Self.w(1, 0, 1000, 0, 710, 1107), Self.w(Self.page, 0, 1200, 60, 1100, 860)]
         #expect(WindowCover.hides(Self.page, in: list, displays: Self.display))
         #expect(!WindowCover.hides(Self.page, in: list, displays: Self.display + [CGRect(x: 1710, y: 0, width: 1000, height: 1107)]))
+        #expect(WindowCover.hides(Self.page, in: [Self.w(Self.page, 0, 1710, 60, 1100, 860)], displays: Self.display), "all of it")
     }
 
     // MARK: the looks
