@@ -258,7 +258,24 @@ struct UnseenPressTests {
             let p = Page(hidden: hidden)
             p.pageIsReadable = true
             let said = await p.find()
-            #expect(said.contains("pressable, not ticked") && !said.contains("old"))
+            #expect(said.contains("pressable, not ticked") && !said.contains("old") && !said.contains("unless"))
+        }
+    }
+
+    /// Both warnings are gone once the page can be seen, and on another page in the same window.
+    @Test(arguments: [true, false])
+    func theWarningsEndWithTheCoverOrThePage(uncovered: Bool) async {
+        let p = Page()
+        var covered = true
+        p.cover = { covered }
+        p.pageIsReadable = true; p.oldReads = .max
+        _ = await p.click()
+        #expect(await p.find().contains("may be old"))
+        #expect(await p.find("Accept terms").contains("unless an earlier"))
+        if uncovered { covered = false } else { p.ladder.target = Page.target(title: "Next page") }
+        for name in ["Brazil", "Accept terms"] {
+            let said = await p.find(name)
+            #expect(said.contains("pressable, not ticked") && !said.contains("old") && !said.contains("unless"), "\(name)")
         }
     }
 
@@ -428,9 +445,8 @@ struct UnseenPressTests {
 
         init(hidden: Bool = true, toolkit: TargetWindow.Toolkit = .chromium, degraded: Bool = true, shared: Bool = false) {
             cover = { hidden }
-            let element = AXUIElementCreateApplication(-48701), window = AXUIElementCreateApplication(-48700), other = AXUIElementCreateApplication(-48702)
-            var target = TargetWindow(pid: -48700, bundleID: "test.unseen", appName: "Fixture", cgWindowID: 77408, axApp: window, axWindow: window,
-                                      toolkit: toolkit, backingScale: 2, scWindow: nil, frameCG: CGRect(x: 40, y: 60, width: 1100, height: 860), title: "Trial")
+            let element = AXUIElementCreateApplication(-48701), other = AXUIElementCreateApplication(-48702)
+            var target = Self.target(toolkit: toolkit)
             target.axDegraded = degraded
             target.sharedWithHuman = shared
             ladder = ActionLadder(target: target, maxLongEdge: 1568)
@@ -470,6 +486,12 @@ struct UnseenPressTests {
             ladder.writeWholeValue = { [unowned self] _, text in written.append(text); typing = true }
             ladder.finalLook = { .text("look") }
             ladder.logBatch = { _ in }
+        }
+
+        static func target(toolkit: TargetWindow.Toolkit = .chromium, title: String = "Trial") -> TargetWindow {
+            let window = AXUIElementCreateApplication(-48700)
+            return TargetWindow(pid: -48700, bundleID: "test.unseen", appName: "Fixture", cgWindowID: 77408, axApp: window, axWindow: window,
+                                toolkit: toolkit, backingScale: 2, scWindow: nil, frameCG: CGRect(x: 40, y: 60, width: 1100, height: 860), title: title)
         }
 
         private var typing = false, typedLooks = 0
