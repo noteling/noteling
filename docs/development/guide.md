@@ -114,7 +114,9 @@ mouse, and it uses the company's own notes and scripts for the tool you are in.
    setting on, its Save or Open button is refused, and so is everything but Cancel in a sheet on top of it ("Replace?")
    (`SheetReading.onLoan`). A double or triple click, Command+Down and Command+O, which open the selected file, aren't
    sent there either. Otherwise Noteling sends nothing, names what is in the way and doesn't pull its window forward
-   again. A macOS prompt ends the loan. What can't be read is refused. Without a loan, full-screen control is unchanged. With the setting on, Background Send / Submit / Delete / Pay button presses pause for a
+   again. In typed text the whole check runs again before each line break, and before a space once a Tab or line break
+   was typed, because the text so far may have turned a button on or moved the keyboard to one. A button still down when
+   the loan ends, or a drag that is cut short, comes up where it went down. A macOS prompt ends the loan. What can't be read is refused. Without a loan, full-screen control is unchanged. With the setting on, Background Send / Submit / Delete / Pay button presses pause for a
    one-action approval on the task screen; a changed window or control invalidates that approval. A pack can list more
    controls to confirm under `irreversible:` in its SKILL.md. `find_on_screen` gives it labelled controls via Accessibility;
    in the background it presses them by id with `click_element`.

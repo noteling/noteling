@@ -63,6 +63,45 @@ struct FilePanelOnLoanTests {
         #expect(await !f.control.perform("key", ["text": "Return"]).isError && !f.sent.isEmpty)
     }
 
+    // MARK: a button that turns on, or gets the keyboard, while the text is typed
+
+    /// Nothing is selected in the file list, so Open is off. The typed name selects the file, and Open is on.
+    @Test(arguments: Kind.allCases, [("report\n", 6), ("a\nreport\n", 1)])
+    func aReturnAfterATypedNameDoesNotOpenTheFile(_ kind: Kind, _ step: (String, Int)) async {
+        let f = Fixture(kind, panelButton: "Open")
+        f.focus("panel-list", E(role: "AXOutline"))
+        let open = f.control.readForegroundDefaultButton
+        f.control.readForegroundDefaultButton = { [unowned f] in f.sent.isEmpty ? nil : open() }
+        let r = await f.control.perform("type", ["text": step.0])
+        #expect(f.sent.filter { $0 == .keyDown }.count == step.1)
+        #expect(f.text(r).hasPrefix("Stopped: only the first \(step.1) of \(step.0.count) characters were typed. ") && f.text(r).contains("“Open” needs the user's approval"))
+    }
+
+    /// The Tab, or the line break, moves the keyboard from the file list to the panel's button.
+    @Test(arguments: Kind.allCases, ["a\t b", "a\n b"])
+    func aSpaceOnAButtonTheTextMovedToDoesNotPressIt(_ kind: Kind, _ text: String) async {
+        let f = Fixture(kind)
+        f.focus("panel-list", E(role: "AXOutline"))
+        f.control.readForegroundDefaultButton = { nil }
+        let list = f.control.readForegroundFocus
+        f.focus("panel-default", E(role: "AXButton", title: "Save"))
+        f.control.readForegroundDefaultButton = { nil }
+        let button = f.control.readForegroundFocus
+        f.control.readForegroundFocus = { [unowned f] in f.sent.filter { $0 == .keyDown }.count < 2 ? list() : button() }
+        let r = await f.control.perform("type", ["text": text])
+        #expect(f.sent.filter { $0 == .keyDown }.count == 2 && f.text(r).hasPrefix("Stopped: only the first 2 of 4 characters were typed. Not done: "))
+    }
+
+    /// Nothing in the panel would be pressed: the text goes out whole.
+    @Test(arguments: ["a b c", "a\tb c", "a\nb c\n"])
+    func textWithSpacesAndLineBreaksStillGoes(_ text: String) async {
+        let f = Fixture(.sheet)
+        f.focus("panel-list", E(role: "AXOutline"))
+        f.control.readForegroundDefaultButton = { nil }
+        let r = await f.control.perform("type", ["text": text])
+        #expect(f.text(r) == "OK" && f.sent.filter { $0 == .keyDown }.count == text.count)
+    }
+
     // MARK: a sheet on the panel
 
     /// Which button is the default there isn't known, so both.

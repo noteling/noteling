@@ -158,6 +158,18 @@ struct SheetClosesTests {
         #expect(f.keys.isEmpty && f.works(in: Fixture.window))
     }
 
+    /// #493: a button still down would leave the person in the middle of a drag.
+    @Test func aButtonHeldOnTheLoanComesUpWithTheSheet() async {
+        let f = Fixture(mouseGranted: true)
+        var sent: [CGEventType] = []
+        f.control.dispatchEvent = { sent.append($0.type) }
+        f.control.cursorNow = { CGPoint(x: 90, y: 90) }
+        f.control.readPointPress = { _ in .nothing }
+        _ = await f.control.perform("left_mouse_down", [:])
+        f.close(Fixture.sheet)
+        #expect(sent.filter { $0 != .leftMouseDragged } == [.leftMouseDown, .leftMouseUp])
+    }
+
     // MARK: the person
 
     @Test func aSheetThePersonClosedStopsTheTask() async {

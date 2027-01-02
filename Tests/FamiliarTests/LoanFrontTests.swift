@@ -107,6 +107,55 @@ struct LoanFrontTests {
         #expect(f.at(.leftMouseUp) == CGPoint(x: 400, y: 300) && f.text(r) == "OK")
     }
 
+    /// Left down, it would hand the person their Mac in the middle of a drag.
+    @Test(arguments: ["prompt", "given back", "person", "pointer moved", "end", "stop", "new request"])
+    func aHeldButtonComesUpOnceWhenTheLoanEnds(_ how: String) async {
+        let f = Fixture()
+        _ = await f.control.perform("left_mouse_down", [:])
+        f.cursor = CGPoint(x: 400, y: 300)
+        f.front = Fixture.pid
+        #expect(f.buttonEvents == [.leftMouseDown])
+        switch how {
+        case "prompt": f.keys = { .prompt }; _ = await f.control.perform("key", ["text": "a"])
+        case "given back": _ = f.control.giveMouseBack()
+        case "person": f.control.humanInput("keyboard")
+        case "pointer moved": f.control.humanInput("mouse moved")
+        case "end": f.control.end()
+        case "stop": f.control.stop(reason: "request cancelled")
+        default: f.control.reset()
+        }
+        #expect(f.buttonEvents == [.leftMouseDown, .leftMouseUp] && f.at(.leftMouseUp) == CGPoint(x: 90, y: 90))
+        f.control.end()
+        #expect(f.buttonEvents.count == 2, "once")
+    }
+
+    @Test(arguments: ["left_mouse_up", "left_click", "left_click_drag"])
+    func aButtonThatIsAlreadyUpIsNotLetGoAgain(_ name: String) async {
+        let f = Fixture()
+        _ = await f.control.perform("left_mouse_down", [:])
+        _ = await f.control.perform(name, ["start_coordinate": [100, 100], "coordinate": [200, 200]])
+        let sent = f.buttonEvents
+        _ = f.control.giveMouseBack()
+        #expect(f.buttonEvents == sent && sent.last == .leftMouseUp)
+    }
+
+    /// The pointer can be over another app's window by then.
+    @Test(arguments: ["person", "stop", "given back"])
+    func aDragThatIsCutShortEndsWhereItBegan(_ how: String) async {
+        let f = Fixture()
+        f.onSend = { [unowned f] in
+            guard $0 == .leftMouseDragged, f.types.filter({ $0 == .leftMouseDragged }).count == 2 else { return }
+            switch how {
+            case "person": f.control.humanInput("mouse")
+            case "stop": f.control.stop(reason: "request cancelled")
+            default: _ = f.control.giveMouseBack()
+            }
+        }
+        _ = await f.control.perform("left_click_drag", ["start_coordinate": [100, 100], "coordinate": [600, 400]])
+        #expect(f.buttonEvents == [.leftMouseDown, .leftMouseUp])
+        #expect(f.at(.leftMouseUp) == f.at(.leftMouseDown))
+    }
+
     @Test(arguments: [[:], ["coordinate": [100, 100]]] as [[String: [Int]]])
     func scrollingChecksWhatIsUnderThePointer(_ input: [String: [Int]]) async {
         let f = Fixture()
@@ -320,7 +369,7 @@ struct LoanFrontTests {
         let ladder: ActionLadder, control: ComputerController
         let feed = PeekFeed()
         var point: (CGPoint) -> Block? = { _ in nil }, keys: () -> Block? = { nil }
-        var onForward: () -> Block? = { .unreadable }
+        var onForward: () -> Block? = { .unreadable }, onSend: (CGEventType) -> Void = { _ in }
         var forward = 0, front: pid_t = 77, activated: [pid_t] = []
         var cursor = CGPoint(x: 90, y: 90)
         var types: [CGEventType] = [], places: [(CGEventType, CGPoint)] = []
@@ -341,7 +390,7 @@ struct LoanFrontTests {
                                           panelAtPoint: { _ in false }, panelAtKeys: { false },
                                           bringForward: { [unowned self] _ in forward += 1; return onForward() },
                                           frontmost: { [unowned self] in front }, activate: { [unowned self] in activated.append($0) })
-            control.dispatchEvent = { [unowned self] in types.append($0.type); places.append(($0.type, $0.location)) }
+            control.dispatchEvent = { [unowned self] in types.append($0.type); places.append(($0.type, $0.location)); onSend($0.type) }
         }
 
         func at(_ type: CGEventType) -> CGPoint? { places.first { $0.0 == type }?.1 }

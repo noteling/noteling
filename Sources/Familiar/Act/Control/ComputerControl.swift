@@ -178,7 +178,7 @@ final class ComputerController {
     /// The longest an AX-reading tool waits for a warm-up still in flight: the warm-up's own wait plus a margin.
     var warmUpWaitCap: TimeInterval = TargetWindow.webAreaWait + 1
     private var loanFrom: pid_t?                       // the app in front when the loan of the mouse started
-    private var heldAt: CGPoint?                       // where left_mouse_down went, while the mouse is on loan
+    private var heldAt: CGPoint?                       // where the button went down and still is, while the mouse is on loan
     private var expectingActivation = false             // we are raising the target on purpose (peek click)
     private var actionRunning = false
     private var peekTimer: Task<Void, Never>?
@@ -283,7 +283,8 @@ final class ComputerController {
 
     /// #354: on the mouse loan, the refusal for a key, held key or typed text; nil when it may be posted (or no loan).
     /// `single` is false for a held or repeated key.
-    private func loanRefusal(_ name: String, _ text: String, single: Bool = true) -> ToolResult? {
+    /// `soFar` says what was already sent, when part of it was.
+    private func loanRefusal(_ name: String, _ text: String, single: Bool = true, soFar: String? = nil) -> ToolResult? {
         guard grantActive else { return nil }
         let focus = readForegroundFocus()
         let declared = ladder?.declaredIrreversible ?? declaredIrreversible
@@ -298,7 +299,7 @@ final class ComputerController {
                                                      declared: declared, warningNoteLabels: warned)
         guard let why else { return nil }
         noteRefusal(TaskHandback.refusal(forbidden: why))
-        return .refusal(IrreversibleGuard.foregroundRefusalMessage(why))
+        return .refusal((soFar.map { "\($0). " } ?? "") + IrreversibleGuard.foregroundRefusalMessage(why))
     }
 
     /// #357: on the mouse loan, the refusal for a click at this point (CG coordinates); nil when it may be posted (or no loan).
@@ -350,9 +351,9 @@ final class ComputerController {
         return .text(LoanFront.opensFile(what))
     }
 
-    private func keyRefusal(_ name: String, _ text: String, single: Bool = true, _ what: String = "Not done") -> ToolResult? {
+    private func keyRefusal(_ name: String, _ text: String, single: Bool = true, _ what: String = "Not done", soFar: String? = nil) -> ToolResult? {
         frontBlock(what) ?? (name != "type" && IrreversibleGuard.opensSelectedFile(text) ? openRefusal(loanFront.panelAtKeys(), what) : nil)
-            ?? loanRefusal(name, text, single: single) ?? frontBlock(what)
+            ?? loanRefusal(name, text, single: single, soFar: soFar) ?? frontBlock(what)
     }
 
     /// Back to the app that was in front before the loan, unless the person has gone elsewhere since.
@@ -855,6 +856,7 @@ final class ComputerController {
     func stop(reason: String) {
         actionApproval.cancel()
         guard active, !stopped else { return }
+        letGo()
         stopped = true
         stopReason = reason
         if let t = ladder?.target, SkyLightClick.shared.recordOutstanding { SkyLightClick.shared.abortRecord(target: t) }
@@ -1056,6 +1058,7 @@ final class ComputerController {
 
     private func leaveGrant(reason: String) {
         guard grantActive else { return }
+        letGo()   // first, while the task's app is still in front
         if messageSendPending { actionApproval.cancel() }
         grantActive = false
         grantTask?.cancel(); grantTask = nil
@@ -1205,14 +1208,18 @@ final class ComputerController {
             await glide(to: a)
             if interrupted { return .text("Stopped.", isError: true) }
             if let refused = frontBlock(at: b) ?? pointRefusal(at: a) { return refused }
+            let onLoan = grantActive
+            if onLoan { heldAt = a }
             post(mouse(.leftMouseDown, a, .left, flags: Self.flags(input["text"] as? String)))
             await sleep(0.08)
             await glide(to: b, dragging: true)
             await sleep(0.08)
             if !interrupted, let cut = frontBlock(at: b, Self.notDropped) {
-                release(backAt: a)
+                letGo()
                 return cut
             }
+            // Where the pointer is by now can be another app's window, and the person may be moving it.
+            if onLoan, interrupted || !grantActive { letGo(); return .text("Stopped.", isError: true) }
             post(mouse(.leftMouseUp, interrupted ? (currentCG() ?? a) : b, .left))
             return interrupted ? .text("Stopped.", isError: true) : .text("OK")
         case "left_mouse_down":
@@ -1224,10 +1231,8 @@ final class ComputerController {
             post(mouse(.leftMouseDown, p, .left)); return .text("OK")
         case "left_mouse_up":
             guard let p = cursorNow?() ?? currentCG() else { return .text("No cursor.", isError: true) }
-            let from = heldAt
-            heldAt = nil
-            if let from, let cut = frontBlock(at: p, Self.notDropped) {   // the button must come up somewhere
-                release(backAt: from)
+            if heldAt != nil, let cut = frontBlock(at: p, Self.notDropped) {   // the button must come up somewhere
+                letGo()
                 return cut
             }
             post(mouse(.leftMouseUp, p, .left)); return .text("OK")
@@ -1562,6 +1567,7 @@ final class ComputerController {
     private func post(_ e: CGEvent?) {
         guard let e else { return }
         e.setIntegerValueField(.eventSourceUserData, value: Self.tag)
+        if e.type == .leftMouseUp { heldAt = nil }
         ladder?.lastSent = Date()
         PersonInput.willSend(e)
         dispatchEvent(e)
@@ -1612,11 +1618,19 @@ final class ComputerController {
     }
 
     /// Nil, or the answer when something else took the keyboard midway. Read before every character: a window can come
-    /// up at any moment, and what is typed after that would be in it.
+    /// up at any moment, and what is typed after that would be in it. Before a line break the whole check runs again,
+    /// because the text so far may have picked a file and turned Open on. Before a space too, once a Tab or line break
+    /// in this text can have moved the keyboard to a button.
     private func typeText(_ text: String) async -> ToolResult? {
+        var moved = false
         for (i, ch) in text.enumerated() {
             if interrupted { return nil }
-            if i > 0, let cut = frontBlock("Stopped: only the first \(i) of \(text.count) characters were typed") { return cut }
+            if i > 0 {
+                let soFar = "Stopped: only the first \(i) of \(text.count) characters were typed"
+                let presses = ch.isNewline || moved && ch == " "
+                if let cut = presses ? keyRefusal("type", String(text.dropFirst(i)), soFar, soFar: soFar) : frontBlock(soFar) { return cut }
+            }
+            if ch.isNewline || ch == "\t" { moved = true }
             if ch == "\n" { _ = press("Return"); await sleep(0.03); continue }
             if ch == "\t" { _ = press("Tab"); await sleep(0.03); continue }
             var units = Array(String(ch).utf16)
@@ -1633,7 +1647,10 @@ final class ComputerController {
 
     private static let notDropped = "Not dropped: the button was let go where the drag began"
 
-    private func release(backAt p: CGPoint) {
+    /// A button still down on the loan comes up where it went down. Left down, it would hand the person their Mac in the
+    /// middle of a drag.
+    private func letGo() {
+        guard let p = heldAt else { return }
         post(mouse(.leftMouseDragged, p, .left))
         expectedCursor = appKit(p)
         post(mouse(.leftMouseUp, p, .left))
