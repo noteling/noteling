@@ -178,6 +178,17 @@ struct LoanFrontTests {
         #expect(f.control.grantActive)
     }
 
+    /// The person may have just switched: pulling the window forward would take them back.
+    @Test func nothingBringsTheWindowForwardASecondTime() async {
+        let f = Fixture()
+        f.point = { _ in .app("TextEdit") }
+        f.keys = { .app("TextEdit") }
+        _ = await f.control.perform("left_click", ["coordinate": [100, 100]])
+        _ = await f.control.perform("type", ["text": "a"])
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(f.forward == 0 && f.activated.isEmpty)
+    }
+
     // MARK: the start of a loan
 
     /// Only loans that don't start: a real one watches the person's own mouse and keys.
