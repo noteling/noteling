@@ -562,7 +562,7 @@ final class ComputerController {
             }
             self.warmUp = (t, w)
             l.target.axDegraded = t.axDegraded
-            if t.axDegraded { Log.info("control: \(t.appName) exposes no web accessibility tree; coordinates only") }
+            if l.target.pageUnreadable { Log.info("control: \(t.appName) exposes no web accessibility tree; coordinates only") }
         }
     }
 

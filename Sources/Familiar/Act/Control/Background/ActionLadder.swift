@@ -469,13 +469,27 @@ final class ActionLadder {
     /// Walks the target window for elements whose text contains `query`, giving each hit the task's next new id.
     private func collectHits(_ query: String, limit: Int) -> [String] {
         var lines: [String] = []
-        for (el, text, info) in matches(query, limit: limit) {
+        let found = matches(query, limit: limit)
+        notePage(found.map(\.0))
+        for (el, text, info) in found {
             let id = nextHitID
             nextHitID += 1
             hits[id] = Hit(element: el, found: info)
             lines.append("#\(id) \(text)" + (shown(el, role: info.role).map { ", " + reading($0, el) } ?? ""))
         }
         return lines
+    }
+
+    private func isInPage(_ el: AXUIElement) -> Bool {
+        isOnPage?(el) ?? NumberField.isInPage(el, role: { AX.string($0, kAXRoleAttribute) }, parent: { AX.element($0, kAXParentAttribute) })
+    }
+
+    /// The page couldn't be read when the task began, but a find has a hit in it now: it is read like any other from
+    /// here on (#487). Also noted before the verdict is in, which can take longer than a find waits for it.
+    private func notePage(_ found: [AXUIElement]) {
+        guard target.toolkit == .chromium, !target.pageFound, found.contains(where: isInPage) else { return }
+        if target.axDegraded { logBatch("bg: page found after all, its accessibility counts again") }
+        target.pageFound = true
     }
 
     /// The target window's elements whose text contains `query` (at most `limit`), each with its result text and the
@@ -773,7 +787,7 @@ final class ActionLadder {
         }
         // Measured in Chrome only. Elsewhere a list could open and stay open.
         guard info.role == WebDropdown<AXUIElement>.role, readsAsMeasuredChrome,
-              isOnPage?(el) ?? NumberField.isInPage(el, role: { AX.string($0, kAXRoleAttribute) }, parent: { AX.element($0, kAXParentAttribute) }) else {
+              isInPage(el) else {
             return .stop("#\(id) isn't a dropdown on a web page in Chrome that I can choose in", kind: "not_dropdown")
         }
         if let reason = pressRefusal?(info) { return .refused(reason) }
@@ -998,7 +1012,7 @@ final class ActionLadder {
     }
 
     /// The windows the press results were measured in: Chrome with its page readable. Safari, Electron and native apps weren't.
-    private var readsAsMeasuredChrome: Bool { target.toolkit == .chromium && !target.axDegraded }
+    private var readsAsMeasuredChrome: Bool { target.toolkit == .chromium && !target.pageUnreadable }
 
     /// Said to the model when a guarded action went ahead with asking first off, so it can't tell the person they approved it.
     static let notAskedNote = "The user was not asked, because asking first is turned off in Settings. Don't say they approved it."
@@ -1999,7 +2013,7 @@ final class ActionLadder {
         if let verifyOverride { return await verifyOverride(expecting) }
         let t = target
         // Electron echoes AX writes without applying them, and a Chromium window with no web tree has nothing to read: pixels only.
-        let trustAX = t.toolkit != .electron && !t.axDegraded
+        let trustAX = t.toolkit != .electron && !t.pageUnreadable
         let scripted = takeSnapshot
         return await ActionVerifier.verify(before: before, expecting: expecting, pollMs: [80, 200, 400], hiddenMs: hiddenPollMs, trustAX: trustAX,
                                            focusAloneIsUnclear: focusAloneIsUnclear, press: press, ticks: ticks) {

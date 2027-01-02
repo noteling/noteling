@@ -101,6 +101,10 @@ struct TargetWindow {
     private(set) var title: String
     var sharedWithHuman = false             // the human was in this same app when the job started
     var axDegraded = false                  // Chromium/Electron exposed no web tree after warm-up
+    /// A find had a hit in this window's page (#487). Apart from the verdict above: another window of the app doesn't
+    /// get it, and a warm-up that ends later can't take it back.
+    var pageFound = false
+    var pageUnreadable: Bool { axDegraded && !pageFound }
 
     // MARK: Resolution
 
