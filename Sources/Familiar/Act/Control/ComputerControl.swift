@@ -263,10 +263,11 @@ final class ComputerController {
         let system = AXUIElementCreateSystemWide()
         let app = AX.element(system, kAXFocusedApplicationAttribute)
         let focus = AX.element(system, kAXFocusedUIElementAttribute)
-        guard let window = focus.flatMap({ AX.element($0, kAXWindowAttribute) }) ?? app.flatMap({ AX.element($0, kAXFocusedWindowAttribute) }),
-              let button = ActionLadder.defaultButton(of: window) else { return nil }
-        let (info, inSheet) = SheetReading.live.onLoan(ActionLadder.elementInfo(button.element), of: button.element)
-        return .control(info, inSheet: inSheet || button.inSheet, inner: info.label.isEmpty ? innerLabel(button.element) : nil)
+        return SheetReading.live.defaultButtonOnLoan(focus: focus, focusedWindow: app.flatMap { AX.element($0, kAXFocusedWindowAttribute) },
+                                                     ofWindow: { ActionLadder.defaultButton(of: $0) }) { el, sheet in
+            let (info, inSheet) = SheetReading.live.onLoan(ActionLadder.elementInfo(el), of: el)
+            return .control(info, inSheet: inSheet || sheet, inner: info.label.isEmpty ? innerLabel(el) : nil)
+        }
     }
 
     /// The first named text or picture inside a control without a name of its own: a web "Send" button often carries

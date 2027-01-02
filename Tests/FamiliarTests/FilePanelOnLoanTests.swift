@@ -63,6 +63,72 @@ struct FilePanelOnLoanTests {
         #expect(await !f.control.perform("key", ["text": "Return"]).isError && !f.sent.isEmpty)
     }
 
+    // MARK: a panel that doesn't name its buttons (run s1)
+
+    @Test(arguments: Kind.allCases, ["panel-default", "panel-cancel", "panel-other", "top-replace", "top-cancel", "top-other"])
+    func noButtonOfASilentPanelIsPressedWithoutAsking(_ kind: Kind, _ button: String) async {
+        let f = Fixture(kind, silent: true)
+        let r = await f.click(button)
+        #expect(r.isError && r.refused && f.sent.isEmpty && f.text(r).contains("needs the user's approval"))
+        f.focus(button, E(role: "AXButton", title: "Save"))
+        for step in [("key", "space"), ("key", "Return"), ("type", " ")] {
+            #expect(await f.control.perform(step.0, ["text": step.1]).isError && f.sent.isEmpty, "\(step)")
+        }
+        f.control.asksFirst = false
+        #expect(await !f.click(button).isError && f.sent == [.leftMouseDown, .leftMouseUp])
+    }
+
+    @Test(arguments: Kind.allCases, posts)
+    func returnInASilentPanelAsksForItsButton(_ kind: Kind, _ step: (String, String)) async {
+        for place in ["panel-name", "panel-list", "top-name", "nothing"] {
+            let f = Fixture(kind, silent: true)
+            f.keysIn = "panel"
+            f.focus(place, place == "panel-list" ? E(role: "AXOutline") : E(role: "AXTextField", value: "report"))
+            let r = await f.control.perform(step.0, ["text": step.1, "duration": 0])
+            #expect(r.isError && r.refused && f.sent.isEmpty, "\(place)")
+            #expect(f.text(r).contains("“the default button” needs the user's approval"), "\(place): not a message box, nor the button of the window behind")
+            #expect(f.text(r).contains("in an Open or Save panel") && f.text(r).contains("ask the user to press it") && !f.text(r).contains("send_message"))
+        }
+    }
+
+    @Test(arguments: Kind.allCases)
+    func theRestOfASilentPanelStillWorks(_ kind: Kind) async {
+        let f = Fixture(kind, silent: true)
+        #expect(await f.text(f.click("panel-row")) == "OK")
+        f.sent = []
+        f.focus("panel-name", E(role: "AXTextField", value: ""))
+        #expect(await !f.control.perform("type", ["text": "my report"]).isError && !f.sent.isEmpty)
+        f.control.asksFirst = false
+        f.sent = []
+        f.focus("panel-name", E(role: "AXTextField", value: "report"))
+        #expect(await !f.control.perform("key", ["text": "Return"]).isError && !f.sent.isEmpty)
+    }
+
+    @Test func onlyButtonsOfASilentPanelAsk() {
+        let r = Fixture.reading(.sheet, topDefault: "none", cancelReadable: true, silent: true)
+        #expect(r.onLoan(E(role: "AXPopUpButton"), of: "panel-other").info.filePanel == .inside)
+        #expect(r.onLoan(E(role: "AXButton"), of: "panel-other").info.filePanel == .insideUnnamed)
+        let named = Fixture.reading(.sheet, topDefault: "top-replace", cancelReadable: true)
+        #expect(named.onLoan(E(role: "AXButton"), of: "panel-other").info.filePanel == .inside)
+        #expect(named.onLoan(E(role: "AXButton"), of: "panel-default").info.isDefaultButton)
+    }
+
+    /// The window behind has a default button of its own. It is the answer only for that window.
+    @Test func theButtonOfTheWindowBehindNeverStandsIn() {
+        func button(_ focus: String?, _ window: String, silent: Bool) -> String? {
+            let r = Fixture.reading(.sheet, topDefault: "top-replace", cancelReadable: true, silent: silent)
+            guard case .control(let el, _, _) = r.defaultButtonOnLoan(focus: focus, focusedWindow: window, ofWindow: { w in r.element(w, "AXDefaultButton").map { ($0, false) } },
+                                                                      press: { b, _ in .control(E(title: b), inSheet: false, inner: nil) }) else { return nil }
+            return el.title ?? "unnamed"
+        }
+        for (focus, named) in [("panel-name", "panel-default"), ("panel-list", "panel-default"), ("top-cancel", "top-replace")] {
+            #expect(button(focus, "main", silent: true) == "unnamed" && button(focus, "main", silent: false) == named)
+        }
+        #expect(button(nil, "panel", silent: true) == "unnamed" && button(nil, "panel", silent: false) == "panel-default")
+        #expect(button("main-name", "main", silent: true) == "main-ok" && button(nil, "main", silent: true) == "main-ok")
+        #expect(button("main-name", "panel", silent: true) == "unnamed", "the panel has the keyboard")
+    }
+
     // MARK: a button that turns on, or gets the keyboard, while the text is typed
 
     /// Nothing is selected in the file list, so Open is off. The typed name selects the file, and Open is on.
@@ -234,14 +300,19 @@ struct FilePanelOnLoanTests {
         var pointedAfterAClick: String?
         var keysIn = "main"
 
-        nonisolated static func reading(_ kind: Kind, topDefault: String, cancelReadable: Bool) -> SheetReading<String> {
+        /// `silent`: the panel and the sheet on it name neither button, and the top-level element isn't them, as in run s1.
+        nonisolated static func reading(_ kind: Kind, topDefault: String, cancelReadable: Bool, silent: Bool = false) -> SheetReading<String> {
             let parents = ["panel": kind == .sheet ? "main" : "app", "top": "panel", "second": "top", "plain": "main", "main": "app"]
             return SheetReading(element: { el, attribute in
                 let place = String(el.split(separator: "-")[0])
+                if silent, ["panel", "top"].contains(place) {
+                    if attribute == "AXTopLevelUIElement" || attribute == "AXWindow" { return "main" }
+                    if ["AXDefaultButton", "AXCancelButton"].contains(attribute) { return nil }
+                }
                 switch attribute {
                 case "AXTopLevelUIElement": return el == place ? nil : place
                 case "AXParent": return el == place ? parents[el] : place
-                case "AXDefaultButton": return el == "panel" ? "panel-default" : el == "top" && topDefault != "none" ? topDefault : nil
+                case "AXDefaultButton": return el == "panel" ? "panel-default" : el == "main" ? "main-ok" : el == "top" && topDefault != "none" ? topDefault : nil
                 case "AXCancelButton": return el == "panel" ? "panel-cancel" : el == "top" && cancelReadable ? "top-cancel" : nil
                 default: return nil
                 }
@@ -255,8 +326,8 @@ struct FilePanelOnLoanTests {
             }, same: ==)
         }
 
-        init(_ kind: Kind, panelButton: String = "Save", topDefault: String = "none", cancelReadable: Bool = true) {
-            reading = Self.reading(kind, topDefault: topDefault, cancelReadable: cancelReadable)
+        init(_ kind: Kind, panelButton: String = "Save", topDefault: String = "none", cancelReadable: Bool = true, silent: Bool = false) {
+            reading = Self.reading(kind, topDefault: topDefault, cancelReadable: cancelReadable, silent: silent)
             titles = ["panel-default": panelButton, "panel-cancel": "Cancel", "panel-other": "New Folder",
                       "top-replace": "Replace", "top-cancel": "Cancel", "top-other": ""]
             let el = AXUIElementCreateApplication(-23602)
@@ -293,8 +364,10 @@ struct FilePanelOnLoanTests {
             var info = info
             info.isDefaultButton = reading.isDefaultButton(el)   // as `elementInfo` does
             let place = String(el.split(separator: "-")[0]), (read, inSheet) = reading.onLoan(info, of: el)
-            let dialog = inSheet || reading.inSheetOrDialog(el), button = reading.element(place, "AXDefaultButton").map(press)
-            control.readForegroundFocus = { .field(read, inSheetOrDialog: dialog, inSheet: inSheet) }
+            let dialog = inSheet || reading.inSheetOrDialog(el), window = el == "nothing" ? keysIn : place
+            let button = reading.defaultButtonOnLoan(focus: el == "nothing" ? nil : el, focusedWindow: window, ofWindow: { [reading] w in
+                reading.element(w, "AXDefaultButton").map { ($0, false) } }) { button, _ in press(button) }
+            control.readForegroundFocus = { el == "nothing" ? .none : .field(read, inSheetOrDialog: dialog, inSheet: inSheet) }
             control.readForegroundDefaultButton = { button }
         }
 

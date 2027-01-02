@@ -29,6 +29,8 @@ enum IrreversibleGuard {
 
     enum FilePanelPlace {
         case inside
+        /// A button in a panel that doesn't say which button is its default, and not its known Cancel: it may be Save.
+        case insideUnnamed
         /// The Cancel button of a sheet on the panel ("Replace the file?"), and everything else there.
         case cancelOnTop, onTop
     }
@@ -157,7 +159,7 @@ enum IrreversibleGuard {
         if containsConfirmWord(label) || containsConfirmWord(el.value) || containsConfirmWord(el.domID) { return .confirm(name) }
         if el.isDefaultButton && inSheet && el.filePanel != .cancelOnTop { return .confirm(name.isEmpty ? "the default button" : name) }
         // "Replace" isn't a confirm word and may not be the default button, but it overwrites a file.
-        if el.filePanel == .onTop { return .confirm(name.isEmpty ? "a button without a name" : name) }
+        if el.filePanel == .onTop || el.filePanel == .insideUnnamed { return .confirm(name.isEmpty ? "a button without a name" : name) }
         if let n = NoteAnchor.norm(label) {
             if declared.contains(where: { NoteAnchor.norm($0) == n }) { return .confirm(label) }
             if warningNoteLabels.contains(where: { NoteAnchor.norm($0) == n }) { return .confirm(label) }
@@ -468,7 +470,7 @@ enum IrreversibleGuard {
                 switch classifyPress(info, inSheet: inSheet, declared: declared, warningNoteLabels: warningNoteLabels) {
                 case .safe: continue
                 case .forbidden(let why): return why
-                case .confirm(let label): if asksFirst { return "“\(label)” needs the user's approval" }
+                case .confirm(let label): if asksFirst { return (info.filePanel == nil ? "" : filePanelReason) + "“\(label)” needs the user's approval" }
                 }
             }
             return nil
@@ -481,9 +483,15 @@ enum IrreversibleGuard {
         return modifiers.contains(.maskCommand) && [kVK_DownArrow, kVK_ANSI_O].contains(Int(code))
     }
 
+    /// Starts the reason of a press in an Open or Save panel that only the user may make (#493).
+    private static let filePanelReason = "in an Open or Save panel, "
+
     /// What the model reads after a refusal on the mouse loan.
     static func foregroundRefusalMessage(_ why: String) -> String {
-        isReturnReason(why)
+        if why.hasPrefix(filePanelReason) {
+            return "Not done: \(why). Only the user may press that button. When the right file, folder or name is chosen, call give_the_mouse_back and ask the user to press it."
+        }
+        return isReturnReason(why)
             ? composerReturnMessage(why)
             : "Not done: \(why). Noteling never does that on its own, even with the mouse."
     }
