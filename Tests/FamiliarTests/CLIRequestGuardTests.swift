@@ -52,7 +52,11 @@ struct CLIRequestGuardTests {
         var nothingLeft: Bool { running == [false, false] && !FileManager.default.fileExists(atPath: folder.path) }
         var state: String { "Claude Code and its helper running: \(running), folder there: \(FileManager.default.fileExists(atPath: folder.path))" }
 
-        func end(_ signal: Int32) { _ = kill(process.processIdentifier, signal); process.waitUntilExit() }
+        /// Not waitUntilExit(): called from a test, it can sleep on after the process is gone, and then no time limit ends it.
+        func end(_ signal: Int32) async {
+            _ = kill(process.processIdentifier, signal)
+            #expect(await CLIRequestGuardTests.within(CLIRequestGuardTests.limit) { !process.isRunning }, "it didn't end")
+        }
 
         func remove() {
             if process.isRunning { _ = kill(process.processIdentifier, SIGKILL) }
@@ -79,7 +83,7 @@ struct CLIRequestGuardTests {
         let owner = try await Owner(toolOpen: toolOpen)
         defer { owner.remove() }
         #expect(owner.running == [true, true] && owner.picture)
-        owner.end(SIGKILL)
+        await owner.end(SIGKILL)
         #expect(await Self.within(Self.limit) { owner.nothingLeft }, "\(owner.state)")
     }
 
@@ -87,7 +91,7 @@ struct CLIRequestGuardTests {
     @Test func aQuitLeavesNothing() async throws {
         let owner = try await Owner()
         defer { owner.remove() }
-        owner.end(SIGTERM)
+        await owner.end(SIGTERM)
         #expect(owner.process.terminationReason == .exit && owner.process.terminationStatus == 0)
         #expect(await Self.within(Self.limit) { owner.nothingLeft }, "\(owner.state)")
     }
@@ -97,11 +101,11 @@ struct CLIRequestGuardTests {
         let dead = try await Owner(), alive = try await Owner()
         defer { dead.remove(); alive.remove() }
         try CLIWorkspaceSweep.recordOwner(in: dead.folder, pid: getpid())
-        dead.end(SIGKILL)
+        await dead.end(SIGKILL)
         #expect(await Self.within(Self.limit) { dead.nothingLeft }, "\(dead.state)")
         try await Task.sleep(for: .seconds(3))
         #expect(alive.running == [true, true] && alive.picture && alive.process.isRunning, "the other Noteling's turn was touched: \(alive.state)")
-        alive.end(SIGKILL)
+        await alive.end(SIGKILL)
         #expect(await Self.within(Self.limit) { alive.nothingLeft }, "\(alive.state)")
     }
 
