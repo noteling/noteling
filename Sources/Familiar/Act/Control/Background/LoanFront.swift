@@ -8,7 +8,6 @@ struct LoanFront {
     enum Block: Equatable {
         case app(String)
         case otherWindow(String)     // of the task's own app
-        case filePanel(String)
         /// A permission, password, Keychain or Touch ID question from macOS.
         case prompt
         case noteling
@@ -22,7 +21,7 @@ struct LoanFront {
     }
 
     /// Where an element of the task's app is.
-    enum Place: Equatable { case task, menu, otherWindow, filePanel, unreadable }
+    enum Place: Equatable { case task, menu, otherWindow, unreadable }
 
     /// What a click at the point (CG coordinates) would meet; nil when that is the task's.
     var atPoint: (TargetWindow, CGPoint) -> Block?
@@ -61,12 +60,13 @@ struct LoanFront {
         switch place {
         case .task, .menu: nil
         case .otherWindow: .otherWindow(target.appName)
-        case .filePanel: .filePanel(target.appName)   // refused until it is measured how one shows up (#493)
         case .unreadable: .unreadable
         }
     }
 
     /// Climbs from an element to the window it is in. A sheet, a list or a pop-up of the task's window ends at that window.
+    /// So does an Open or Save panel shown as a sheet. One shown as a window of its own doesn't say which window opened it
+    /// (measured on macOS 26.6, sandboxed or not, #493), so any of the task's app counts.
     static func place<E>(of element: E, target: E, role: (E) -> String?, parent: (E) -> E?, same: (E, E) -> Bool,
                          filePanel: (E) -> Bool) -> Place {
         var node = element, inMenu = false
@@ -74,9 +74,7 @@ struct LoanFront {
             if same(node, target) { return .task }
             guard let role = role(node) else { return .unreadable }
             switch role {
-            case "AXSheet", "AXWindow":
-                if filePanel(node) { return .filePanel }
-                if role == "AXWindow" { return .otherWindow }
+            case "AXWindow": return filePanel(node) ? .task : .otherWindow
             case "AXMenu", "AXMenuBar": inMenu = true
             case "AXApplication": return inMenu ? .menu : .unreadable
             default: break
@@ -95,7 +93,6 @@ struct LoanFront {
             return "\(what): macOS is asking the user something, such as a permission or a password. Never click or type there. You gave the mouse back. Tell the user that macOS is waiting for their answer, and stop."
         case .app(let name): front = "\(name.isEmpty ? "another app" : name) is in front there, not the task's window"
         case .otherWindow(let app): front = "another window of \(app) is in front there, not the task's"
-        case .filePanel(let app): front = "an Open or Save panel of \(app) is in front there"
         case .noteling: front = "Noteling's own window is in front there"
         case .unreadable: front = "I can't tell which window is in front there"
         }

@@ -17,7 +17,7 @@ extension LoanFront {
 struct LoanFrontTests {
     typealias Block = LoanFront.Block
     typealias Owner = LoanFront.Owner
-    nonisolated static let blocks: [Block] = [.app("TextEdit"), .otherWindow("Fixture"), .filePanel("Fixture"), .prompt, .noteling, .unreadable]
+    nonisolated static let blocks: [Block] = [.app("TextEdit"), .otherWindow("Fixture"), .prompt, .noteling, .unreadable]
     nonisolated static let clicks = ["left_click", "right_click", "middle_click", "double_click", "triple_click", "left_mouse_down"]
     static let buttons: Set<CGEventType> = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp]
 
@@ -249,7 +249,6 @@ struct LoanFrontTests {
         #expect(at(14, app) == nil)
         #expect(at(15, app, .task) == nil && at(15, app, .menu) == nil)
         #expect(at(15, app, .otherWindow) == .otherWindow("Fixture"))
-        #expect(at(15, app, .filePanel) == .filePanel("Fixture"))
         #expect(at(15, app, .unreadable) == .unreadable)
         #expect(at(0, app) == .unreadable && at(14, nil) == .unreadable)
         #expect(at(9, Owner(pid: 77, name: "TextEdit", bundleID: nil), .task) == .app("TextEdit"))
@@ -268,7 +267,7 @@ struct LoanFrontTests {
             LoanFront.keyBlock(owner: owner, target: Fixture.target, me: 5, place: { place })
         }
         #expect(keys(app, .task) == nil && keys(app, .otherWindow) == .otherWindow("Fixture"))
-        #expect(keys(app, .filePanel) == .filePanel("Fixture") && keys(app, .unreadable) == .unreadable)
+        #expect(keys(app, .unreadable) == .unreadable)
         #expect(keys(nil, .task) == .unreadable)
         #expect(keys(Owner(pid: 77, name: "TextEdit", bundleID: nil), .task) == .app("TextEdit"))
         #expect(keys(Owner(pid: 5, name: "Noteling", bundleID: nil), .task) == .noteling)
@@ -278,19 +277,33 @@ struct LoanFrontTests {
         // child: parent
         let parents: [String: String] = ["button": "window", "sheet": "window", "ok": "sheet", "option": "list", "list": "popup", "popup": "window",
                        "item": "menu", "menu": "app", "barItem": "bar", "bar": "app", "window": "app", "other": "app", "text": "other",
-                       "otherSheet": "other", "panel": "window", "name": "panel", "loose": "app", "loop": "loop"]
-        let roles: [String: String] = ["window": "AXWindow", "other": "AXWindow", "sheet": "AXSheet", "otherSheet": "AXSheet", "panel": "AXSheet",
+                       "otherSheet": "other", "loose": "app", "loop": "loop"]
+        let roles: [String: String] = ["window": "AXWindow", "other": "AXWindow", "sheet": "AXSheet", "otherSheet": "AXSheet",
                      "menu": "AXMenu", "bar": "AXMenuBar", "app": "AXApplication"]
         func place(_ of: String, target: String = "window") -> LoanFront.Place {
             LoanFront.place(of: of, target: target, role: { (e: String) -> String? in e == "silent" ? nil : roles[e] ?? "AXGroup" },
-                            parent: { (e: String) -> String? in parents[e] }, same: { (a: String, b: String) -> Bool in a == b }, filePanel: { $0 == "panel" })
+                            parent: { (e: String) -> String? in parents[e] }, same: { (a: String, b: String) -> Bool in a == b }, filePanel: { _ in false })
         }
         for inside in ["window", "button", "sheet", "ok", "option"] { #expect(place(inside) == .task) }
         for menu in ["item", "barItem"] { #expect(place(menu) == .menu) }
         for other in ["other", "text", "otherSheet"] { #expect(place(other) == .otherWindow) }
-        for panel in ["panel", "name"] { #expect(place(panel) == .filePanel) }
         for unknown in ["silent", "loose", "loop", "orphan"] { #expect(place(unknown) == .unreadable) }
         #expect(place("ok", target: "sheet") == .task && place("button", target: "sheet") == .otherWindow)
+    }
+
+    /// The shapes macOS 26.6 showed in run r1 (#493): a sheet on the window that opened it, or a window of its own, which
+    /// names no other window. "Replace the file?" is a sheet on the panel.
+    @Test func anOpenOrSavePanelCountsUnlessItHangsOnAnotherWindow() {
+        let parents = ["sheetPanel": "window", "name": "sheetPanel", "replace": "sheetPanel", "ownPanel": "app", "file": "ownPanel", "replaceOwn": "ownPanel",
+                       "otherPanel": "other", "otherName": "otherPanel", "otherReplace": "otherPanel", "window": "app", "other": "app"]
+        let roles = ["window": "AXWindow", "other": "AXWindow", "ownPanel": "AXWindow", "sheetPanel": "AXSheet", "otherPanel": "AXSheet",
+                     "replace": "AXSheet", "replaceOwn": "AXSheet", "otherReplace": "AXSheet", "app": "AXApplication"]
+        func place(_ of: String) -> LoanFront.Place {
+            LoanFront.place(of: of, target: "window", role: { (e: String) -> String? in roles[e] ?? "AXGroup" }, parent: { (e: String) -> String? in parents[e] },
+                            same: { (a: String, b: String) -> Bool in a == b }, filePanel: { $0.hasSuffix("Panel") })
+        }
+        for ours in ["sheetPanel", "name", "replace", "ownPanel", "file", "replaceOwn"] { #expect(place(ours) == .task, "\(ours)") }
+        for theirs in ["otherPanel", "otherName", "otherReplace", "other"] { #expect(place(theirs) == .otherWindow, "\(theirs)") }
     }
 
     // MARK: fixture

@@ -8,7 +8,7 @@ struct KeyWindow<Element> {
     let subrole: (Element) -> String?
     let parent: (Element) -> Element?
     let minimized: (Element) -> Bool
-    /// An Open or Save panel shown as a sheet.
+    /// An Open or Save panel, as a sheet or as a window of its own.
     let filePanel: (Element) -> Bool
     let setMain: (Element) -> Void
     let isMain: (Element) -> Bool
@@ -97,8 +97,8 @@ extension KeyWindow where Element == AXUIElement {
     }
 
     /// The identifiers AppKit gives them, also when the app has set its own title (macOS 26.6, sandboxed or not).
-    private static func isFilePanel(_ sheet: AXUIElement) -> Bool {
-        ["open-panel", "save-panel"].contains(AX.string(sheet, kAXIdentifierAttribute) ?? "")
+    private static func isFilePanel(_ window: AXUIElement) -> Bool {
+        ["open-panel", "save-panel"].contains(AX.string(window, kAXIdentifierAttribute) ?? "")
     }
 
     private static func bool(_ el: AXUIElement, _ attr: String) -> Bool? {
