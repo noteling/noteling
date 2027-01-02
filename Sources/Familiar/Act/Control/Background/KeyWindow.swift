@@ -89,16 +89,11 @@ extension KeyWindow where Element == AXUIElement {
         Self(role: { AX.string($0, kAXRoleAttribute) }, subrole: { AX.string($0, kAXSubroleAttribute) },
              parent: { AX.element($0, kAXParentAttribute) },
              minimized: { bool($0, kAXMinimizedAttribute) ?? false },
-             filePanel: { isFilePanel($0) },
+             filePanel: { SheetReading.live.isFilePanel($0) },
              setMain: { AXUIElementSetAttributeValue($0, kAXMainAttribute as CFString, kCFBooleanTrue) },
              isMain: { bool($0, kAXMainAttribute) ?? false },
              focused: { AX.element(app, kAXFocusedWindowAttribute) },
              same: { CFEqual($0, $1) })
-    }
-
-    /// The identifiers AppKit gives them, also when the app has set its own title (macOS 26.6, sandboxed or not).
-    private static func isFilePanel(_ window: AXUIElement) -> Bool {
-        ["open-panel", "save-panel"].contains(AX.string(window, kAXIdentifierAttribute) ?? "")
     }
 
     private static func bool(_ el: AXUIElement, _ attr: String) -> Bool? {

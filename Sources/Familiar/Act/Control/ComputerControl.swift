@@ -234,11 +234,10 @@ final class ComputerController {
         var el = hit
         for _ in 0..<LivePress.climb {
             if LivePress.actions(el).contains(kAXPressAction) {
-                let info = ActionLadder.elementInfo(el)
+                // As the background lane's press check: a sheet (not any dialog) makes its default button ask.
+                let (info, inSheet) = SheetReading.live.onLoan(ActionLadder.elementInfo(el), of: el)
                 let hitInfo = ActionLadder.elementInfo(hit)
                 let inner = !CFEqual(el, hit) && ["AXStaticText", "AXImage"].contains(hitInfo.role ?? "") ? hitInfo : nil
-                // As the background lane's press check: a sheet (not any dialog) makes its default button ask.
-                let inSheet = SheetReading.live.inSheet(el)
                 return .control(info, inSheet: inSheet, inner: inner)
             }
             guard let parent = AX.element(el, kAXParentAttribute) else { break }
@@ -253,9 +252,8 @@ final class ComputerController {
         if err == .noValue { return .none }
         guard err == .success, let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return .unreadable }
         let el = value as! AXUIElement
-        let info = ActionLadder.elementInfo(el)
-        let inSheet = SheetReading.live.inSheet(el)
-        return .field(info, inSheetOrDialog: SheetReading.live.inSheetOrDialog(el), inSheet: inSheet,
+        let (info, inSheet) = SheetReading.live.onLoan(ActionLadder.elementInfo(el), of: el)
+        return .field(info, inSheetOrDialog: inSheet || SheetReading.live.inSheetOrDialog(el), inSheet: inSheet,
                       inner: info.label.isEmpty ? innerLabel(el) : nil)
     }
 
@@ -265,8 +263,8 @@ final class ComputerController {
         let focus = AX.element(system, kAXFocusedUIElementAttribute)
         guard let window = focus.flatMap({ AX.element($0, kAXWindowAttribute) }) ?? app.flatMap({ AX.element($0, kAXFocusedWindowAttribute) }),
               let button = ActionLadder.defaultButton(of: window) else { return nil }
-        let info = ActionLadder.elementInfo(button.element)
-        return .control(info, inSheet: button.inSheet, inner: info.label.isEmpty ? innerLabel(button.element) : nil)
+        let (info, inSheet) = SheetReading.live.onLoan(ActionLadder.elementInfo(button.element), of: button.element)
+        return .control(info, inSheet: inSheet || button.inSheet, inner: info.label.isEmpty ? innerLabel(button.element) : nil)
     }
 
     /// The first named text or picture inside a control without a name of its own: a web "Send" button often carries

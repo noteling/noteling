@@ -24,6 +24,36 @@ struct SheetReading<Element> {
     func isDefaultButton(_ el: Element) -> Bool {
         top(el).flatMap { element($0, kAXDefaultButtonAttribute) }.map { same($0, el) } ?? false
     }
+
+    // MARK: Open and Save panels
+
+    /// By the identifier AppKit gives them, also when the app has set its own title (macOS 26.6, sandboxed or not).
+    func isFilePanel(_ window: Element) -> Bool {
+        ["open-panel", "save-panel"].contains(string(window, kAXIdentifierAttribute) ?? "")
+    }
+
+    func filePanel(around el: Element) -> IrreversibleGuard.FilePanelPlace? {
+        guard let top = top(el) else { return nil }
+        if isFilePanel(top) { return .inside }
+        var node = top
+        for _ in 0..<8 {
+            guard string(node, kAXRoleAttribute) == "AXSheet", let under = element(node, kAXParentAttribute) else { return nil }
+            if isFilePanel(under) {
+                let cancel = element(top, kAXCancelButtonAttribute).map { same($0, el) } ?? false
+                return cancel ? .cancelOnTop : .onTop
+            }
+            node = under
+        }
+        return nil
+    }
+
+    /// How the mouse loan's checks see a control (#493): an Open or Save panel counts as a sheet there, also one that is
+    /// a window of its own. So its Save or Open button asks first, and Return in its name field gets that button's check.
+    func onLoan(_ info: IrreversibleGuard.ElementInfo, of el: Element) -> (info: IrreversibleGuard.ElementInfo, inSheet: Bool) {
+        var info = info
+        info.filePanel = filePanel(around: el)
+        return (info, inSheet(el) || info.filePanel != nil)
+    }
 }
 
 extension SheetReading where Element == AXUIElement {
