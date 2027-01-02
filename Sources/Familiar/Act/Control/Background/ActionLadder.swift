@@ -129,6 +129,9 @@ final class ActionLadder {
     var takeSnapshot: (() -> AXSnapshot)?
     var postPointClick: ((CGPoint) -> Void)?
     var postScroll: ((CGPoint) -> Void)?
+    /// The scroll bar around a point (true: the one for up and down) with its value, and moving it. Tests stand in for both.
+    var readScrollBar: ((CGPoint, Bool) -> (bar: AXUIElement, value: Double)?)?
+    var moveScrollBar: (AXUIElement, Double) -> Void = { AXUIElementSetAttributeValue($0, kAXValueAttribute as CFString, NSNumber(value: $1)) }
     /// Tests plant find_on_screen matches (query, limit) -> element and the result text after its #id; the walk itself
     /// needs a live Accessibility tree. Ids are given by find as for the walk's matches.
     var matchOverride: ((String, Int) -> [(AXUIElement, String)])?
@@ -1671,11 +1674,13 @@ final class ActionLadder {
         }
         if sheetClosed { return Self.sheetClosedFirst }
         // Rung A: nudge the scroll area's scroll bar.
-        if let bar = scrollBar(atCG: cg, vertical: dir == "up" || dir == "down"), let current = axNumber(bar, kAXValueAttribute) {
+        let vertical = dir == "up" || dir == "down"
+        if let (bar, current) = readScrollBar.map({ $0(cg, vertical) }) ?? scrollBar(atCG: cg, vertical: vertical) {
             let delta = Double(amount) * 0.05 * ((dir == "down" || dir == "right") ? 1 : -1)
             let before = await snapshot(element: nil, cropAroundCG: cg)
+            if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
             if sheetClosed { return Self.sheetClosedFirst }
-            axSet(bar, kAXValueAttribute, NSNumber(value: min(1, max(0, current + delta))))
+            moveScrollBar(bar, min(1, max(0, current + delta)))
             let verdict = await verify(before: before, element: nil, cropAroundCG: cg, expecting: .anyChange)
             Log.info("bg: rung=ax.scrollbar \(verdict)")
             switch verdict {
@@ -2159,13 +2164,15 @@ final class ActionLadder {
         AXUIElementSetAttributeValue(el, attr as CFString, value) == .success
     }
 
-    /// The scroll bar of the nearest scroll area around a point.
-    private func scrollBar(atCG p: CGPoint, vertical: Bool) -> AXUIElement? {
+    /// The scroll bar of the nearest scroll area around a point, and its value.
+    private func scrollBar(atCG p: CGPoint, vertical: Bool) -> (bar: AXUIElement, value: Double)? {
         var el = target.element(atCG: p)
         var hops = 0
         while let cur = el, hops < 12 {
             if AX.string(cur, kAXRoleAttribute) == "AXScrollArea" {
-                return AX.element(cur, vertical ? kAXVerticalScrollBarAttribute : kAXHorizontalScrollBarAttribute)
+                guard let bar = AX.element(cur, vertical ? kAXVerticalScrollBarAttribute : kAXHorizontalScrollBarAttribute),
+                      let value = axNumber(bar, kAXValueAttribute) else { return nil }
+                return (bar, value)
             }
             el = AX.element(cur, kAXParentAttribute)
             hops += 1
