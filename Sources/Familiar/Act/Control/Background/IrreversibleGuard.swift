@@ -20,9 +20,19 @@ enum IrreversibleGuard {
         var menuItemEnabled: Bool?
         /// A number field on a web page, which takes typed text (`NumberField`, #484). False for a stepper.
         var isWebNumberField = false
+        /// Where the control is when an Open or Save panel is involved, nil otherwise. Read only on the mouse loan (#493).
+        var filePanel: FilePanelPlace?
         /// The name the human would use for the control. AX often reports an empty title on web buttons, so empty
         /// strings fall through to the next source rather than hiding a description that says "Submit".
         var label: String { [title, description, domID].compactMap { $0 }.first { !$0.isEmpty } ?? "" }
+    }
+
+    enum FilePanelPlace {
+        case inside
+        /// A button in a panel that doesn't say which button is its default, and not its known Cancel: it may be Save.
+        case insideUnnamed
+        /// The Cancel button of a sheet on the panel ("Replace the file?"), and everything else there.
+        case cancelOnTop, onTop
     }
 
     /// Whole-word matches in a label, value or DOM id that mean the press probably cannot be undone (`ConfirmWords`).
@@ -82,6 +92,7 @@ enum IrreversibleGuard {
     /// Pure. Forbidden: subrole AXCloseButton/AXMinimizeButton/AXZoomButton/AXFullScreenButton, role AXMenuBarItem/AXMenuItem
     /// (except an ordinary item in a web page's menu, #431).
     /// Confirm: label/value/domID matches a confirm word or an end-for-all phrase as a whole word (case-insensitive), or isDefaultButton inside a sheet,
+    /// or anything but Cancel in a sheet on an Open or Save panel (#493),
     /// or NoteAnchor.norm(label) equals a normalised `declared` entry, or `warningNoteLabels` contains it. Else safe.
     /// The confirm payload is the label the session should ask about (falls back to value, then domID, when the
     /// control has no label of its own).
@@ -146,7 +157,9 @@ enum IrreversibleGuard {
         let label = el.label
         let name = [label, el.value ?? "", el.domID ?? ""].first { !$0.isEmpty } ?? ""
         if containsConfirmWord(label) || containsConfirmWord(el.value) || containsConfirmWord(el.domID) { return .confirm(name) }
-        if el.isDefaultButton && inSheet { return .confirm(name.isEmpty ? "the default button" : name) }
+        if el.isDefaultButton && inSheet && el.filePanel != .cancelOnTop { return .confirm(name.isEmpty ? "the default button" : name) }
+        // "Replace" isn't a confirm word and may not be the default button, but it overwrites a file.
+        if el.filePanel == .onTop || el.filePanel == .insideUnnamed { return .confirm(name.isEmpty ? "a button without a name" : name) }
         if let n = NoteAnchor.norm(label) {
             if declared.contains(where: { NoteAnchor.norm($0) == n }) { return .confirm(label) }
             if warningNoteLabels.contains(where: { NoteAnchor.norm($0) == n }) { return .confirm(label) }
@@ -457,16 +470,28 @@ enum IrreversibleGuard {
                 switch classifyPress(info, inSheet: inSheet, declared: declared, warningNoteLabels: warningNoteLabels) {
                 case .safe: continue
                 case .forbidden(let why): return why
-                case .confirm(let label): if asksFirst { return "“\(label)” needs the user's approval" }
+                case .confirm(let label): if asksFirst { return (info.filePanel == nil ? "" : filePanelReason) + "“\(label)” needs the user's approval" }
                 }
             }
             return nil
         }
     }
 
+    /// Pure. The keys that open what is selected in a file list, with any further modifiers (#493).
+    static func opensSelectedFile(_ combo: String) -> Bool {
+        guard let (code, modifiers) = ComputerController.parseCombo(combo) else { return false }
+        return modifiers.contains(.maskCommand) && [kVK_DownArrow, kVK_ANSI_O].contains(Int(code))
+    }
+
+    /// Starts the reason of a press in an Open or Save panel that only the user may make (#493).
+    private static let filePanelReason = "in an Open or Save panel, "
+
     /// What the model reads after a refusal on the mouse loan.
     static func foregroundRefusalMessage(_ why: String) -> String {
-        isReturnReason(why)
+        if why.hasPrefix(filePanelReason) {
+            return "Not done: \(why). Only the user may press that button. When the right file, folder or name is chosen, call give_the_mouse_back and ask the user to press it."
+        }
+        return isReturnReason(why)
             ? composerReturnMessage(why)
             : "Not done: \(why). Noteling never does that on its own, even with the mouse."
     }

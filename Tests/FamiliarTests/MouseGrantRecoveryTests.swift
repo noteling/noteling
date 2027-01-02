@@ -161,6 +161,7 @@ struct MouseGrantRecoveryTests {
             ladder = ActionLadder(target: target, maxLongEdge: 640)
             ladder.refreshWindow = { _ in true }
             control = ComputerController(backgroundSession: ladder, mouseGranted: true)
+            control.loanFront = .taskInFront
             control.dispatchEvent = { _ in Issue.record("Unexpected native input") }
         }
     }

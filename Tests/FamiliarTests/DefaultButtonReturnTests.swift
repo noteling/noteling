@@ -496,6 +496,7 @@ struct DefaultButtonReturnTests {
 
     private static func loan(_ focus: IrreversibleGuard.ForegroundFocus, button: E?, inSheet: Bool = false, asksFirst: Bool) -> (ComputerController, Posted) {
         let control = ComputerController(backgroundSession: Fixture(nil, button: nil).ladder, mouseGranted: true)
+        control.loanFront = .taskInFront
         control.asksFirst = asksFirst
         control.readForegroundFocus = { focus }
         control.readForegroundDefaultButton = { button.map { .control($0, inSheet: inSheet, inner: nil) } }

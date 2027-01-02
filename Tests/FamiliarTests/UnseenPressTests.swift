@@ -367,6 +367,7 @@ struct UnseenPressTests {
         let p = Page()
         _ = await p.click()
         let control = ComputerController(backgroundSession: p.ladder, mouseGranted: true)
+        control.loanFront = .taskInFront
         control.readForegroundFocus = { .none }
         control.readPointPress = { _ in .control(.init(role: "AXCheckBox", title: "Brazil"), inSheet: false, inner: nil) }
         var downs = 0
