@@ -129,6 +129,9 @@ final class ActionLadder {
     var takeSnapshot: (() -> AXSnapshot)?
     var postPointClick: ((CGPoint) -> Void)?
     var postScroll: ((CGPoint) -> Void)?
+    /// The scroll bar around a point (true: the one for up and down) with its value, and moving it. Tests stand in for both.
+    var readScrollBar: ((CGPoint, Bool) -> (bar: AXUIElement, value: Double)?)?
+    var moveScrollBar: (AXUIElement, Double) -> Void = { AXUIElementSetAttributeValue($0, kAXValueAttribute as CFString, NSNumber(value: $1)) }
     /// Tests plant find_on_screen matches (query, limit) -> element and the result text after its #id; the walk itself
     /// needs a live Accessibility tree. Ids are given by find as for the walk's matches.
     var matchOverride: ((String, Int) -> [(AXUIElement, String)])?
@@ -466,13 +469,27 @@ final class ActionLadder {
     /// Walks the target window for elements whose text contains `query`, giving each hit the task's next new id.
     private func collectHits(_ query: String, limit: Int) -> [String] {
         var lines: [String] = []
-        for (el, text, info) in matches(query, limit: limit) {
+        let found = matches(query, limit: limit)
+        notePage(found.map(\.0))
+        for (el, text, info) in found {
             let id = nextHitID
             nextHitID += 1
             hits[id] = Hit(element: el, found: info)
             lines.append("#\(id) \(text)" + (shown(el, role: info.role).map { ", " + reading($0, el) } ?? ""))
         }
         return lines
+    }
+
+    private func isInPage(_ el: AXUIElement) -> Bool {
+        isOnPage?(el) ?? NumberField.isInPage(el, role: { AX.string($0, kAXRoleAttribute) }, parent: { AX.element($0, kAXParentAttribute) })
+    }
+
+    /// The page couldn't be read when the task began, but a find has a hit in it now: it is read like any other from
+    /// here on (#487). Also noted before the verdict is in, which can take longer than a find waits for it.
+    private func notePage(_ found: [AXUIElement]) {
+        guard target.toolkit == .chromium, !target.pageFound, found.contains(where: isInPage) else { return }
+        if target.axDegraded { logBatch("bg: page found after all, its accessibility counts again") }
+        target.pageFound = true
     }
 
     /// The target window's elements whose text contains `query` (at most `limit`), each with its result text and the
@@ -770,7 +787,7 @@ final class ActionLadder {
         }
         // Measured in Chrome only. Elsewhere a list could open and stay open.
         guard info.role == WebDropdown<AXUIElement>.role, readsAsMeasuredChrome,
-              isOnPage?(el) ?? NumberField.isInPage(el, role: { AX.string($0, kAXRoleAttribute) }, parent: { AX.element($0, kAXParentAttribute) }) else {
+              isInPage(el) else {
             return .stop("#\(id) isn't a dropdown on a web page in Chrome that I can choose in", kind: "not_dropdown")
         }
         if let reason = pressRefusal?(info) { return .refused(reason) }
@@ -995,7 +1012,7 @@ final class ActionLadder {
     }
 
     /// The windows the press results were measured in: Chrome with its page readable. Safari, Electron and native apps weren't.
-    private var readsAsMeasuredChrome: Bool { target.toolkit == .chromium && !target.axDegraded }
+    private var readsAsMeasuredChrome: Bool { target.toolkit == .chromium && !target.pageUnreadable }
 
     /// Said to the model when a guarded action went ahead with asking first off, so it can't tell the person they approved it.
     static let notAskedNote = "The user was not asked, because asking first is turned off in Settings. Don't say they approved it."
@@ -1671,11 +1688,13 @@ final class ActionLadder {
         }
         if sheetClosed { return Self.sheetClosedFirst }
         // Rung A: nudge the scroll area's scroll bar.
-        if let bar = scrollBar(atCG: cg, vertical: dir == "up" || dir == "down"), let current = axNumber(bar, kAXValueAttribute) {
+        let vertical = dir == "up" || dir == "down"
+        if let (bar, current) = readScrollBar.map({ $0(cg, vertical) }) ?? scrollBar(atCG: cg, vertical: vertical) {
             let delta = Double(amount) * 0.05 * ((dir == "down" || dir == "right") ? 1 : -1)
             let before = await snapshot(element: nil, cropAroundCG: cg)
+            if isStopped() || Task.isCancelled { return .text("Stopped.", isError: true) }
             if sheetClosed { return Self.sheetClosedFirst }
-            axSet(bar, kAXValueAttribute, NSNumber(value: min(1, max(0, current + delta))))
+            moveScrollBar(bar, min(1, max(0, current + delta)))
             let verdict = await verify(before: before, element: nil, cropAroundCG: cg, expecting: .anyChange)
             Log.info("bg: rung=ax.scrollbar \(verdict)")
             switch verdict {
@@ -1994,7 +2013,7 @@ final class ActionLadder {
         if let verifyOverride { return await verifyOverride(expecting) }
         let t = target
         // Electron echoes AX writes without applying them, and a Chromium window with no web tree has nothing to read: pixels only.
-        let trustAX = t.toolkit != .electron && !t.axDegraded
+        let trustAX = t.toolkit != .electron && !t.pageUnreadable
         let scripted = takeSnapshot
         return await ActionVerifier.verify(before: before, expecting: expecting, pollMs: [80, 200, 400], hiddenMs: hiddenPollMs, trustAX: trustAX,
                                            focusAloneIsUnclear: focusAloneIsUnclear, press: press, ticks: ticks) {
@@ -2159,13 +2178,15 @@ final class ActionLadder {
         AXUIElementSetAttributeValue(el, attr as CFString, value) == .success
     }
 
-    /// The scroll bar of the nearest scroll area around a point.
-    private func scrollBar(atCG p: CGPoint, vertical: Bool) -> AXUIElement? {
+    /// The scroll bar of the nearest scroll area around a point, and its value.
+    private func scrollBar(atCG p: CGPoint, vertical: Bool) -> (bar: AXUIElement, value: Double)? {
         var el = target.element(atCG: p)
         var hops = 0
         while let cur = el, hops < 12 {
             if AX.string(cur, kAXRoleAttribute) == "AXScrollArea" {
-                return AX.element(cur, vertical ? kAXVerticalScrollBarAttribute : kAXHorizontalScrollBarAttribute)
+                guard let bar = AX.element(cur, vertical ? kAXVerticalScrollBarAttribute : kAXHorizontalScrollBarAttribute),
+                      let value = axNumber(bar, kAXValueAttribute) else { return nil }
+                return (bar, value)
             }
             el = AX.element(cur, kAXParentAttribute)
             hops += 1

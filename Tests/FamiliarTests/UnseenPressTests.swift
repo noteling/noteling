@@ -472,6 +472,150 @@ struct UnseenPressTests {
         #expect(read("AXPopUpButton", "4111 1111 1111 1111") == nil && read("AXButton", "1") == nil && read("AXTextField", "1") == nil)
     }
 
+    // MARK: the page found after all
+
+    private static let noTree = "stop:not_verified at=type"
+
+    /// Two finds without a hit, then one with hits. In the run the next batch still stopped at its second step.
+    @Test(arguments: [["Brazil", "Name"], ["Name"]])
+    func aFindWithHitsInThePageLetsTheBatchGoOn(_ queries: [String]) async {
+        let p = Page(hidden: false)
+        var logged: [String] = []
+        p.ladder.logBatch = { logged.append($0) }
+        p.tickShows = true; p.focusComes = true; p.fieldReads = ["", "Anna"]
+        for _ in 0..<2 { _ = await p.ladder.findSettled(queries: queries) }
+        #expect(p.ladder.target.pageUnreadable)
+        p.pageIsReadable = true
+        _ = await p.ladder.findSettled(queries: queries)
+        #expect(!p.ladder.target.pageUnreadable)
+        _ = await p.click()
+        let batch = p.text(await p.ladder.doSteps([["type": "Anna", "into": queries.count]]))
+        #expect(batch.hasPrefix("1. done"), "\(batch)")
+        #expect(p.typed == ["Anna"])
+        #expect(logged.filter { $0.contains("page found after all") }.count == 1)
+    }
+
+    @Test func pressAndTypeInOneBatchAsInTheRun() async {
+        let p = Page(hidden: false)
+        p.tickShows = true; p.focusComes = true; p.fieldReads = ["", "Anna"]
+        p.pageIsReadable = true
+        _ = await p.ladder.findSettled(queries: ["Brazil", "Name"])
+        let batch = p.text(await p.ladder.doSteps([["press": 1], ["type": "Anna", "into": 2]]))
+        #expect(batch.hasPrefix("1. done (press #1), now ticked\n2. done"), "\(batch)")
+    }
+
+    /// The toolbar's hits aren't in the page; neither is a find without any.
+    @Test(arguments: [true, false])
+    func aFindWithoutAHitInThePageChangesNothing(hits: Bool) async {
+        let p = Page(hidden: false)
+        var logged: [String] = []
+        p.ladder.logBatch = { logged.append($0) }
+        p.pageIsReadable = hits; p.onPage = !hits; p.focusComes = true
+        for queries in [["Name"], ["Brazil", "Name"]] { _ = await p.ladder.findSettled(queries: queries) }
+        #expect(p.ladder.target.pageUnreadable)
+        guard hits else { return }
+        _ = await p.click()
+        _ = await p.ladder.doSteps([["type": "Anna", "into": 1]])
+        #expect(logged.last?.hasSuffix(Self.noTree) == true && p.typed.isEmpty)
+    }
+
+    @Test func onlyChromesPageIsTakenBack() async {
+        let p = Page(hidden: false, toolkit: .electron)
+        p.pageIsReadable = true
+        _ = await p.find()
+        #expect(p.ladder.target.pageUnreadable)
+    }
+
+    /// Accessibility counts again, but on a covered page it can be old: an unchanged box is still no answer, and the
+    /// second press still waits for a second request.
+    @Test(arguments: [true, false])
+    func onACoveredPageTheRulesStayAfterIt(clickedBefore: Bool) async {
+        let p = Page()
+        if clickedBefore { #expect(await p.click().contains("The result can't be seen")) }
+        p.pageIsReadable = true; p.oldReads = .max
+        #expect(await p.find().contains("reads not ticked, but that may be old") == clickedBefore)
+        #expect(!p.ladder.target.pageUnreadable)
+        if !clickedBefore {
+            #expect(p.text(await p.ladder.clickElement(id: 1)).hasPrefix("Pressed “Brazil” once. The result can't be seen"))
+            #expect(await p.find().contains("reads not ticked, but that may be old"))
+        }
+        let sent = p.presses + p.pointClicks
+        #expect(sent == 1 && p.boxIsTicked)
+        let held = p.text(await p.ladder.doSteps([["press": 1]]))
+        #expect(held.hasPrefix("1. stopped: Not pressed yet") && held.contains("It reads not ticked, but that may be old"), "\(held)")
+        #expect(p.presses + p.pointClicks == sent && p.boxIsTicked, "held back")
+        _ = await p.ladder.clickElement(id: 1)
+        #expect(p.presses + p.pointClicks == sent + 1, "once")
+    }
+
+    @Test func aChangeReadOnACoveredPageCountsAfterIt() async {
+        let p = Page()
+        p.pageIsReadable = true
+        _ = await p.find()
+        #expect(p.text(await p.ladder.doSteps([["press": 1]])).hasPrefix("1. done (press #1), now ticked"))
+    }
+
+    /// Window A is taken back, then B, then A again: each has to be found for itself.
+    @Test func anotherWindowOfTheAppDoesntGetIt() async {
+        let p = Page(hidden: false)
+        let control = ComputerController(backgroundSession: p.ladder, mouseGranted: false)
+        control.warmUpBlocks = TargetWindow.WarmUpBlocks()
+        func go(_ window: CGWindowID) { _ = control.switchWarmUp(p.ladder, to: Page.target(window: window)); p.ladder.windowPlacementChanged() }
+        p.pageIsReadable = true; p.focusComes = true; p.fieldReads = ["", "Anna"]
+        _ = await p.click()
+        _ = await p.find()
+        #expect(!p.ladder.target.pageUnreadable)
+        go(2)
+        #expect(p.ladder.target.pageUnreadable, "B")
+        p.onPage = false
+        _ = await p.find("Name")
+        #expect(p.text(await p.ladder.doSteps([["type": "Anna", "into": 2]])).hasPrefix("1. stopped: not verified"))
+        go(77408)
+        #expect(p.ladder.target.pageUnreadable, "A, built anew")
+        p.onPage = true
+        _ = await p.find()
+        #expect(!p.ladder.target.pageUnreadable)
+        go(2)
+        #expect(p.ladder.target.pageUnreadable, "B again")
+        _ = await p.find()
+        #expect(!p.ladder.target.pageUnreadable, "B found for itself")
+    }
+
+    /// The find goes on before the warm-up ends, and has hits; the warm-up then says that there is no page.
+    @Test(arguments: [true, false])
+    func aWarmUpThatEndsLaterDoesntUndoIt(found: Bool) async {
+        let p = Page(hidden: false, degraded: false)
+        let control = ComputerController(backgroundSession: p.ladder, mouseGranted: false)
+        control.warmUpBlocks = TargetWindow.WarmUpBlocks()
+        control.warmUpWaitCap = 0
+        var goOn: CheckedContinuation<Void, Never>?
+        control.probeWarmUp = { _ in
+            await withCheckedContinuation { goOn = $0 }
+            return (TargetWindow.AXWarmUp(), true)
+        }
+        control.startWarmUp(p.ladder)
+        while goOn == nil { await Task.yield() }
+        p.pageIsReadable = found
+        _ = await control.find(["queries": ["Brazil", "Name"]])
+        goOn?.resume()
+        while control.warmUpInFlight { await Task.yield() }
+        #expect(p.ladder.target.axDegraded)
+        #expect(p.ladder.target.pageUnreadable == !found)
+    }
+
+    /// Only a find looks for the page, in what it found anyway, and no longer once it has it.
+    @Test func itCostsNoSearchOfItsOwn() async {
+        let p = Page(hidden: false)
+        p.pageIsReadable = true; p.control = ("AXButton", "")
+        _ = await p.click(); _ = await p.ladder.run("key", ["text": "Tab"])
+        #expect(p.searches == 0 && p.pageChecks == 0)
+        _ = await p.ladder.findSettled(queries: ["Brazil", "Accept terms", "Name"])
+        _ = await p.find()
+        #expect(p.searches == 4 && p.pageChecks == 1)
+        _ = await p.ladder.clickElement(id: 1); _ = await p.click()
+        #expect(p.searches == 4 && p.pageChecks == 1)
+    }
+
     // MARK: fixture
 
     /// The trial page: a box “Brazil” of 14 points at the place the click of the run hit.
@@ -484,6 +628,11 @@ struct UnseenPressTests {
         /// How many more reads still show what the box was before the last press.
         var oldReads = 0
         var focusComes = false
+        /// The tick is seen in the picture, as in the run's two tries with the cover taken away.
+        var tickShows = false
+        /// Whether what a find hits is in the page, and how often that was asked; how often the window was searched.
+        var onPage = true
+        var pageChecks = 0, searches = 0
         /// “Accept terms”, a second box far from the first.
         var otherIsTicked = false
         var boxRole = "AXCheckBox"
@@ -503,7 +652,7 @@ struct UnseenPressTests {
 
         init(hidden: Bool = true, toolkit: TargetWindow.Toolkit = .chromium, degraded: Bool = true, shared: Bool = false) {
             cover = { hidden }
-            let element = AXUIElementCreateApplication(-48701), other = AXUIElementCreateApplication(-48702)
+            let element = AXUIElementCreateApplication(-48701), other = AXUIElementCreateApplication(-48702), name = AXUIElementCreateApplication(-48703)
             var target = Self.target(toolkit: toolkit)
             target.axDegraded = degraded
             target.sharedWithHuman = shared
@@ -516,12 +665,15 @@ struct UnseenPressTests {
             ladder.readFrame = { [unowned self] in !pageIsReadable ? nil : CFEqual($0, other) ? CGRect(x: 140, y: 700, width: 14, height: 14) : box }
             ladder.pointReading = .init(hit: { [unowned self] at in pageIsReadable && box.contains(at) ? element : nil }, pressable: { _ in true },
                                         role: { [unowned self] _ in boxRole }, enabled: { _ in true }, parent: { _ in nil })
-            ladder.readPressInfo = { [unowned self] _ in .init(role: control?.role ?? "AXCheckBox", title: "Brazil") }
+            ladder.isOnPage = { [unowned self] _ in pageChecks += 1; return onPage }
+            ladder.readPressInfo = { [unowned self] in CFEqual($0, name) ? .init(role: "AXTextField", title: "Name") : .init(role: control?.role ?? "AXCheckBox", title: "Brazil") }
             ladder.matchOverride = { [unowned self] query, _ in
-                !pageIsReadable ? [] : query == "Brazil" ? [(element, "CheckBox “Brazil” pressable")]
+                searches += 1
+                return !pageIsReadable ? [] : query == "Name" ? [(name, "TextField “Name”")] : query == "Brazil" ? [(element, "CheckBox “Brazil” pressable")]
                     : query == "Accept terms" ? [(other, "CheckBox “Accept terms” pressable")] : []
             }
             ladder.readShown = { [unowned self] in
+                if CFEqual($0, name) { return nil }
                 stateReads += 1
                 if let control { return Shown.read(role: control.role, subrole: { nil }, names: { ["Brazil"] }, value: { control.value }) }
                 return !pageIsReadable ? nil : (CFEqual($0, other) ? otherIsTicked : reads()) ? .ticked : .notTicked
@@ -547,9 +699,9 @@ struct UnseenPressTests {
             ladder.logBatch = { _ in }
         }
 
-        static func target(toolkit: TargetWindow.Toolkit = .chromium, title: String = "Trial") -> TargetWindow {
+        static func target(toolkit: TargetWindow.Toolkit = .chromium, title: String = "Trial", window id: CGWindowID = 77408) -> TargetWindow {
             let window = AXUIElementCreateApplication(-48700)
-            return TargetWindow(pid: -48700, bundleID: "test.unseen", appName: "Fixture", cgWindowID: 77408, axApp: window, axWindow: window,
+            return TargetWindow(pid: -48700, bundleID: "test.unseen", appName: "Fixture", cgWindowID: id, axApp: window, axWindow: window,
                                 toolkit: toolkit, backingScale: 2, scWindow: nil, frameCG: CGRect(x: 40, y: 60, width: 1100, height: 860), title: title)
         }
 
@@ -561,7 +713,7 @@ struct UnseenPressTests {
             return boxWas
         }
         private func look() -> AXSnapshot {
-            var s = UnseenPressTests.snap(hidden: cover())
+            var s = UnseenPressTests.snap(hidden: cover(), grey: tickShows && boxIsTicked ? 200 : 100)
             looks += 1
             if let control {
                 s.value = control.value
