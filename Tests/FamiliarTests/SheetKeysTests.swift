@@ -499,7 +499,7 @@ struct SheetKeysTests {
             ladder.clearOverride = { true }
             ladder.performPress = { [unowned self] in presses.append(Self.id($0)) }
             ladder.postKey = { [unowned self] _, code, _ in keys.append(code); afterKey?(self) }
-            ladder.postHeldKey = { [unowned self] _, code, _, _ in held.append(code) }
+            ladder.postHeldKey = { [unowned self] _, code, _, down in if down { held.append(code) } }
             // As PidEvents.type: asks before each character.
             ladder.postTypedText = { [unowned self] _, text, cancelled in
                 for ch in text {
