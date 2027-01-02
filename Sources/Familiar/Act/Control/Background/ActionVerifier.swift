@@ -23,6 +23,8 @@ struct AXSnapshot: Equatable {
     var windowGrey: [UInt8]?           // 64x40 grey samples of the whole window: a press usually changes things elsewhere
     var textDigest: Int?               // a hash of the window's visible text: a counter or a status line that changed
                                        // far from the click is too small for the grey grids but not for this
+    /// Nobody could see the window when this was read (`WindowCover`): the pictures may be old, and the rest a little too.
+    var hidden = false
 }
 
 enum ActionVerifier {
@@ -66,6 +68,22 @@ enum ActionVerifier {
     /// A missing picture is never "nothing changed": that would send the ladder on to press a second time (#463).
     private static let noPicture = "no picture to compare, so look before trying again"
 
+    /// Nobody can see the window (#487): that nothing looks different proves nothing, and Accessibility can lag too.
+    /// The first ending is for a result that wasn't seen, the second for a change that only Accessibility showed.
+    private static let hiddenOld = "the window is covered or off screen, so what I read may be old"
+    private static let hiddenPicture = "the window is covered or off screen, so there is no current picture to check it with"
+
+    /// Whether the verdict says that the result couldn't be seen because the window is hidden.
+    static func isUnseen(_ v: Verdict) -> Bool {
+        if case .unverifiable(let why) = v { return why.hasSuffix(hiddenOld) }
+        return false
+    }
+    /// The same, or a change was read but there was no current picture.
+    static func isHidden(_ v: Verdict) -> Bool {
+        if case .unverifiable(let why) = v { return why.hasSuffix(hiddenOld) || why.hasSuffix(hiddenPicture) }
+        return false
+    }
+
     /// Decide from two snapshots. `trustAX` is false for toolkits whose AX echo lags or lies (Electron): there an
     /// AX-only change is reported as `.unverifiable` unless the screen crop moved too. This reports facts only; a key
     /// press with no visible effect is the caller's call to soften.
@@ -77,14 +95,19 @@ enum ActionVerifier {
         // An AX fact satisfied the expectation; corroborate it for untrusted toolkits.
         func fromAX(_ evidence: String) -> Verdict {
             if trustAX || screenMoved { return .confirmed(screenMoved ? evidence + "; the screen changed" : evidence) }
-            return .unverifiable(evidence + ", but this app's accessibility echo is unreliable and the screen around the point did not change")
+            return .unverifiable(evidence + ", but this app's accessibility echo is unreliable and "
+                                 + (after.hidden ? hiddenPicture : "the screen around the point did not change"))
+        }
+        // What was read doesn't show it. In a hidden window that may only be old.
+        func notThere(_ evidence: String) -> Verdict {
+            after.hidden ? .unverifiable("\(evidence); \(hiddenOld)") : .noEffect(evidence)
         }
         // Nothing usable from AX; fall back to the screen.
         func fromScreen(_ noAX: String) -> Verdict {
             switch screen {
             case true: return .unverifiable("\(noAX); the screen around the point changed")
             case false: return .noEffect("\(noAX); the screen around the point looks the same")
-            case nil: return .unverifiable("\(noAX); \(noPicture)")
+            case nil: return .unverifiable("\(noAX); \(after.hidden ? hiddenOld : noPicture)")
             }
         }
 
@@ -94,7 +117,7 @@ enum ActionVerifier {
                 return .confirmed(axChanges.isEmpty ? "the screen around the point changed" : axChanges.joined(separator: ", ") + "; the screen changed")
             }
             if !axChanges.isEmpty { return fromAX(axChanges.joined(separator: ", ")) }
-            if screen == nil { return .unverifiable("no accessibility change; \(noPicture)") }
+            if screen == nil { return .unverifiable("no accessibility change; \(after.hidden ? hiddenOld : noPicture)") }
             return .noEffect("nothing changed: accessibility state and the screen around the point are the same")
 
         case .focusOn:
@@ -102,7 +125,7 @@ enum ActionVerifier {
             case true:
                 return fromAX(before.focused == true ? "the element was already focused" : "the element reports focus")
             case false:
-                return .noEffect(after.appFocusedElementID != before.appFocusedElementID
+                return notThere(after.appFocusedElementID != before.appFocusedElementID
                                  ? "the element is not focused; focus went to \(after.appFocusedElementID ?? "nothing")"
                                  : "the element is not focused")
             case nil:
@@ -117,24 +140,25 @@ enum ActionVerifier {
         case .valueContains(let s):
             guard let v = after.value else { return fromScreen("value unreadable") }
             if contains(v, s) { return fromAX("value now contains “\(clip(s))”") }
-            return .noEffect(before.value == v ? "value unchanged: \(quote(v))" : "value changed to \(quote(v)) but does not contain “\(clip(s))”")
+            return notThere(before.value == v ? "value unchanged: \(quote(v))" : "value changed to \(quote(v)) but does not contain “\(clip(s))”")
 
         case .numberIs(let s):   // the whole value, as a number: "2.56" isn't 6, "6.0" is
             guard let v = after.value else { return fromScreen("value unreadable") }
             if NumberField.same(v, s) { return fromAX("the number is now \(quote(v))") }
-            return .noEffect(before.value == v ? "value unchanged: \(quote(v))" : "value changed to \(quote(v)), which isn't \(clip(s))")
+            return notThere(before.value == v ? "value unchanged: \(quote(v))" : "value changed to \(quote(v)), which isn't \(clip(s))")
 
         case .valueChanged:
             guard let v = after.value else { return fromScreen("value unreadable") }
             if v != before.value { return fromAX("value changed to \(quote(v))") }
             if !trustAX, screenMoved { return .unverifiable("value reads unchanged, but this app's accessibility echo is unreliable and the screen around the point changed") }
-            return .noEffect("value unchanged: \(quote(v))" + (screenMoved ? " (the screen around the point changed)" : ""))
+            return notThere("value unchanged: \(quote(v))" + (screenMoved ? " (the screen around the point changed)" : ""))
 
         case .scrolled:
             // AX carries no scroll position we can trust across toolkits, so scrolling is judged by the screen alone.
             switch screen {
             case true: return .confirmed("the content around the point moved")
             case false: return .noEffect("the content around the point looks the same" + (axChanges.isEmpty ? "" : " (\(axChanges.joined(separator: ", ")))"))
+            case nil where after.hidden: return .unverifiable((["no scrolling seen"] + axChanges).joined(separator: ", ") + "; \(hiddenOld)")
             case nil: return axChanges.isEmpty ? .unverifiable("no screen crop to compare") : .unverifiable("no screen crop to compare; " + axChanges.joined(separator: ", "))
             }
         }
@@ -159,7 +183,9 @@ enum ActionVerifier {
         s.windowTitle = AX.string(target.axWindow, kAXTitleAttribute)
         s.windowCount = elements(app, kAXWindowsAttribute).count
         s.textDigest = textDigest(under: target.axWindow)
+        let hidden = await WindowCover.hides(target)
         let greys = await screenGreys(target: target, aroundCG: cropAroundCG)
+        if hidden { s.hidden = true } else { s.hidden = await WindowCover.hides(target) }   // covered while it was taken
         s.windowGrey = greys.window
         s.cropGrey = greys.crop
         return s
@@ -170,16 +196,22 @@ enum ActionVerifier {
     /// The same without a picture to compare: something else may have changed (#468).
     static let onlyFocusNoPicture = "only the focus moved; there was no picture to check for anything else"
 
+    /// How much longer a hidden window is read. f2 had Accessibility behind the page 0.6 s after the keys; that 2 s are
+    /// enough is a guess.
+    static let hiddenPollMs = [800, 1200, 1600, 2000]
+
     enum Pictures { case same, moved, missing }
 
     /// `same`: no cell of either grid moved by more than 4 of 255. `missing`: a grid can't be compared, and the other didn't move.
+    /// A picture from before the action that may be old can't be compared; one from after it can only show a change.
     static func pictures(_ a: AXSnapshot, _ b: AXSnapshot) -> Pictures {
         func compare(_ x: [UInt8]?, _ y: [UInt8]?) -> Pictures {
             guard let x, let y, !x.isEmpty, !y.isEmpty else { return .missing }
             return x.count == y.count && zip(x, y).allSatisfy { abs(Int($0) - Int($1)) <= 4 } ? .same : .moved
         }
+        if a.hidden { return .missing }
         let both = [compare(a.cropGrey, b.cropGrey), compare(a.windowGrey, b.windowGrey)]
-        return both.contains(.moved) ? .moved : both.contains(.missing) ? .missing : .same
+        return both.contains(.moved) ? .moved : b.hidden || both.contains(.missing) ? .missing : .same
     }
 
     /// The control itself gained focus and nothing else the snapshot reads is different; the pictures are not looked at here.
@@ -192,27 +224,39 @@ enum ActionVerifier {
     /// Polls `after` at the given delays and returns the first verdict that is neither `noEffect` nor owed to a missing picture, else the last one.
     /// `focusAloneIsUnclear`: focus alone doesn't end the looking, and when the last look shows nothing more, or
     /// has no picture to show it, the verdict is `unverifiable`.
-    static func verify(before: AXSnapshot, expecting: Expectation, pollMs: [Int] = [80, 200, 400], trustAX: Bool = true,
-                       focusAloneIsUnclear: Bool = false, after: () async -> AXSnapshot) async -> Verdict {
+    /// `press`: a control other than a text field was pressed. In a hidden window its focus alone isn't the answer yet.
+    /// `ticks`: its value is its tick, so there no change is the answer while that value stays the same. A button's value
+    /// normally stays as it was. While the window is hidden, `hiddenMs` follow for a late answer.
+    static func verify(before: AXSnapshot, expecting: Expectation, pollMs: [Int] = [80, 200, 400], hiddenMs: [Int] = hiddenPollMs,
+                       trustAX: Bool = true, focusAloneIsUnclear: Bool = false, press: Bool = false, ticks: Bool = false,
+                       after: () async -> AXSnapshot) async -> Verdict {
         var last = Verdict.noEffect("not checked")
         var focusAlone: Verdict?      // what the first look at it would have returned
         var stillFocusAlone = false, quiet = true, picture = Pictures.missing
-        var elapsed = 0
-        for at in pollMs {
+        var elapsed = 0, hidden = false
+        for (i, at) in (pollMs + hiddenMs).enumerated() {
+            if i >= pollMs.count, !hidden { break }
             let wait = max(0, at - elapsed)
             if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000) }
             elapsed += wait
             let now = await after()
+            hidden = now.hidden
             last = verdict(before: before, after: now, expecting: expecting, trustAX: trustAX)
+            if press, hidden, screenChanged(before, now) != true,
+               onlyGainedFocus(before, now) || ticks && before.value != nil && now.value == before.value {
+                let read = changes(before, now)
+                last = .unverifiable("\(read.isEmpty ? "no accessibility change" : read.joined(separator: ", ")); \(hiddenOld)")
+            }
             picture = pictures(before, now)
             quiet = quiet && picture != .moved
             stillFocusAlone = focusAloneIsUnclear && quiet && onlyGainedFocus(before, now)
+            if isUnseen(last) { continue }
             if stillFocusAlone { focusAlone = focusAlone ?? last; continue }
             if case .noEffect = last { continue }
             if case .unverifiable(let why) = last, why.hasSuffix(noPicture) { continue }   // the next picture may come out
             return last
         }
-        guard let focusAlone else { return last }
+        guard let focusAlone, !isUnseen(last) else { return last }
         if picture == .missing { return .unverifiable(onlyFocusNoPicture) }
         return stillFocusAlone ? .unverifiable(onlyFocusMoved) : focusAlone
     }
@@ -264,9 +308,11 @@ enum ActionVerifier {
     /// The window grid has 2560 cells and three of them changing by a quarter counts: a two-digit readout or a
     /// checkbox tick is that small, while a blinking caret stays under one cell at this scale.
     private static func screenChanged(_ a: AXSnapshot, _ b: AXSnapshot) -> Bool? {
+        if a.hidden { return nil }       // the page may only have caught up
         var seen = false, moved = false
         if let x = a.cropGrey, let y = b.cropGrey { seen = true; moved = moved || differs(x, y) }
         if let x = a.windowGrey, let y = b.windowGrey { seen = true; moved = moved || differs(x, y, threshold: 24, fraction: 0.001) }
+        if b.hidden, !moved { return nil }
         return seen ? moved : nil
     }
 
@@ -285,7 +331,7 @@ enum ActionVerifier {
     private static func quote(_ s: String?) -> String { s.map { "“\(clip($0))”" } ?? "nothing" }
 
     /// kAXValue as text: strings, URLs and numbers (checkbox states, sliders). Anything else is nil, not a crash.
-    private static func valueString(_ el: AXUIElement) -> String? {
+    static func valueString(_ el: AXUIElement) -> String? {
         if let s = AX.string(el, kAXValueAttribute) { return s }
         var v: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &v) == .success, let v else { return nil }
