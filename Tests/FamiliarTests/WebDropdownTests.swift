@@ -185,6 +185,27 @@ struct WebDropdownTests {
         #expect(f.refused == (["guarded name", "guarded option", "declared"].contains(why) ? 1 : 0))
     }
 
+    /// #487: the page couldn't be read at first, and a find has the dropdown now. On a page still covered its list doesn't open.
+    @Test(arguments: [true, false])
+    func afterAFindInThePageItMayChoose(opens: Bool) async {
+        let f = Fixture()
+        f.ladder.target.axDegraded = true
+        f.opens = opens
+        _ = f.ladder.find("Language")
+        #expect(f.ladder.target.pageUnreadable, "nothing found")
+        f.ladder.matchOverride = { _, _ in [(AXUIElementCreateApplication(-30001), "PopUpButton “Language”")] }
+        _ = f.ladder.find("Language")
+
+        let result = await f.choose("French")
+
+        #expect(f.did == (opens ? ["open", "press French"] : ["open"]))
+        #expect(f.said(result).contains(opens ? "now shows “French”" : "nothing was chosen in #1: the list didn't open"))
+        #expect(f.said(result).contains("Leave this dropdown to the user") == !opens)
+        #expect(f.logged.last == "bg: do_steps n=1 ran=1 end=\(opens ? "done" : "stop:not_opened at=choose")")
+        #expect(f.confirmed == (opens ? 1 : 0))
+        await f.watchingEnds()
+    }
+
     @Test
     func anOptionThatIsAlreadyChosenNeedsNoWaitAndNoList() async {
         let f = Fixture()
