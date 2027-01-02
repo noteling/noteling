@@ -113,6 +113,32 @@ struct FilePanelOnLoanTests {
         #expect(named.onLoan(E(role: "AXButton"), of: "panel-default").info.isDefaultButton)
     }
 
+    /// The panel names its Cancel but not its default button: only Cancel is free. And an element whose parents can't be
+    /// read is placed by its top-level element.
+    @Test func aNamedCancelStaysFreeAndUnreadParentsFallBack() {
+        func reading(_ parent: String?) -> SheetReading<String> {
+            SheetReading(element: { el, attribute in
+                switch attribute {
+                case "AXParent": el == "panel" ? nil : parent
+                case "AXTopLevelUIElement": el == "panel" ? nil : "panel"
+                case "AXCancelButton": el == "panel" ? "cancel" : nil
+                default: nil
+                }
+            }, string: { el, attribute in
+                attribute == "AXRole" ? (el == "panel" ? "AXSheet" : "AXButton") : attribute == "AXIdentifier" && el == "panel" ? "save-panel" : nil
+            }, same: ==)
+        }
+        for r in [reading("panel"), reading(nil)] {
+            #expect(r.onLoan(E(role: "AXButton"), of: "cancel").info.filePanel == .inside)
+            #expect(r.onLoan(E(role: "AXButton"), of: "save").info.filePanel == .insideUnnamed)
+        }
+    }
+
+    @Test func onlyAPanelIsCalledOne() {
+        let info = E(role: "AXButton", title: "Save", isDefaultButton: true)
+        #expect(IrreversibleGuard.foregroundClickRefusal(.control(info, inSheet: true, inner: nil), asksFirst: true) == "“Save” needs the user's approval")
+    }
+
     /// The window behind has a default button of its own. It is the answer only for that window.
     @Test func theButtonOfTheWindowBehindNeverStandsIn() {
         func button(_ focus: String?, _ window: String, silent: Bool) -> String? {
