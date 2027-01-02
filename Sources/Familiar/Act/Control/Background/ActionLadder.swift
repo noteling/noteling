@@ -119,8 +119,8 @@ final class ActionLadder {
     var postMessageReturn: (pid_t) -> Void = { PidEvents.press(pid: $0, code: 36, flags: []) }
     /// The key rung's one posted key (tests count presses instead of posting them).
     var postKey: (pid_t, CGKeyCode, CGEventFlags) -> Void = { PidEvents.press(pid: $0, code: $1, flags: $2) }
-    /// The key rung's held key (tests record it instead of posting it).
-    var postHeldKey: (pid_t, CGKeyCode, CGEventFlags, Double) async -> Void = { await PidEvents.holdKey(pid: $0, code: $1, flags: $2, seconds: $3) }
+    /// One half of the key rung's held key, true for down (tests record it instead of posting it).
+    var postHeldKey: (pid_t, CGKeyCode, CGEventFlags, Bool) -> Void = { PidEvents.postHalf(pid: $0, code: $1, flags: $2, down: $3) }
     // do_steps seams (tests): a scripted verdict instead of reading the app, a scripted answer from the yield, and the
     // one look at the end of a batch.
     var verifyOverride: ((ActionVerifier.Expectation) async -> Verdict)?
@@ -1520,7 +1520,7 @@ final class ActionLadder {
             performPress(approved.element)
         } else if let hold {
             lastSent = Date()
-            await postHeldKey(target.pid, code, flags, hold)
+            if await !holdKey(code, flags, seconds: hold) { return .text("Stopped.", isError: true) }
         } else {
             for i in 0..<times {
                 if isStopped() { return .text("Stopped.", isError: true) }
@@ -1548,6 +1548,18 @@ final class ActionLadder {
         }
         if case .unverifiable(let why) = v, ActionVerifier.isHidden(v) { return .text("OK — pressed \(combo); \(why).") }
         return .text("OK — pressed \(combo); no visible change (that can be normal for this key). Screenshot to check.")
+    }
+
+    /// Keeps the key down for its time, or until the task stops, and lets it up once (#496). True if it kept its time.
+    private func holdKey(_ code: CGKeyCode, _ flags: CGEventFlags, seconds: Double) async -> Bool {
+        let pid = target.pid, end = idleNow().addingTimeInterval(seconds)
+        postHeldKey(pid, code, flags, true)
+        defer { postHeldKey(pid, code, flags, false) }
+        while !isStopped(), !Task.isCancelled {
+            if idleNow() >= end { return true }
+            await idlePause()
+        }
+        return false
     }
 
     // MARK: keys in a sheet (#449)

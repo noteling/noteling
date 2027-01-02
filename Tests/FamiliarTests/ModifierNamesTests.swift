@@ -179,7 +179,7 @@ struct ModifierNamesTests {
             ladder.clearOverride = { true }
             ladder.postTypedText = { _, _, _ in Issue.record("typed text") }
             ladder.postKey = { [weak self] _, code, flags in self?.posted.append(Key(code: code, flags: flags)) }
-            ladder.postHeldKey = { [weak self] _, code, flags, _ in self?.posted.append(Key(code: code, flags: flags)) }
+            ladder.postHeldKey = { [weak self] _, code, flags, down in if down { self?.posted.append(Key(code: code, flags: flags)) } }
         }
 
         func text(_ result: ToolResult) -> String {

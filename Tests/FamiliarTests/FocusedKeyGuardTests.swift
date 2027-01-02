@@ -188,7 +188,7 @@ struct FocusedKeyGuardTests {
         #expect(refused.isError)
         #expect(guarded.held.isEmpty && guarded.asked.isEmpty)
         let harmless = Fixture(Self.terms)
-        let result = await harmless.ladder.run("hold_key", ["text": "space", "duration": 1])
+        let result = await harmless.ladder.run("hold_key", ["text": "space", "duration": 0])
         #expect(!result.isError)
         #expect(harmless.held == [49])
     }
@@ -400,7 +400,7 @@ struct FocusedKeyGuardTests {
                 keys.append(code)
                 afterKey?(self)
             }
-            ladder.postHeldKey = { [weak self] _, code, _, _ in self?.held.append(code) }
+            ladder.postHeldKey = { [weak self] _, code, _, down in if down { self?.held.append(code) } }
             ladder.onRefused = { [weak self] in self?.refusals.append($0.line) }
             ladder.logBatch = { [weak self] in self?.logged.append($0) }
         }

@@ -22,13 +22,16 @@ enum PidEvents {
     }
 
     static func press(pid: pid_t, code: CGKeyCode, flags: CGEventFlags) {
-        let d = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true)
-        d?.flags = flags
-        post(d, to: pid)
+        postHalf(pid: pid, code: code, flags: flags, down: true)
         usleep(20_000)
-        let u = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
-        u?.flags = flags
-        post(u, to: pid)
+        postHalf(pid: pid, code: code, flags: flags, down: false)
+    }
+
+    /// A key going down, or coming up.
+    static func postHalf(pid: pid_t, code: CGKeyCode, flags: CGEventFlags, down: Bool) {
+        let e = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+        e?.flags = flags
+        post(e, to: pid)
     }
 
     /// Types unicode text char by char (keyboardSetUnicodeString on virtualKey 0), 12 ms apart; "\n" → Return,
@@ -51,16 +54,6 @@ enum PidEvents {
             }
             await sleep(ms: 12)
         }
-    }
-
-    static func holdKey(pid: pid_t, code: CGKeyCode, flags: CGEventFlags, seconds: Double) async {
-        let d = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true)
-        d?.flags = flags
-        post(d, to: pid)
-        await sleep(ms: Int(max(0, seconds) * 1000))
-        let u = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)
-        u?.flags = flags
-        post(u, to: pid)
     }
 
     /// Stamp a mouse/scroll event so AppKit routes it to the window: int field 51 = windowID, double fields 146/147 =
