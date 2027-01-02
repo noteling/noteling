@@ -574,7 +574,7 @@ struct DefaultButtonReturnTests {
                 keys.append(code)
                 afterKey?(self)
             }
-            ladder.postHeldKey = { [weak self] _, code, _, _ in self?.held.append(code) }
+            ladder.postHeldKey = { [weak self] _, code, _, down in if down { self?.held.append(code) } }
             ladder.logBatch = { [weak self] in self?.logged.append($0) }
             ladder.onRefused = { [weak self] in self?.refusals.append($0.line) }
         }
