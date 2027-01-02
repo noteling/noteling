@@ -147,6 +147,7 @@ struct LateListTests {
     func withTheMouseOnLoanItWaitsToo() async {
         let f = Fixture()
         let c = ComputerController(backgroundSession: f.ladder, mouseGranted: true)
+        c.loanFront = .taskInFront
         defer { c.end() }
         c.readForegroundFocus = { .none }
         c.readForegroundDefaultButton = { nil }

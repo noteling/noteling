@@ -114,6 +114,7 @@ struct NumberFieldReturnTests {
                                       scWindow: nil, frameCG: CGRect(x: 0, y: 0, width: 640, height: 480), title: "Fixture")
             ladder = ActionLadder(target: target, maxLongEdge: 640)
             loan = ComputerController(backgroundSession: ladder, mouseGranted: true)
+            loan.loanFront = .taskInFront
             ladder.refreshWindow = { _ in true }
             ladder.readTypingFocus = { ActionLadder.TypingFocus(element: element, info: info, belongsToTarget: true) }
             ladder.readPressInfo = { _ in info }

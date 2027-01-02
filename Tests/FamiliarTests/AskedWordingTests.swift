@@ -114,7 +114,7 @@ import Testing
 
     /// Only the text: a loan that starts puts monitors on the person's real mouse and keys, so no test starts one.
     @Test func aBorrowedMouseIsHandedOverOnlyAfterAYes() {
-        let rest = "Take a screenshot first: coordinates are now pixels of the whole display. Do the foreground part in one go, then call give_the_mouse_back."
+        let rest = "The task's window was brought to the front. Clicks and keys go only to that window. Take a screenshot first: coordinates are now pixels of the whole display. Do the foreground part in one go, then call give_the_mouse_back."
         #expect(ComputerController.mouseBorrowed(asked: true).content as? String == "The user handed you the mouse. \(rest)")
         #expect(ComputerController.mouseBorrowed(asked: false).content as? String
             == "You borrowed the mouse without asking. The user was not asked, because asking first is turned off in Settings. Don't say they agreed to it. \(rest)")
@@ -174,6 +174,7 @@ import Testing
                                          context: ["Message to Avery"], text: "Hello")
             ladder = ActionLadder(target: target, maxLongEdge: 640)
             control = ComputerController(backgroundSession: ladder, mouseGranted: loan)
+            control.loanFront = .taskInFront
             control.asksFirst = asksFirst
             control.peek = feed
             control.readMessageDraft = { [unowned self] _ in

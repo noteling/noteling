@@ -338,6 +338,7 @@ struct FocusedKeyGuardTests {
     private static func loan(_ focus: IrreversibleGuard.ForegroundFocus, asksFirst: Bool) -> (ComputerController, Posted) {
         let f = Fixture(nil)
         let control = ComputerController(backgroundSession: f.ladder, mouseGranted: true)
+        control.loanFront = .taskInFront
         control.asksFirst = asksFirst
         control.readForegroundFocus = { focus }
         control.readForegroundDefaultButton = { nil }   // never the app in front on this Mac (#457)

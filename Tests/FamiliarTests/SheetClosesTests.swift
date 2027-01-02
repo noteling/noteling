@@ -361,6 +361,7 @@ struct SheetClosesTests {
         init(stacked: Bool = false, worksInWindow: Bool = false, mouseGranted: Bool = false) {
             ladder = ActionLadder(target: Self.target(worksInWindow ? Self.window : Self.sheet), maxLongEdge: 640)
             control = ComputerController(backgroundSession: ladder, mouseGranted: mouseGranted)
+            control.loanFront = .taskInFront
             control.peek = feed
             ladder.peek = feed
             feed.phase = .working

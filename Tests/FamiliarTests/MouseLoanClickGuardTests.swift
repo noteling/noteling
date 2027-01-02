@@ -192,6 +192,7 @@ struct MouseLoanClickGuardTests {
             ladder = ActionLadder(target: target, maxLongEdge: 640)
             ladder.refreshWindow = { _ in true }
             control = ComputerController(backgroundSession: ladder, mouseGranted: true)
+            control.loanFront = .taskInFront
             control.readForegroundFocus = { .none }
             control.readPointPress = { _ in at }
             control.dispatchEvent = { [unowned self] e in

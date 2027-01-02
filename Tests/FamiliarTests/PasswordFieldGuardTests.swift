@@ -205,6 +205,7 @@ struct PasswordFieldGuardTests {
 
         func loaned() -> ComputerController {
             let control = ComputerController(backgroundSession: ladder, mouseGranted: true)
+            control.loanFront = .taskInFront
             control.hudEnabled = false
             control.readForegroundFocus = { [field, inDialog] in .field(field, inSheetOrDialog: inDialog) }
             control.readForegroundDefaultButton = { nil }

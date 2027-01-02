@@ -145,6 +145,7 @@ struct ModifierNamesTests {
 
     private static func loan(_ focused: E?) -> (ComputerController, Box) {
         let control = ComputerController(backgroundSession: Fixture(nil).ladder, mouseGranted: true)
+        control.loanFront = .taskInFront
         control.asksFirst = true
         control.readForegroundFocus = { focused.map { .field($0, inSheetOrDialog: false) } ?? IrreversibleGuard.ForegroundFocus.none }
         control.readForegroundDefaultButton = { nil }
