@@ -156,6 +156,83 @@ struct LoanFrontTests {
         #expect(f.at(.leftMouseUp) == f.at(.leftMouseDown))
     }
 
+    /// Left down, the person would have their Mac back with our key still pressed.
+    @Test(arguments: ["prompt", "given back", "person", "pointer moved", "end", "stop", "cancelled", "new request"])
+    func aHeldKeyComesUpOnceWhenTheLoanEnds(_ how: String) async {
+        let f = Fixture()
+        let held = await f.startHolding("shift+Down")
+        #expect(f.types == [.keyDown])
+        switch how {
+        case "prompt": f.keys = { .prompt }; _ = await f.control.perform("key", ["text": "a"])
+        case "given back": _ = f.control.giveMouseBack()
+        case "person": f.control.humanInput("keyboard")
+        case "pointer moved": f.control.humanInput("mouse moved")
+        case "end": f.control.end()
+        case "stop": f.control.stop(reason: "request cancelled")
+        case "cancelled": held.cancel()
+        default: f.control.reset()
+        }
+        if how != "cancelled" { #expect(f.types == [.keyDown, .keyUp], "up by the time the loan is over") }
+        let cut = Date()
+        let r = await held.value
+        #expect(Date().timeIntervalSince(cut) < 10, "the rest of the 30 s isn't waited out")
+        #expect(f.types == [.keyDown, .keyUp], "once")
+        #expect(f.sent.map { $0.getIntegerValueField(.keyboardEventKeycode) } == [125, 125] && f.sent.allSatisfy { $0.flags.contains(.maskShift) })
+        if ["person", "pointer moved"].contains(how) { #expect(f.text(r).contains("took the mouse back")) } else { #expect(f.text(r) == "Stopped." && r.isError) }
+        f.control.end()
+        #expect(f.types.count == 2)
+    }
+
+    /// `onGrant(false)` comes before the person's app is brought back.
+    @Test func aHeldKeyIsUpBeforeTheirAppComesBack() async {
+        let f = Fixture()
+        var before: [CGEventType] = []
+        f.control.onGrant = { [unowned f] on in if !on { before = f.types } }
+        let held = await f.startHolding("Down")
+        _ = f.control.giveMouseBack()
+        _ = await held.value
+        #expect(before == [.keyDown, .keyUp])
+    }
+
+    /// Full-screen control, without a loan.
+    @Test(arguments: ["person", "stop", "end"])
+    func aHeldKeyComesUpWhenTheTaskStops(_ how: String) async {
+        let f = Fixture(loan: false)
+        f.control.lane = .foreground
+        let held = await f.startHolding("Down")
+        switch how {
+        case "person": f.control.humanInput("keyboard")
+        case "stop": f.control.stop(reason: "request cancelled")
+        default: f.control.end()
+        }
+        #expect(f.types == [.keyDown, .keyUp])
+        let r = await held.value
+        #expect(f.types == [.keyDown, .keyUp] && f.text(r) == "Stopped." && r.isError)
+    }
+
+    /// On a clock of its own, a second per look: on a busy Mac a hold that is too short would look long enough.
+    @Test(arguments: [0, 1, 30])
+    func aHoldThatIsNotCutShortKeepsItsTime(_ seconds: Int) async {
+        let f = Fixture()
+        var now = Date(timeIntervalSince1970: 0), at: [Date] = []
+        f.control.clock = { now += 1; return now }
+        f.onSend = { _ in at.append(now) }
+        let r = await f.control.perform("hold_key", ["text": "Down", "duration": seconds])
+        #expect(f.types == [.keyDown, .keyUp] && f.text(r) == "OK" && !r.isError)
+        #expect(at.count == 2 && at[1].timeIntervalSince(at[0]) == Double(max(1, seconds)))
+        _ = f.control.giveMouseBack()
+        #expect(f.types.count == 2, "a key that is up isn't let go again")
+    }
+
+    @Test func twoHeldKeysBothComeUp() async {
+        let f = Fixture()
+        let one = await f.startHolding("Down"), two = await f.startHolding("Right")
+        _ = f.control.giveMouseBack()
+        _ = await (one.value, two.value)
+        #expect(f.types == [.keyDown, .keyDown, .keyUp, .keyUp])
+        #expect(Set(f.sent.suffix(2).map { $0.getIntegerValueField(.keyboardEventKeycode) }) == [124, 125])
+    }
+
     @Test(arguments: [[:], ["coordinate": [100, 100]]] as [[String: [Int]]])
     func scrollingChecksWhatIsUnderThePointer(_ input: [String: [Int]]) async {
         let f = Fixture()
@@ -373,6 +450,7 @@ struct LoanFrontTests {
         var forward = 0, front: pid_t = 77, activated: [pid_t] = []
         var cursor = CGPoint(x: 90, y: 90)
         var types: [CGEventType] = [], places: [(CGEventType, CGPoint)] = []
+        var sent: [CGEvent] = []
         var buttonEvents: [CGEventType] { types.filter { LoanFrontTests.buttons.contains($0) } }
 
         init(loan: Bool = true) {
@@ -390,10 +468,17 @@ struct LoanFrontTests {
                                           panelAtPoint: { _ in false }, panelAtKeys: { false },
                                           bringForward: { [unowned self] _ in forward += 1; return onForward() },
                                           frontmost: { [unowned self] in front }, activate: { [unowned self] in activated.append($0) })
-            control.dispatchEvent = { [unowned self] in types.append($0.type); places.append(($0.type, $0.location)); onSend($0.type) }
+            control.dispatchEvent = { [unowned self] in types.append($0.type); sent.append($0); places.append(($0.type, $0.location)); onSend($0.type) }
         }
 
         func at(_ type: CGEventType) -> CGPoint? { places.first { $0.0 == type }?.1 }
+
+        func startHolding(_ combo: String) async -> Task<ToolResult, Never> {
+            let before = types.count
+            let t = Task { @MainActor in await control.perform("hold_key", ["text": combo, "duration": 30]) }
+            for _ in 0..<2_000 where types.count == before { await Task.yield() }
+            return t
+        }
 
         func ask(yes: Bool = true) async -> ToolResult {
             async let result = control.askForMouse(["reason": "a drag"])

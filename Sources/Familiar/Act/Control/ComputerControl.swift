@@ -179,6 +179,8 @@ final class ComputerController {
     var warmUpWaitCap: TimeInterval = TargetWindow.webAreaWait + 1
     private var loanFrom: pid_t?                       // the app in front when the loan of the mouse started
     private var heldAt: CGPoint?                       // where the button went down and still is, while the mouse is on loan
+    var clock: () -> Date = { Date() }                  // times a held key; replaced in tests
+    private var heldKeys: [UUID: (code: CGKeyCode, flags: CGEventFlags)] = [:]   // down for a hold_key that is still running
     private var expectingActivation = false             // we are raising the target on purpose (peek click)
     private var actionRunning = false
     private var peekTimer: Task<Void, Never>?
@@ -830,6 +832,7 @@ final class ComputerController {
         grantRevoked = false; pendingGrantNotice = nil
         if let t = ladder?.target, SkyLightClick.shared.recordOutstanding { SkyLightClick.shared.abortRecord(target: t) }
         guard wasActive else { return }
+        letGo()
         if grantActive { leaveGrant(reason: "done") }
         for m in monitors { NSEvent.removeMonitor(m) }
         monitors.removeAll()
@@ -1277,8 +1280,8 @@ final class ComputerController {
             if let refused = keyRefusal(name, combo, single: false) { return refused }
             let d = min(30, (input["duration"] as? NSNumber)?.doubleValue ?? 1)
             caption("Holding \(combo)")
-            post(key(code, down: true, flags: flags)); await sleep(d); post(key(code, down: false, flags: flags))
-            return interrupted ? .text("Stopped.", isError: true) : .text("OK")
+            let whole = await hold(code, flags, seconds: d)
+            return interrupted || !whole ? .text("Stopped.", isError: true) : .text("OK")
         case "wait":
             let d = min(30, (input["duration"] as? NSNumber)?.doubleValue ?? 1)
             caption("Waiting \(Int(d))s")
@@ -1647,9 +1650,27 @@ final class ComputerController {
 
     private static let notDropped = "Not dropped: the button was let go where the drag began"
 
-    /// A button still down on the loan comes up where it went down. Left down, it would hand the person their Mac in the
-    /// middle of a drag.
+    /// True if the key was down for the whole time. `letGo` can let it up sooner, and then the wait ends too.
+    private func hold(_ code: CGKeyCode, _ flags: CGEventFlags, seconds: Double) async -> Bool {
+        let id = UUID(), end = clock().addingTimeInterval(seconds)
+        heldKeys[id] = (code, flags)
+        post(key(code, down: true, flags: flags))
+        while heldKeys[id] != nil, !Task.isCancelled {
+            let left = end.timeIntervalSince(clock())
+            if left <= 0 { break }
+            await sleep(min(0.05, left))
+        }
+        guard heldKeys.removeValue(forKey: id) != nil else { return false }
+        post(key(code, down: false, flags: flags))
+        return true
+    }
+
+    /// What is still down comes up when the loan ends or the task stops: a held key, and on the loan a button, where it
+    /// went down. Left down, they would hand the person their Mac in the middle of a key press or a drag.
     private func letGo() {
+        let keys = heldKeys.values
+        heldKeys = [:]
+        for k in keys { post(key(k.code, down: false, flags: k.flags)) }
         guard let p = heldAt else { return }
         post(mouse(.leftMouseDragged, p, .left))
         expectedCursor = appKit(p)
