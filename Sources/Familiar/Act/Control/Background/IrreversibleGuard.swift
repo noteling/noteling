@@ -475,6 +475,12 @@ enum IrreversibleGuard {
         }
     }
 
+    /// Pure. The keys that open what is selected in a file list, with any further modifiers (#493).
+    static func opensSelectedFile(_ combo: String) -> Bool {
+        guard let (code, modifiers) = ComputerController.parseCombo(combo) else { return false }
+        return modifiers.contains(.maskCommand) && [kVK_DownArrow, kVK_ANSI_O].contains(Int(code))
+    }
+
     /// What the model reads after a refusal on the mouse loan.
     static func foregroundRefusalMessage(_ why: String) -> String {
         isReturnReason(why)

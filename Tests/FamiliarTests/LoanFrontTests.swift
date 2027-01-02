@@ -6,7 +6,8 @@ import Testing
 extension LoanFront {
     /// The task's window is in front everywhere, and nothing on this Mac is read or changed.
     static var taskInFront: LoanFront {
-        LoanFront(atPoint: { _, _ in nil }, atKeys: { _ in nil }, bringForward: { _ in nil }, frontmost: { nil }, activate: { _ in })
+        LoanFront(atPoint: { _, _ in nil }, atKeys: { _ in nil }, panelAtPoint: { _ in false }, panelAtKeys: { false },
+                  bringForward: { _ in nil }, frontmost: { nil }, activate: { _ in })
     }
 }
 
@@ -337,6 +338,7 @@ struct LoanFrontTests {
             control.readPointPress = { _ in .nothing }
             control.cursorNow = { [unowned self] in cursor }
             control.loanFront = LoanFront(atPoint: { [unowned self] _, p in point(p) }, atKeys: { [unowned self] _ in keys() },
+                                          panelAtPoint: { _ in false }, panelAtKeys: { false },
                                           bringForward: { [unowned self] _ in forward += 1; return onForward() },
                                           frontmost: { [unowned self] in front }, activate: { [unowned self] in activated.append($0) })
             control.dispatchEvent = { [unowned self] in types.append($0.type); places.append(($0.type, $0.location)) }

@@ -27,6 +27,10 @@ struct LoanFront {
     var atPoint: (TargetWindow, CGPoint) -> Block?
     /// What has the keyboard; nil when that is the task's window.
     var atKeys: (TargetWindow) -> Block?
+    /// Whether the point, or the window with the keyboard, is in an Open or Save panel or a sheet on one; nil when that
+    /// can't be read. Read apart from `readPointPress`, which says "nothing" for a file's row that can't be pressed.
+    var panelAtPoint: (CGPoint) -> Bool?
+    var panelAtKeys: () -> Bool?
     /// Brings the window forward and waits for it; nil once it is there, else what is in front instead.
     var bringForward: @MainActor (TargetWindow) async -> Block?
     var frontmost: () -> pid_t?
@@ -99,6 +103,11 @@ struct LoanFront {
         return "\(what): \(front). The task's window isn't brought forward again, because the user may have just switched. Call give_the_mouse_back, tell the user what is in the way, and let them decide. If that window is part of this task, give the mouse back first, then switch to it with target_window."
     }
 
+    /// What the model reads instead of a double click, Command+Down or Command+O in an Open or Save panel.
+    static func opensFile(_ what: String) -> String {
+        "\(what): in an Open or Save panel, a double click, Command+Down or Command+O can open or save a file, and only the user may do that. Single clicks still work: click a folder once in the sidebar, or in column view, to look inside it. When the right file or folder is selected, call give_the_mouse_back and ask the user to open or save it."
+    }
+
     /// The display that shows most of a window. Nil when none shows any of it.
     static func display(showing frame: CGRect, among displays: [CGRect]) -> Int? {
         let areas = displays.map { d in let r = d.intersection(frame); return r.isNull ? 0 : r.width * r.height }
@@ -124,6 +133,21 @@ extension LoanFront {
             }
         },
         atKeys: { hasKeys($0) },
+        panelAtPoint: { p in
+            let system = AXUIElementCreateSystemWide()
+            AXUIElementSetMessagingTimeout(system, 0.5)
+            var hit: AXUIElement?
+            let err = AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &hit)
+            if err == .noValue { return false }   // nothing is there, as in `systemPointPress`
+            guard err == .success, let hit else { return nil }
+            return SheetReading.live.inFilePanel(hit)
+        },
+        panelAtKeys: {
+            let system = AXUIElementCreateSystemWide()
+            AXUIElementSetMessagingTimeout(system, 0.5)
+            guard let app = AX.element(system, kAXFocusedApplicationAttribute), let window = AX.element(app, kAXFocusedWindowAttribute) else { return nil }
+            return SheetReading.live.inFilePanel(window)
+        },
         bringForward: { target in
             let keys = KeyWindow.live(target.axApp)
             var window = target.axWindow

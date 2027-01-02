@@ -338,10 +338,21 @@ final class ComputerController {
 
     /// Which window is in front is read first, so another app's button is never named as the task's, and again last,
     /// because the guard's own reading takes time.
-    private func pointRefusal(at p: CGPoint) -> ToolResult? { frontBlock(at: p) ?? clickRefusal(at: p) ?? frontBlock(at: p) }
+    private func pointRefusal(at p: CGPoint, clicks: Int = 1) -> ToolResult? {
+        frontBlock(at: p) ?? (clicks > 1 ? openRefusal(loanFront.panelAtPoint(p)) : nil) ?? clickRefusal(at: p) ?? frontBlock(at: p)
+    }
+
+    /// Opening the selected file is the same act as pressing Open, which the loan refuses while asking first is on. Not
+    /// an error, so the model can go on with single clicks.
+    private func openRefusal(_ inFilePanel: @autoclosure () -> Bool?, _ what: String = "Not done") -> ToolResult? {
+        guard grantActive, asksFirst, inFilePanel() != false else { return nil }
+        Log.info("control: nothing sent, it could open or save a file in a panel")
+        return .text(LoanFront.opensFile(what))
+    }
 
     private func keyRefusal(_ name: String, _ text: String, single: Bool = true, _ what: String = "Not done") -> ToolResult? {
-        frontBlock(what) ?? loanRefusal(name, text, single: single) ?? frontBlock(what)
+        frontBlock(what) ?? (name != "type" && IrreversibleGuard.opensSelectedFile(text) ? openRefusal(loanFront.panelAtKeys(), what) : nil)
+            ?? loanRefusal(name, text, single: single) ?? frontBlock(what)
     }
 
     /// Back to the app that was in front before the loan, unless the person has gone elsewhere since.
@@ -1173,16 +1184,13 @@ final class ComputerController {
             if interrupted { return .text("Stopped.", isError: true) }
             if name != "right_click", name != "middle_click", grantActive, let held = await ladder?.holdOnce(at: p) { return held }
             if interrupted { return .text("Stopped.", isError: true) }
-            if let refused = pointRefusal(at: p) { return refused }   // read where it lands, just before the button
+            let clicks = ["double_click": 2, "triple_click": 3][name] ?? 1
+            if let refused = pointRefusal(at: p, clicks: clicks) { return refused }   // read where it lands, just before the button
             let flags = Self.flags(input["text"] as? String)
             switch name {
             case "right_click": click(p, button: .right, down: .rightMouseDown, up: .rightMouseUp, count: 1, flags: flags)
             case "middle_click": click(p, button: .center, down: .otherMouseDown, up: .otherMouseUp, count: 1, flags: flags)
-            case "double_click":
-                if let cut = click(p, button: .left, down: .leftMouseDown, up: .leftMouseUp, count: 2, flags: flags) { return cut }
-            case "triple_click":
-                if let cut = click(p, button: .left, down: .leftMouseDown, up: .leftMouseUp, count: 3, flags: flags) { return cut }
-            default: click(p, button: .left, down: .leftMouseDown, up: .leftMouseUp, count: 1, flags: flags)
+            default: if let cut = click(p, button: .left, down: .leftMouseDown, up: .leftMouseUp, count: clicks, flags: flags) { return cut }
             }
             await sleep(0.15)
             return .text("OK")
@@ -1569,7 +1577,9 @@ final class ComputerController {
     @discardableResult
     private func click(_ p: CGPoint, button: CGMouseButton, down: CGEventType, up: CGEventType, count: Int, flags: CGEventFlags) -> ToolResult? {
         for i in 1...count {
-            if i > 1, let cut = frontBlock(at: p, "Stopped after \(i - 1) of \(count) clicks") { return cut }
+            // The first click may have brought up a window, or a panel of the task's app.
+            let what = "Stopped after \(i - 1) of \(count) clicks"
+            if i > 1, let cut = frontBlock(at: p, what) ?? openRefusal(loanFront.panelAtPoint(p), what) { return cut }
             let d = mouse(down, p, button, flags: flags); d?.setIntegerValueField(.mouseEventClickState, value: Int64(i)); post(d)
             let u = mouse(up, p, button, flags: flags); u?.setIntegerValueField(.mouseEventClickState, value: Int64(i)); post(u)
             if i < count { usleep(60_000) }

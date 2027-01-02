@@ -112,7 +112,8 @@ mouse, and it uses the company's own notes and scripts for the tool you are in.
    its menus, lists and pop-ups. An Open or Save panel counts if it hangs on that window, or is a window of its own in the
    task's app: that kind doesn't say which window opened it. Either way the loan checks it like a sheet: with the
    setting on, its Save or Open button is refused, and so is everything but Cancel in a sheet on top of it ("Replace?")
-   (`SheetReading.onLoan`). Otherwise Noteling sends nothing, names what is in the way and doesn't pull its window forward
+   (`SheetReading.onLoan`). A double or triple click, Command+Down and Command+O, which open the selected file, aren't
+   sent there either. Otherwise Noteling sends nothing, names what is in the way and doesn't pull its window forward
    again. A macOS prompt ends the loan. What can't be read is refused. Without a loan, full-screen control is unchanged. With the setting on, Background Send / Submit / Delete / Pay button presses pause for a
    one-action approval on the task screen; a changed window or control invalidates that approval. A pack can list more
    controls to confirm under `irreversible:` in its SKILL.md. `find_on_screen` gives it labelled controls via Accessibility;

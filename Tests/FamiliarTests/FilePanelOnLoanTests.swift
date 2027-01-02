@@ -109,6 +109,67 @@ struct FilePanelOnLoanTests {
         #expect(await f.control.perform("hold_key", ["text": "Return", "duration": 0]).isError && f.sent.isEmpty)
     }
 
+    // MARK: opening the selected file
+
+    /// A file's row: nothing there can be pressed, so the button checks see nothing.
+    @Test(arguments: Kind.allCases, ["double_click", "triple_click"])
+    func aDoubleClickOnAFileIsNotSent(_ kind: Kind, _ name: String) async {
+        let f = Fixture(kind)
+        for place in ["panel-row", "panel-name", "panel", "top-row", "second-row", "silent"] {
+            let r = await f.click(place, name)
+            #expect(f.sent.isEmpty && !r.isError, "\(place)")
+            #expect(f.text(r).hasPrefix("Not done: in an Open or Save panel") && f.text(r).contains("Single clicks still work"), "\(place)")
+        }
+        for place in ["main-row", "plain-row"] {
+            f.sent = []
+            #expect(await f.text(f.click(place, name)) == "OK" && f.sent.count == (name == "double_click" ? 4 : 6), "\(place)")
+        }
+    }
+
+    @Test(arguments: Kind.allCases)
+    func aSingleClickOnAFileIsSent(_ kind: Kind) async {
+        let f = Fixture(kind)
+        for name in ["left_click", "right_click"] {
+            f.sent = []
+            #expect(await f.text(f.click("panel-row", name)) == "OK" && f.sent.count == 2)
+        }
+    }
+
+    @Test func aPanelTheFirstClickBroughtUpGetsNoSecond() async {
+        let f = Fixture(.sheet)
+        f.pointedAfterAClick = "panel-row"
+        let r = await f.click("main-row", "double_click")
+        #expect(f.sent == [.leftMouseDown, .leftMouseUp] && f.text(r).hasPrefix("Stopped after 1 of 2 clicks: in an Open or Save panel"))
+    }
+
+    @Test(arguments: Kind.allCases, [("key", "cmd+Down"), ("key", "Command+O"), ("key", "cmd+shift+o"), ("hold_key", "cmd+down")])
+    func theKeysThatOpenItAreNotSent(_ kind: Kind, _ step: (String, String)) async {
+        let f = Fixture(kind)
+        for place in ["panel", "top", "silent"] {
+            f.keysIn = place
+            let r = await f.control.perform(step.0, ["text": step.1, "duration": 0])
+            #expect(f.sent.isEmpty && !r.isError && f.text(r).hasPrefix("Not done: in an Open or Save panel"), "\(place)")
+        }
+        f.keysIn = "main"
+        #expect(await f.text(f.control.perform(step.0, ["text": step.1, "duration": 0])) == "OK" && !f.sent.isEmpty)
+    }
+
+    @Test(arguments: ["Down", "cmd+a", "cmd+Up", "o"])
+    func otherKeysStillMoveAndSelect(_ combo: String) async {
+        let f = Fixture(.sheet)
+        f.keysIn = "panel"
+        #expect(await f.text(f.control.perform("key", ["text": combo])) == "OK" && !f.sent.isEmpty)
+    }
+
+    @Test func withAskingOffDoubleClickAndKeysGoAhead() async {
+        let f = Fixture(.window)
+        f.control.asksFirst = false
+        #expect(await f.text(f.click("panel-row", "double_click")) == "OK" && f.sent.count == 4)
+        f.sent = []
+        f.keysIn = "panel"
+        #expect(await f.text(f.control.perform("key", ["text": "cmd+Down"])) == "OK" && !f.sent.isEmpty)
+    }
+
     // MARK: everything else stays
 
     @Test func anOrdinarySheetAndWindowAreReadAsBefore() {
@@ -131,6 +192,8 @@ struct FilePanelOnLoanTests {
         /// Buttons and keys; moving the pointer presses nothing.
         var sent: [CGEventType] = []
         private var pointed = ""
+        var pointedAfterAClick: String?
+        var keysIn = "main"
 
         nonisolated static func reading(_ kind: Kind, topDefault: String, cancelReadable: Bool) -> SheetReading<String> {
             let parents = ["panel": kind == .sheet ? "main" : "app", "top": "panel", "second": "top", "plain": "main", "main": "app"]
@@ -138,14 +201,14 @@ struct FilePanelOnLoanTests {
                 let place = String(el.split(separator: "-")[0])
                 switch attribute {
                 case "AXTopLevelUIElement": return el == place ? nil : place
-                case "AXParent": return parents[el]
+                case "AXParent": return el == place ? parents[el] : place
                 case "AXDefaultButton": return el == "panel" ? "panel-default" : el == "top" && topDefault != "none" ? topDefault : nil
                 case "AXCancelButton": return el == "panel" ? "panel-cancel" : el == "top" && cancelReadable ? "top-cancel" : nil
                 default: return nil
                 }
             }, string: { el, attribute in
                 switch attribute {
-                case "AXRole": return el == "main" || el == "panel" && kind != .sheet ? "AXWindow" : el == "app" ? "AXApplication" : "AXSheet"
+                case "AXRole": return el == "silent" ? nil : el.contains("-") ? "AXCell" : el == "main" || el == "panel" && kind != .sheet ? "AXWindow" : el == "app" ? "AXApplication" : "AXSheet"
                 case "AXSubrole": return el == "panel" && kind == .modal ? "AXDialog" : nil
                 case "AXIdentifier": return el == "panel" ? "save-panel" : nil
                 default: return nil
@@ -166,6 +229,8 @@ struct FilePanelOnLoanTests {
             control.hudEnabled = false
             control.asksFirst = true
             control.loanFront = .taskInFront
+            control.loanFront.panelAtPoint = { [unowned self] _ in reading.inFilePanel(sent.isEmpty ? pointed : pointedAfterAClick ?? pointed) }
+            control.loanFront.panelAtKeys = { [unowned self] in reading.inFilePanel(keysIn) }
             control.cursorNow = { .zero }
             control.readForegroundFocus = { .none }
             control.readForegroundDefaultButton = { nil }
@@ -174,13 +239,14 @@ struct FilePanelOnLoanTests {
         }
 
         private func press(_ el: String) -> IrreversibleGuard.PointPress {
+            if el.hasSuffix("-row") || !el.contains("-") { return .nothing }
             let (info, inSheet) = reading.onLoan(E(role: "AXButton", title: titles[el], isDefaultButton: reading.isDefaultButton(el)), of: el)
             return .control(info, inSheet: inSheet, inner: nil)
         }
 
-        func click(_ el: String) async -> ToolResult {
+        func click(_ el: String, _ name: String = "left_click") async -> ToolResult {
             pointed = el
-            return await control.perform("left_click", ["coordinate": [100, 100]])
+            return await control.perform(name, ["coordinate": [100, 100]])
         }
 
         /// The keyboard on this control, and its window's default button, as the loan reads them.

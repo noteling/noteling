@@ -47,6 +47,25 @@ struct SheetReading<Element> {
         return nil
     }
 
+    /// Whether an element, pressable or not, is in an Open or Save panel or in a sheet on top of one. Nil when its parents
+    /// can't be read up to a window.
+    func inFilePanel(_ el: Element) -> Bool? {
+        var node = el
+        for _ in 0..<500 {
+            guard let role = string(node, kAXRoleAttribute) else { return nil }
+            switch role {
+            case "AXSheet", "AXWindow":
+                if isFilePanel(node) { return true }
+                if role == "AXWindow" { return false }
+            case "AXApplication": return false
+            default: break
+            }
+            guard let parent = element(node, kAXParentAttribute) else { return nil }
+            node = parent
+        }
+        return nil
+    }
+
     /// How the mouse loan's checks see a control (#493): an Open or Save panel counts as a sheet there, also one that is
     /// a window of its own. So its Save or Open button asks first, and Return in its name field gets that button's check.
     func onLoan(_ info: IrreversibleGuard.ElementInfo, of el: Element) -> (info: IrreversibleGuard.ElementInfo, inSheet: Bool) {
